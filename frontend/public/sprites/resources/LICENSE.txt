@@ -1,0 +1,2 @@
+Resource pictures: GRAM CITY's own icon set («Авторский набор · 21 иконка»), owned by the project.
+File name = resource id (energy.webp, quartz.webp, ...). 144×144, transparent background.
