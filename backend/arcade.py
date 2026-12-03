@@ -19,6 +19,8 @@ Flow
   POST /api/arcade/session/{sid}/revive/start    «Продолжить?» after losing — a ymid for one ad (once per game)
   GET/PUT /api/admin/arcade                      settings + today's numbers (admin, Russian)
 
+Ads are asked only SOMETIMES: each rewarded game asks for them with the chance `ad_chance_pct` (default 50 %); the
+other games — and every game while ads are off — credit their whole XP right after the game (reward.no_ads).
 Reward by ads: a game worth up to `one_ad_max_xp` XP needs ONE ad for everything. Otherwise its XP is split by `ad_shares_pct` (default [50, 25, 25] = 2/4 + 1/4 + 1/4): the first watched
 ad unlocks 2/4 (the game part plus the first ad's part), every next ad +1/4, three ads = the full XP. The XP of each
 unlocked part goes to City Pass at once (city_pass.add_xp "arcade"). Counted like the daily-bonus ads: by Monetag's
@@ -86,6 +88,9 @@ DEFAULTS: Dict[str, Any] = {
     "ads_per_reward": 3,
     "ad_shares_pct": [50, 25, 25],          # share of the game's XP unlocked by the 1st / 2nd / 3rd ad
     "one_ad_max_xp": 15,                    # a game worth up to this XP needs ONE ad for all of it (0 = always the chain)
+    # the guide: «Иногда, чтобы забрать XP, после игры нужно посмотреть короткую рекламу» — the share of rewarded
+    # games that ask for ads (drawn per game); the others credit the XP at once. 100 = after every game, 0 = never
+    "ad_chance_pct": 50,
     "reward_ttl_hours": 24,                 # an unclaimed reward can be finished with ads within this time
     # weekly rating = the BEST single rated game of the week (games_hub). A free game («Тренировка», no attempt left)
     # is not rated; when it beats the player's record of the week he may pay `record_price_city` to rate it.
@@ -140,6 +145,7 @@ def _clean(doc: Dict[str, Any]) -> Dict[str, Any]:
     cfg["ads_per_reward"], cfg["ad_shares_pct"] = n, shares
     cfg["reward_ttl_hours"] = _int(cfg.get("reward_ttl_hours"), 1, 168, 24)
     cfg["one_ad_max_xp"] = _int(cfg.get("one_ad_max_xp"), 0, 100000, DEFAULTS["one_ad_max_xp"])
+    cfg["ad_chance_pct"] = _int(cfg.get("ad_chance_pct"), 0, 100, DEFAULTS["ad_chance_pct"])
     cfg["record_price_city"] = _int(cfg.get("record_price_city"), 0, 1_000_000, DEFAULTS["record_price_city"])
     cfg["free_rounds_per_day"] = _int(cfg.get("free_rounds_per_day"), 0, 1000, DEFAULTS["free_rounds_per_day"])
     cfg["nofill_grants_per_day"] = _int(cfg.get("nofill_grants_per_day"), 0, 100, DEFAULTS["nofill_grants_per_day"])
@@ -422,8 +428,8 @@ async def _sync(db, rid: str) -> Optional[Dict[str, Any]]:
         return rw
     ads_cfg = await _ads.get_config(db)
     preview = bool(rw.get("preview"))
-    if (not _ads.ads_active(ads_cfg) and not preview) or rw.get("nofill_unlocked"):
-        n = len(rw["shares"])                                 # ads are off / no ad to show → the whole reward
+    if (not _ads.ads_active(ads_cfg) and not preview) or rw.get("nofill_unlocked") or rw.get("no_ads"):
+        n = len(rw["shares"])                                 # ads are off / not asked this time / no ad to show → all
         cnt = {"confirmed": n, "reported": n, "pending": 0}
     else:
         cnt = await _confirmed_ads(db, rid, ads_cfg, preview)
@@ -682,10 +688,14 @@ def create_arcade_router(db, get_current_user, get_current_admin) -> APIRouter:
             import ads as _ads
             ads_cfg = await _ads.get_config(db)
             rid = str(uuid.uuid4())
+            preview = bool(s.get("preview"))
+            # ads only SOMETIMES: a rewarded game asks for them with the chance `ad_chance_pct` (a preview always
+            # shows them, so the admin can test the chain); otherwise — and when ads are off — the XP comes at once
+            no_ads = not preview and (not _ads.ads_active(ads_cfg) or secrets.randbelow(100) >= cfg["ad_chance_pct"])
             rw = {"id": rid, "user_id": current_user.id, "session_id": sid, "game": s["game"], "difficulty": s["difficulty"],
                   "score": chk["score"], "xp_total": xp, "xp_unlocked": 0, "xp_credited": 0, "xp_capped": 0,
                   "shares": shares_for(cfg, xp), "ads_confirmed": 0, "ads_pending": 0, "status": "pending",
-                  "preview": bool(s.get("preview")), "no_ads": not _ads.ads_active(ads_cfg) and not s.get("preview"),
+                  "preview": preview, "no_ads": no_ads,
                   "day": _day(), "created_at": _now().isoformat(),
                   "expires_at": (_now() + timedelta(hours=cfg["reward_ttl_hours"])).isoformat()}
             await db.arcade_rewards.insert_one(rw)
@@ -699,7 +709,7 @@ def create_arcade_router(db, get_current_user, get_current_admin) -> APIRouter:
             promo = await games_hub.on_arcade_finish(db, current_user.id, s["game"], int(chk["score"] or 0), sid,
                                                      bool(chk["ok"]), bool(s.get("preview")), rw_doc,
                                                      free=bool(s.get("free")))
-            if reward and rw_doc and (promo or {}).get("chest", {}).get("pending"):
+            if reward and rw_doc and ((promo or {}).get("chest") or {}).get("pending"):
                 reward["chest"] = {"state": "pending", "game": s["game"]}
         except Exception as e:
             logger.warning(f"arcade promo rewards failed: {e}")

@@ -9,7 +9,7 @@ show.steps — «Показать на деле»: selectors of real buttons ({b
 """
 import importlib
 
-SEED_REV = 18
+SEED_REV = 19
 
 SECTIONS = [
     {"id": "start", "icon": "🚀", "t": {"ru": "Начало", "en": "Getting started", "es": "Primeros pasos", "zh": "入门", "fr": "Démarrer", "de": "Erste Schritte", "ja": "はじめに", "ko": "시작하기", "id": "Memulai"}},

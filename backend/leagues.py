@@ -13,7 +13,7 @@ Three ratings in every group (each can be switched off by the admin)
     points     — activity points (daily/weekly goals, shifts, repairs, sales,
                  streak days) with per-action and per-day caps;
     units_sold — units of resources sold to OTHER players this week;
-    ton_sold   — TON earned from those sales this week.
+    ton_sold   — TON the seller earned from those sales this week (after the sale tax).
     Sales to the City Market and between linked accounts never count.
 
 End of week
@@ -252,8 +252,10 @@ async def add_activity(db, uid: str, action: str, count: int = 1) -> int:
     return pts
 
 
-async def add_sale(db, uid: str, units: int, ton: float) -> int:
-    """A sale to ANOTHER player (callers exclude the City Market and linked accounts)."""
+async def add_sale(db, uid: str, units: int, ton: float, earned: Optional[float] = None) -> int:
+    """A sale to ANOTHER player (callers exclude the City Market and linked accounts).
+    `ton` = what the buyer paid (activity points); `earned` = what the seller got after the sale tax — the
+    rating «Продажи, GRAM» (ton_sold) counts it, so it matches the sales in the seller's history."""
     if not uid or (units <= 0 and ton <= 0):
         return 0
     cfg = await get_config(db)
@@ -268,7 +270,8 @@ async def add_sale(db, uid: str, units: int, ton: float) -> int:
     pts = max(0, min(raw, int(cfg["caps"]["sale"]) - int(d.get("sale_points", 0))))
     pts = max(0, min(pts, int(cfg["daily_points_cap"]) - int(d.get("points", 0))))
     await db.league_members.update_one({"user_id": uid, "week": m["week"]},
-                                       {"$inc": {"units_sold": int(units), "ton_sold": round(float(ton), 6),
+                                       {"$inc": {"units_sold": int(units),
+                                                 "ton_sold": round(float(ton if earned is None else earned), 6),
                                                  "points": pts, f"daily.{day}.sale_points": pts,
                                                  f"daily.{day}.points": pts}})
     return pts
@@ -289,9 +292,9 @@ def activity_bg(uid: str, action: str, count: int = 1) -> None:
         _spawn(add_activity(_DB, uid, action, count))
 
 
-def sale_bg(uid: str, units: int, ton: float) -> None:
+def sale_bg(uid: str, units: int, ton: float, earned: Optional[float] = None) -> None:
     if _DB is not None:
-        _spawn(add_sale(_DB, uid, units, ton))
+        _spawn(add_sale(_DB, uid, units, ton, earned))
 
 
 # ───────────────────────────── standings ─────────────────────────────

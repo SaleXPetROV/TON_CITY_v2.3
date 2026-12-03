@@ -26,6 +26,7 @@ def world(monkeypatch):
     async def users():
         await db.users.insert_many([{"id": "p1", "username": "alice"}, {"id": "p2", "username": "bob"}])
         await db.admin_settings.insert_one({"type": "arcade", "enabled": True})          # «Игры» switched on
+        await db.admin_settings.update_one({"type": "minigame_event"}, {"$set": {"sorter_enabled": True}})  # off by default
     asyncio.run(users())
     return db, c, who, got
 
@@ -104,3 +105,20 @@ def test_endless_mode_three_lives():
         a = {"i": it["i"], "b": b, "t": t + 400}; t = a["t"] + ms.GAP_MS; acts.append(a)
     r = ms.score(seed, acts)
     assert r["lives_left"] == 0 and r["last_item"] == 15 and r["cleared"] == 13
+
+
+def test_no_chest_for_a_good_sorter_game_while_chests_are_off(monkeypatch):
+    """The Sorter follows the switch of all games (`game_chests_enabled`, off by default as in the guide)."""
+    db, c, who, got = world(monkeypatch)
+    async def backdate(sid):
+        await db.minigame_sessions.update_one({"id": sid}, {"$set": {"started_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).isoformat()}})
+    s = c.post("/api/minigames/sorter/start").json(); asyncio.run(backdate(s["session_id"]))
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    assert r["stars"] == 3 and r["chest"]["given"] is False and r["chest"]["reason"] == "chests_off"
+    assert r["opened_chests"] == [] and r["nft_enabled"] is False
+    assert asyncio.run(db.mg_user_containers.count_documents({"user_id": "p1"})) == 0
+    asyncio.run(db.admin_settings.update_one({"type": "minigame_event"}, {"$set": {"game_chests_enabled": True}}))
+    s = c.post("/api/minigames/sorter/start").json(); asyncio.run(backdate(s["session_id"]))
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    assert r["stars"] == 3 and r["chest"].get("reason") != "chests_off"      # the admin switched chests on: the chest
+    # is decided by its own rules again (given with a chest set up — test_minigame_rewards)

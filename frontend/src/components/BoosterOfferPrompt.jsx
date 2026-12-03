@@ -1,7 +1,7 @@
 /**
  * BoosterOfferPrompt — a booster that did not fit (the inventory holds 10, backend/boosters.py) waits as an
- * OFFER: take $CITY on the bonus balance instead (100 with VIP, 50 without), or free a slot and take the booster (within 7 days; then it is
- * exchanged for $CITY automatically). This dialog appears wherever the player is:
+ * OFFER: take $CITY on the bonus balance instead (100 with VIP, 50 without), free a slot and take the booster (within 7 days; then it is
+ * exchanged for $CITY automatically), or «Активировать» it right away (needs no slot). This dialog appears wherever the player is:
  *   • on load, if offers are pending (once per session unless new ones come),
  *   • when the server pushes a `booster_offer` notification (City Pass, minigames, chests, admin gifts…),
  *   • on the window event `boosters:offers` (CityPassPage fires it after a claim).
@@ -17,7 +17,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { useTranslation } from '@/lib/translations';
 import { subscribeUserSocket } from '@/lib/userSocket';
 import { fill } from '@/lib/translationsMore';
-import { offerLabel } from '@/lib/boosterOffers';
+import { offerLabel, offerActivation, offerError } from '@/lib/boosterOffers';
 
 const API = `${process.env.REACT_APP_BACKEND_URL || ''}/api`;
 const auth = () => ({ headers: { Authorization: `Bearer ${localStorage.getItem('token') || localStorage.getItem('ton_city_token')}` } });
@@ -70,8 +70,7 @@ export default function BoosterOfferPrompt({ user }) {
       window.dispatchEvent(new CustomEvent('boosters:changed'));
       await load();
     } catch (e) {
-      const det = e?.response?.data?.detail;
-      toast.error(det === 'boosters_full' ? t('bo_full_err') : det === 'offer_closed' ? t('bo_offer_closed') : (det || 'Error'));
+      toast.error(offerError(e, t));
       await load();
     } finally { setBusy(false); }
   };
@@ -112,6 +111,17 @@ export default function BoosterOfferPrompt({ user }) {
                   {t('bo_offer_claim')}
                 </Button>
               </div>
+              {(() => {                                 // switch it on right away: needs no free slot
+                const can = offerActivation(o, data?.active || []);
+                return (<>
+                  <Button size="sm" className="mt-2 w-full bg-emerald-500 text-black hover:bg-emerald-400" disabled={busy || !can.ok}
+                    title={can.ok ? '' : t(can.reason)} data-testid={`booster-offer-activate-${o.id}`}
+                    onClick={() => act(`${API}/boosters/offers/${o.id}/activate`, () => t('boostActivated'))}>
+                    ⚡ {t('boostActivate')}
+                  </Button>
+                  {!can.ok && <div className="mt-1 text-[10px] text-amber-200/80" data-testid={`offer-activate-why-${o.id}`}>{t(can.reason)}</div>}
+                </>);
+              })()}
             </div>
           ))}
         </div>

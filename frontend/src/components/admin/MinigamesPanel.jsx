@@ -96,7 +96,8 @@ function CampaignTab({ api }) {
         </div>
       </Card>
       <Card title="📦 «Сортировщик»">
-        <label className="flex items-center gap-2 text-sm text-white"><input type="checkbox" checked={cfg.sorter_enabled !== false} onChange={(e) => set('sorter_enabled', e.target.checked)} data-testid="mg-sorter-enabled" /> «Сортировщик» есть в «Играх»</label>
+        <label className="flex items-center gap-2 text-sm text-white"><input type="checkbox" checked={!!cfg.sorter_enabled} onChange={(e) => set('sorter_enabled', e.target.checked)} data-testid="mg-sorter-enabled" /> «Сортировщик» есть в «Играх»</label>
+        <div className="text-[11px] text-amber-200/80">По умолчанию выключен: в Справочнике игрока («Игры») — 9 игр без «Сортировщика». Включите — и в игре станет 10 игр, Справочник с этим разойдётся.</div>
         <div className="grid md:grid-cols-3 gap-3">
           <Field label="Лимит партий в сутки (0 = без лимита)"><input type="number" min={0} max={50} className={inp} value={cfg.attempts_per_day} onChange={(e) => set('attempts_per_day', e.target.value)} /></Field>
           <Field label="Античит: потолок партий в сутки"><input type="number" min={1} className={inp} value={cfg.daily_cap} onChange={(e) => set('daily_cap', e.target.value)} /></Field>
@@ -114,6 +115,8 @@ function CampaignTab({ api }) {
         </div>
       </Card>
       <Card title="🎁 Сундук за партию (все игры)">
+        <label className="flex items-center gap-2 text-sm text-white"><input type="checkbox" checked={!!cfg.game_chests_enabled} onChange={(e) => set('game_chests_enabled', e.target.checked)} data-testid="mg-game-chests-enabled" /> Давать сундук за хорошую партию</label>
+        <div className="text-[11px] text-amber-200/80">По умолчанию выключено: в Справочнике игрока игры дают только XP City Pass и призы недели, без сундуков. Части NFT за игры приходят только в этом сундуке.</div>
         <div className="grid md:grid-cols-3 gap-3">
           <Field label="Какой сундук"><select className={inp} value={cfg.chest_container_id || ''} onChange={(e) => set('chest_container_id', e.target.value)} data-testid="mg-chest-container">
             <option value="">— не выдавать —</option>{refs.container.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>

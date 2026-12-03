@@ -608,13 +608,13 @@ Only games with a reward (with an attempt) give XP; training gives none. Game XP
     ),
     "games": dict(
         t='Games',
-        s='10 mini-games: City Pass XP, chests and weekly $CITY prizes.',
-        b="""The **«Games»** button is on the «Businesses» page, under «Tasks». Inside are 10 games: Snake, 2048, Shooter, Racing, Basketball, Skyscraper, Memory, Quick math, Tic-tac-toe and Sorter.
-- **Games with a reward.** Each game has {{gm_attempts}} attempts; a new one comes every {{gm_regen}} h. Such a game gives City Pass XP: the better the result, the more XP. To collect the XP, watch a short ad after the game; if there is no ad right now, the XP is credited without it. A good result also brings a chest.
+        s='9 mini-games: City Pass XP and weekly $CITY prizes.',
+        b="""The **«Games»** button is on the «Businesses» page, under «Tasks». Inside are 9 games: Snake, 2048, Shooter, Racing, Basketball, Skyscraper, Memory, Quick math and Tic-tac-toe.
+- **Games with a reward.** Each game has {{gm_attempts}} attempts; a new one comes every {{gm_regen}} h. Such a game gives City Pass XP: the better the result, the more XP. Sometimes, to collect the XP, you need to watch a short ad after the game; if there is no ad right now, the XP is credited without it.
 - **Training.** Out of attempts — keep playing: no XP and not rated.
 - **Weekly rating.** Every game has its own rating — by your **best** result of the week, not the sum. A week runs from Monday 00:00 to Sunday 23:59 MSK.
 - **Prizes.** On Monday at 00:00 MSK places 1–5 of every game get $CITY on the bonus balance: {{gm_prizes}}. Place N is paid when the game's rating has at least 2×N players (with 6 players — places 1–3). Of accounts on one device only one gets a prize.
-- **A record from training.** Beat your weekly record in training — within 15 minutes you can rate it for {{gm_record}} $CITY (bonus balance first). It gives no XP and no chest.
+- **A record from training.** Beat your weekly record in training — within 15 minutes you can rate it for {{gm_record}} $CITY (bonus balance first). It gives no XP.
 > A tie — whoever set the result earlier is higher. The weekly prize comes with a notification and is shown in «Transaction history».""",
     ),
 }

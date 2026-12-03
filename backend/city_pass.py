@@ -333,6 +333,20 @@ async def _xp_mult(db, uid: str) -> int:
         return 1
 
 
+async def quest_xp_factor(db, uid: str) -> int:
+    """How many XP one XP written on a quest card is really worth to this player right now:
+    0 while no City Pass season is running (no XP is credited at all), 2 with the «×2 опыт» booster, else 1.
+    The quest cards multiply by it, so the card shows exactly what `add_xp(..., "quest", n)` will credit."""
+    try:
+        cfg = await get_config(db)
+        start, end, _ = season_bounds(cfg)
+        if not cfg["enabled"] or not (start <= _now() < end):
+            return 0
+    except Exception:
+        return 1
+    return await _xp_mult(db, uid)
+
+
 async def add_xp(db, uid: str, action: str, count: int = 1, ton: float = 0.0) -> int:
     if not uid:
         return 0

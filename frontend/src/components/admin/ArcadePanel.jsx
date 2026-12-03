@@ -94,7 +94,7 @@ function ArcadeGames({ token }) {
     try {
       const body = {
         enabled: !!f.enabled, daily_xp_cap: Number(f.daily_xp_cap), ads_per_reward: Number(f.ads_per_reward),
-        ad_shares_pct: f.ad_shares_pct.slice(0, Number(f.ads_per_reward)).map(Number), reward_ttl_hours: Number(f.reward_ttl_hours), one_ad_max_xp: Number(f.one_ad_max_xp),
+        ad_shares_pct: f.ad_shares_pct.slice(0, Number(f.ads_per_reward)).map(Number), reward_ttl_hours: Number(f.reward_ttl_hours), one_ad_max_xp: Number(f.one_ad_max_xp), ad_chance_pct: Number(f.ad_chance_pct),
         record_price_city: Number(f.record_price_city), free_rounds_per_day: Number(f.free_rounds_per_day),
         nofill_grants_per_day: Number(f.nofill_grants_per_day),
         games: Object.fromEntries(Object.entries(f.games).map(([g, v]) => [g, {
@@ -162,6 +162,9 @@ function ArcadeGames({ token }) {
                 </label>
                 <label className="block">Мало XP — одна реклама: до скольких XP (0 — всегда цепочка)
                   <Input type="number" min="0" value={f.one_ad_max_xp} onChange={(e) => setF((s) => ({ ...s, one_ad_max_xp: e.target.value }))} className="h-8 mt-1 bg-black/40 border-white/10 text-xs" />
+                </label>
+                <label className="block">Реклама нужна после доли игр, % (100 — после каждой, 0 — никогда; остальные получают XP сразу)
+                  <Input type="number" min="0" max="100" value={f.ad_chance_pct ?? 50} onChange={(e) => setF((s) => ({ ...s, ad_chance_pct: e.target.value }))} className="h-8 mt-1 bg-black/40 border-white/10 text-xs" data-testid="arcade-ad-chance" />
                 </label>
                 <label className="block">Незабранный остаток хранится, часов
                   <Input type="number" min="1" max="168" value={f.reward_ttl_hours} onChange={(e) => setF((s) => ({ ...s, reward_ttl_hours: e.target.value }))} className="h-8 mt-1 bg-black/40 border-white/10 text-xs" />

@@ -15,7 +15,7 @@ import { toUserFriendlyAddress, normalizeAddressForTonConnect, isSameTonAddress 
 import { useLanguage } from '@/context/LanguageContext';
 import { useTranslation } from '@/lib/translations';
 import { tonToCity, cityToTon, formatCity, formatCityBal, formatTon, CITY_RATE } from '@/lib/currency';
-import { MAX_PRICE_VALUE, clampPriceValue } from '@/lib/priceLimits';
+import { MAX_PRICE_VALUE, MIN_DEPOSIT_GRAM, clampPriceValue } from '@/lib/priceLimits';
 import SupportModal from './SupportModal';
 import {
   isTelegramMiniApp,
@@ -58,6 +58,10 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
   const { language } = useLanguage();
   const { t } = useTranslation(language);
   const [amount, setAmount] = useState('');
+  const amountNum = parseFloat(amount);
+  // below 1 GRAM the top-up is not allowed: the button stays off and the hint turns red
+  const depositOk = Number.isFinite(amountNum) && amountNum >= MIN_DEPOSIT_GRAM;
+  const depositTooSmall = amount !== '' && !depositOk;
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeDepositTab, setActiveDepositTab] = useState('ton');
   const [promoCode, setPromoCode] = useState('');
@@ -192,8 +196,8 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
       return;
     }
 
-    if (!amount || parseFloat(amount) <= 0) {
-      toast.error(t('enterCorrectAmount'));
+    if (!depositOk) {
+      toast.error(t('minDepositHint'));
       return;
     }
 
@@ -331,7 +335,7 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
             <Input
               type="number"
               step="0.01"
-              min="0.1"
+              min={MIN_DEPOSIT_GRAM}
               max={MAX_PRICE_VALUE}
               value={amount}
               onChange={(e) => setAmount(clampPriceValue(e.target.value))}
@@ -339,6 +343,12 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
               className="mt-2 text-lg [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
               data-testid="deposit-amount-input"
             />
+            <p
+              className={`mt-1.5 text-xs ${depositTooSmall ? 'text-red-400' : 'text-text-muted'}`}
+              data-testid="deposit-min-hint"
+            >
+              {t('minDepositHint')}
+            </p>
           </div>
 
           {amount && parseFloat(amount) > 0 && (
@@ -429,7 +439,7 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
             ) : (
               <Button
                 onClick={handleDeposit}
-                disabled={!amount || parseFloat(amount) <= 0 || isProcessing}
+                disabled={!depositOk || isProcessing}
                 className="flex-1 bg-green-600 hover:bg-green-700"
                 data-testid="confirm-deposit-btn"
               >

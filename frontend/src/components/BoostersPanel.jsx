@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { getResource, boosterName } from '@/lib/resourceConfig';
 import { buffTexts } from '@/lib/buffText';
 import { fill, fmtLeft } from '@/lib/translationsMore';
-import { offerLabel } from '@/lib/boosterOffers';
+import { offerLabel, offerActivation, offerError } from '@/lib/boosterOffers';
 import ResIcon, { BoosterIcon } from '@/components/ResIcon';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
@@ -43,8 +43,7 @@ export default function BoostersPanel({ t, lang, onChanged }) {
       toast.success(okMsg(r.data || {}));
       await load(); onChanged && onChanged();
     } catch (e) {
-      const det = e?.response?.data?.detail;
-      toast.error(det === 'boosters_full' ? t('bo_full_err') : det === 'offer_closed' ? t('bo_offer_closed') : (det || 'Error'));
+      toast.error(offerError(e, t));
       await load();
     } finally { setBusy(false); }
   };
@@ -137,6 +136,17 @@ export default function BoostersPanel({ t, lang, onChanged }) {
                     {t('bo_offer_claim')}
                   </Button>
                 </div>
+                {(() => {                               // switch it on right away: needs no free slot
+                  const can = offerActivation(o, d.active);
+                  return (<>
+                    <Button size="sm" className="w-full bg-emerald-500 text-black hover:bg-emerald-400" disabled={busy || !can.ok}
+                      title={can.ok ? '' : t(can.reason)} data-testid={`boosters-offer-activate-${o.id}`}
+                      onClick={() => decide(`${BACKEND_URL}/api/boosters/offers/${o.id}/activate`, () => t('boostActivated'))}>
+                      ⚡ {t('boostActivate')}
+                    </Button>
+                    {!can.ok && <div className="mt-1 text-[10px] text-amber-200/80" data-testid={`offer-activate-why-${o.id}`}>{t(can.reason)}</div>}
+                  </>);
+                })()}
               </div>
             ))}
             {!room && <div className="text-[11px] text-amber-200/80">{t('bo_offer_full')}</div>}

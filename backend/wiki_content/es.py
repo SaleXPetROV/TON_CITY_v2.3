@@ -608,13 +608,13 @@ Solo las partidas con recompensa (con intento) dan XP; la práctica no. El XP de
     ),
     "games": dict(
         t='Juegos',
-        s='10 minijuegos: XP del City Pass, cofres y premios semanales en $CITY.',
-        b="""El botón **«Juegos»** está en la página «Negocios», debajo de «Tareas». Dentro hay 10 juegos: Serpiente, 2048, Disparos, Carreras, Baloncesto, Rascacielos, Memoria, Cálculo rápido, Tres en raya y Clasificador.
-- **Partidas con recompensa.** Cada juego tiene {{gm_attempts}} intentos; uno nuevo llega cada {{gm_regen}} h. Esa partida da XP del City Pass: cuanto mejor el resultado, más XP. Para recoger el XP, mira un anuncio corto tras la partida; si ahora no hay anuncio, el XP se acredita sin él. Un buen resultado también da un cofre.
+        s='9 minijuegos: XP del City Pass y premios semanales en $CITY.',
+        b="""El botón **«Juegos»** está en la página «Negocios», debajo de «Tareas». Dentro hay 9 juegos: Serpiente, 2048, Disparos, Carreras, Baloncesto, Rascacielos, Memoria, Cálculo rápido y Tres en raya.
+- **Partidas con recompensa.** Cada juego tiene {{gm_attempts}} intentos; uno nuevo llega cada {{gm_regen}} h. Esa partida da XP del City Pass: cuanto mejor el resultado, más XP. A veces, para recoger el XP, hay que ver un anuncio corto tras la partida; si ahora no hay anuncio, el XP se acredita sin él.
 - **Práctica.** Sin intentos puedes seguir jugando: sin XP y sin ranking.
 - **Ranking semanal.** Cada juego tiene su ranking — por tu **mejor** resultado de la semana, no por la suma. La semana va del lunes 00:00 al domingo 23:59 MSK.
 - **Premios.** El lunes a las 00:00 MSK los puestos 1–5 de cada juego reciben $CITY en el saldo de bonificación: {{gm_prizes}}. El puesto N se paga si el ranking del juego tiene al menos 2×N jugadores (con 6 jugadores — puestos 1–3). De las cuentas de un mismo dispositivo solo una recibe premio.
-- **Récord de práctica.** Si superas tu récord semanal en práctica, en 15 minutos puedes contarlo en el ranking por {{gm_record}} $CITY (primero del saldo de bonificación). No da XP ni cofre.
+- **Récord de práctica.** Si superas tu récord semanal en práctica, en 15 minutos puedes contarlo en el ranking por {{gm_record}} $CITY (primero del saldo de bonificación). No da XP.
 > Empate: queda arriba quien logró el resultado antes. El premio semanal llega con una notificación y aparece en el «Historial».""",
     ),
 }

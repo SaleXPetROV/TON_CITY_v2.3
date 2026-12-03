@@ -277,6 +277,33 @@ async def claim_offer(db, uid: str, offer_id: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
+async def activate_offer(db, uid: str, offer_id: str) -> Dict[str, Any]:
+    """Switch the offered booster on RIGHT NOW: it never enters the inventory, so it needs no free slot — the way
+    out when the inventory is full. The usual rules of activation apply (max 2 effects at once; a tier-3 buff needs
+    a business and must not be running already). Atomic: the offer is decided once; on a refusal it stays pending."""
+    o = await db.booster_offers.find_one({"id": offer_id, "user_id": uid, "status": "pending"}, {"_id": 0})
+    if not o:
+        raise HTTPException(status_code=409, detail="offer_closed")
+    if o.get("kind") == "item":                       # check first: a refused offer must stay as it was
+        await _check_item(db, uid, o.get("key") or "")
+    o = await db.booster_offers.find_one_and_update({"id": offer_id, "user_id": uid, "status": "pending"},
+                                                    {"$set": {"status": "activating"}})
+    if not o:
+        raise HTTPException(status_code=409, detail="offer_closed")
+    try:
+        if o.get("kind") == "item":
+            out = await _apply_item(db, uid, o["key"])
+        else:
+            from routes.buffs import activate_t3
+            user = await db.users.find_one({"id": uid}, {"_id": 0}) or {}
+            out = await activate_t3(db, user, f"{o.get('resource')}_tutorial", consume=False)
+    except Exception:
+        await db.booster_offers.update_one({"id": offer_id, "status": "activating"}, {"$set": {"status": "pending"}})
+        raise
+    await db.booster_offers.update_one({"id": offer_id}, {"$set": {"status": "activated", "decided_at": _now().isoformat()}})
+    return {"ok": True, "kind": o.get("kind"), "key": o.get("key"), "resource": o.get("resource"), "result": out}
+
+
 async def expire_offers(db, uid: Optional[str] = None) -> int:
     """Offers older than OFFER_DAYS are exchanged for $CITY automatically (and the player is told)."""
     flt: Dict[str, Any] = {"status": "pending", "expires_at": {"$lt": _now().isoformat()}}
@@ -326,18 +353,28 @@ async def grant(db, uid: str, reward: Dict[str, Any], source: str = "") -> Dict[
     return {**r, "item": key, **(await store_item(db, uid, key, n, source))}
 
 
-async def activate(db, uid: str, key: str) -> Dict[str, Any]:
-    """Use one item. Atomic: an item is never spent twice."""
+async def _check_item(db, uid: str, key: str) -> None:
+    """An item key the player may switch on now: known, and not over the limit of 2 effects (core/effects.py)."""
     if _kind(key) not in FIELD and key != "repair_all":
         raise HTTPException(status_code=400, detail="Unknown item")
-    if key != "repair_all":                          # not more than 2 effects at once (core/effects.py)
+    if key != "repair_all":
         from core.effects import can_activate, LIMIT_DETAIL
         u0 = await db.users.find_one({"id": uid}, {"_id": 0}) or {}
         if not can_activate(u0, _kind(key)):
             raise HTTPException(status_code=409, detail=LIMIT_DETAIL)
+
+
+async def activate(db, uid: str, key: str) -> Dict[str, Any]:
+    """Use one item. Atomic: an item is never spent twice."""
+    await _check_item(db, uid, key)
     res = await db.users.update_one({"id": uid, f"boosters.{key}": {"$gte": 1}}, {"$inc": {f"boosters.{key}": -1}})
     if res.modified_count == 0:
         raise HTTPException(status_code=400, detail="Нет такого усилителя")
+    return await _apply_item(db, uid, key)
+
+
+async def _apply_item(db, uid: str, key: str) -> Dict[str, Any]:
+    """The effect of one item (the caller has already taken the item, or the offer that stood for it)."""
     u = await db.users.find_one({"id": uid}, {"_id": 0}) or {}
     now = _now()
     if key == "repair_all":
@@ -432,5 +469,10 @@ def create_boosters_router(db, get_current_user) -> APIRouter:
     @r.post("/offers/{offer_id}/claim")
     async def post_claim(offer_id: str, current_user=Depends(get_current_user)):
         return await claim_offer(db, current_user.id, offer_id)
+
+    # switch the offered booster on at once (needs no free slot)
+    @r.post("/offers/{offer_id}/activate")
+    async def post_activate_offer(offer_id: str, current_user=Depends(get_current_user)):
+        return await activate_offer(db, current_user.id, offer_id)
 
     return r

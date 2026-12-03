@@ -608,13 +608,13 @@ Hanya game berhadiah (memakai kesempatan) yang memberi XP; latihan tidak. XP gam
     ),
     "games": dict(
         t='Game',
-        s='10 mini-game: XP City Pass, peti, dan hadiah mingguan $CITY.',
-        b="""Tombol **«Game»** ada di halaman «Bisnis», di bawah «Tugas». Ada 10 game: Ular, 2048, Penembak, Balapan, Basket, Pencakar langit, Memori, Hitung cepat, Tic-tac-toe, dan Penyortir.
-- **Game berhadiah.** Setiap game punya {{gm_attempts}} kesempatan; satu kesempatan baru tiap {{gm_regen}} jam. Game ini memberi XP City Pass: makin baik hasilnya, makin banyak XP. Untuk mengambil XP, tonton iklan singkat setelah game; jika sedang tidak ada iklan, XP diberikan tanpa iklan. Hasil bagus juga memberi peti.
+        s='9 mini-game: XP City Pass dan hadiah mingguan $CITY.',
+        b="""Tombol **«Game»** ada di halaman «Bisnis», di bawah «Tugas». Ada 9 game: Ular, 2048, Penembak, Balapan, Basket, Pencakar langit, Memori, Hitung cepat, dan Tic-tac-toe.
+- **Game berhadiah.** Setiap game punya {{gm_attempts}} kesempatan; satu kesempatan baru tiap {{gm_regen}} jam. Game ini memberi XP City Pass: makin baik hasilnya, makin banyak XP. Terkadang, untuk mengambil XP, Anda perlu menonton iklan singkat setelah game; jika sedang tidak ada iklan, XP diberikan tanpa iklan.
 - **Latihan.** Kesempatan habis — tetap bisa main: tanpa XP dan tidak masuk peringkat.
 - **Peringkat mingguan.** Setiap game punya peringkat sendiri — berdasarkan hasil **terbaik** minggu ini, bukan jumlahnya. Seminggu dari Senin 00:00 sampai Minggu 23:59 MSK.
 - **Hadiah.** Senin pukul 00:00 MSK peringkat 1–5 tiap game mendapat $CITY ke saldo bonus: {{gm_prizes}}. Peringkat N dibayar jika peringkat game punya minimal 2×N pemain (dengan 6 pemain — peringkat 1–3). Dari akun di satu perangkat, hanya satu yang mendapat hadiah.
-- **Rekor dari latihan.** Memecahkan rekor mingguan saat latihan? Dalam 15 menit bisa dimasukkan ke peringkat seharga {{gm_record}} $CITY (saldo bonus dulu). Tanpa XP dan peti.
+- **Rekor dari latihan.** Memecahkan rekor mingguan saat latihan? Dalam 15 menit bisa dimasukkan ke peringkat seharga {{gm_record}} $CITY (saldo bonus dulu). Tanpa XP.
 > Seri — yang mencetak hasil lebih dulu berada di atas. Hadiah mingguan datang lewat notifikasi dan terlihat di «Riwayat transaksi».""",
     ),
 }

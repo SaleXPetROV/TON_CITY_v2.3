@@ -25,7 +25,10 @@ logger_mg = logging.getLogger(__name__)
 EVENT_ID = "sorter_week_1"
 DEFAULTS = {
     "enabled": False, "event_id": EVENT_ID, "game": "sorter", "title": "Сортировщик",
-    "sorter_enabled": True,                # the Sorter is one of the «Игры» (the main switch is «Аркада» → enabled)
+    # The player's guide (documentation/rewards/games.md) describes 9 games WITHOUT the Sorter and WITHOUT chests:
+    # both are off by default; the admin may switch them on again («Аркада» tab), knowing the guide says otherwise.
+    "sorter_enabled": False,               # the Sorter among the «Игры» (the main switch is «Аркада» → enabled)
+    "game_chests_enabled": False,          # a chest for a good Arcade game (and the NFT piece inside it)
     "starts_at": "", "ends_at": "",
     "attempts_per_day": 0,                 # 0 = unlimited games (the spec); chests are limited instead
     "daily_cap": 100,                      # anti-cheat ceiling of games per MSK day
@@ -68,6 +71,22 @@ async def get_config(db) -> Dict[str, Any]:
         cfg["leaderboard_prizes"] = [{"from": p["from"], "to": p["to"], "kind": "city", "city": p.get("city", 0)} for p in doc["prizes"]]
     cfg["finalized"] = doc.get("finalized")
     return cfg
+
+
+DOCS_GAMES_MARK = "docs_games_v1"
+
+
+async def apply_docs_games_once(db) -> bool:
+    """Once per database: the settings saved before the guide changed (10 games, chests) are brought to it —
+    the Sorter and the chest of a good game are switched off. Later admin choices are kept (it runs once).
+    A database without these settings yet is created already marked: its defaults are the guide's."""
+    await db.admin_settings.update_one({"type": "minigame_event"},
+                                       {"$setOnInsert": {"type": "minigame_event", "migrations": [DOCS_GAMES_MARK]}},
+                                       upsert=True)
+    res = await db.admin_settings.update_one({"type": "minigame_event", "migrations": {"$ne": DOCS_GAMES_MARK}},
+                                             {"$set": {"sorter_enabled": False, "game_chests_enabled": False},
+                                              "$addToSet": {"migrations": DOCS_GAMES_MARK}})
+    return bool(res.modified_count)
 
 
 def is_active(cfg, now=None) -> bool:
@@ -293,9 +312,10 @@ def create_minigames_router(db, get_current_user, get_current_admin, get_optiona
         # opened anyway and they get a notification in Telegram too; otherwise the app shows the opening itself
         notify = "full" if body.get("background") else "app"
         new = await mr.check_thresholds(db, uid, bid if active else "", cpoints, best, notify=notify)
-        chest = await mr.game_chest(db, uid, s["id"], st, cfg, notify=notify) if (active and not reason) else \
-            {"given": False, "reason": "rejected" if reason else "inactive", "chests_today": await mr.chests_today(db, uid),
-             "chests_per_day": int(cfg.get("chests_per_day") or 0)}
+        chests = games_hub.chests_on(cfg)                     # the chest of a good game: the switch of all games
+        chest = await mr.game_chest(db, uid, s["id"], st, cfg, notify=notify) if (active and not reason and chests) else \
+            {"given": False, "reason": "rejected" if reason else ("inactive" if not active else "chests_off"),
+             "chests_today": await mr.chests_today(db, uid), "chests_per_day": int(cfg.get("chests_per_day") or 0)}
         nft = {}
         if active and not reason:                     # the Sorter's NFT: total points + a piece in its chest (100 %)
             try:
@@ -314,7 +334,7 @@ def create_minigames_router(db, get_current_user, get_current_admin, get_optiona
                 # chests already opened (the game chest + chests of reward thresholds): the app plays the opening
                 "opened_chests": ([chest["chest"]] if chest.get("chest") else []) + [n["chest"] for n in new if n.get("chest")],
                 "new_boosters": [n["user_booster_id"] for n in new if n.get("user_booster_id")],
-                "total_points": nft.get("total_points"), "nft_enabled": bool(nft.get("enabled")),
+                "total_points": nft.get("total_points"), "nft_enabled": bool(nft.get("enabled")) and chests,
                 "nft_piece": chest.get("nft_piece"),
                 "attempts_left": _attempts_left(cfg, await _games_today(db, uid, cfg))}
 

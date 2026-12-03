@@ -10,6 +10,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { useTranslation } from '@/lib/translations';
 import { tonToCity, formatCity, formatTon } from '@/lib/currency';
 import { normalizeAddressForTonConnect, isSameTonAddress } from '@/lib/tonAddress';
+import { MIN_DEPOSIT_GRAM } from '@/lib/priceLimits';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const API = `${BACKEND_URL}/api`;
@@ -52,8 +53,9 @@ export default function LandPurchaseTopUpModal({ isOpen, onClose, cell, userBala
   const priceTon = snap.priceTon;
   const shortfallTonRaw = Math.max(0, snap.priceTon - snap.balanceTon);
   // Round the shortfall up to 2 decimals so the credited amount definitely
-  // covers the plot price after conversion dust.
-  const neededTon = Math.ceil(shortfallTonRaw * 100) / 100;
+  // covers the plot price after conversion dust. A top-up is never below 1 GRAM.
+  const shortTon = Math.ceil(shortfallTonRaw * 100) / 100;
+  const neededTon = Math.max(MIN_DEPOSIT_GRAM, shortTon);
   const neededCity = tonToCity(neededTon);
 
   const isLinked = !!linkedWallet;
@@ -231,7 +233,7 @@ export default function LandPurchaseTopUpModal({ isOpen, onClose, cell, userBala
         <div className="space-y-4 mt-2">
           <div className="p-3 sm:p-4 bg-white/5 rounded-lg space-y-1.5 sm:space-y-2" data-testid="land-topup-summary">
             <div className="text-amber-300 font-semibold text-sm sm:text-base break-words" data-testid="land-topup-shortfall">
-              {t('topUpShortfall').replace('{city}', formatCity(neededCity))}
+              {t('topUpShortfall').replace('{city}', formatCity(tonToCity(shortTon)))}
             </div>
             <div className="text-xs sm:text-sm text-gray-300 break-words" data-testid="land-topup-recommend">
               {t('topUpRecommend')

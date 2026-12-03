@@ -56,10 +56,10 @@ def test_game_nft_flow():
             state["user"] = SimpleNamespace(id=uid, username="gnuser", is_admin=False)
             call(db.admin_settings.update_one, {"type": "ads"}, {"$set": {"type": "ads", "enabled": False}}, True)
             call(db.admin_settings.update_one, {"type": "minigame_event"},
-                 {"$set": {"type": "minigame_event", "chests_per_day": 50, "chest_container_id": "c_sorter",
+                 {"$set": {"type": "minigame_event", "chests_per_day": 50, "chest_container_id": "c_sorter", "game_chests_enabled": True,
                            "arcade_chest_score": {"snake": 100}}}, True)
             call(db.admin_settings.delete_one, {"type": "game_nfts"})
-            c.put("/api/admin/arcade", json={"enabled": True, "one_ad_max_xp": 0, "games": {"snake": {"enabled": True, "attempts_max": 20, "target_score": 400}}})
+            c.put("/api/admin/arcade", json={"enabled": True, "one_ad_max_xp": 0, "ad_chance_pct": 100, "games": {"snake": {"enabled": True, "attempts_max": 20, "target_score": 400}}})
 
             def play(score):
                 s = c.post("/api/arcade/snake/start", json={"difficulty": "normal"}).json()

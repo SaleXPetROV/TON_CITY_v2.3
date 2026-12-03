@@ -171,3 +171,58 @@ def test_city_pass_claim_returns_the_offers(db):
         assert r["granted"][0]["stored"] == 0 and len(r["offers"]) == 1
         assert bo.held_count(await db.users.find_one({"id": "u"})) == 10
     run(go())
+
+
+async def _full_with_offer(db, reward):
+    await bo.grant(db, "u", {"type": "auto_shift", "hours": 24, "count": 10})     # the inventory is full
+    r = await bo.grant(db, "u", reward)
+    assert r["offers"]
+    return r["offers"][0]
+
+
+def test_activate_an_offer_right_away_needs_no_free_slot(db):
+    async def go():
+        o = await _full_with_offer(db, {"type": "warehouse_guard", "hours": 12})
+        r = await bo.activate_offer(db, "u", o["id"])
+        assert r["ok"] and r["key"] == "warehouse_guard_12h"
+        u = await db.users.find_one({"id": "u"})
+        assert u.get("decay_protected_until")                                  # the guard runs
+        assert u["boosters"] == {"auto_shift_24h": 10}                        # nothing taken, nothing added
+        assert (await db.booster_offers.find_one({"id": o["id"]}))["status"] == "activated"
+        assert await bo.pending_offers(db, "u") == []
+        with pytest.raises(HTTPException) as e:                                # decided once
+            await bo.activate_offer(db, "u", o["id"])
+        assert e.value.detail == "offer_closed"
+    run(go())
+
+
+def test_activate_an_offer_keeps_the_limit_of_two_effects(db):
+    async def go():
+        now = datetime.now(timezone.utc)
+        o = await _full_with_offer(db, {"type": "xp_x2", "hours": 12})
+        soon = (now + timedelta(hours=3)).isoformat()
+        await db.users.update_one({"id": "u"}, {"$set": {"auto_shift_until": soon, "decay_protected_until": soon}})
+        with pytest.raises(HTTPException) as e:
+            await bo.activate_offer(db, "u", o["id"])
+        assert e.value.status_code == 409 and e.value.detail == "boosters_limit"
+        assert (await db.booster_offers.find_one({"id": o["id"]}))["status"] == "pending"   # still the player's choice
+        rep = await _full_with_offer(db, {"type": "repair_all"})                            # instant: not counted
+        assert (await bo.activate_offer(db, "u", rep["id"]))["ok"]
+    run(go())
+
+
+def test_activate_a_tier3_offer_switches_the_buff_on_without_a_warehouse_unit(db):
+    async def go():
+        o = await _full_with_offer(db, {"type": "t3", "resource": "neuro_core"})
+        with pytest.raises(HTTPException) as e:                                # a buff needs a working business
+            await bo.activate_offer(db, "u", o["id"])
+        assert e.value.detail == "tutorial_buff_needs_business"
+        assert (await db.booster_offers.find_one({"id": o["id"]}))["status"] == "pending"
+        await db.businesses.insert_one({"id": "b1", "owner": "u", "business_type": "helios", "level": 1, "status": "active"})
+        r = await bo.activate_offer(db, "u", o["id"])
+        assert r["ok"] and r["result"]["buff"]["resource_id"] == "neuro_core"
+        u = await db.users.find_one({"id": "u"})
+        assert [b["resource_id"] for b in u["active_resource_buffs"]] == ["neuro_core"]
+        assert "neuro_core_tutorial" not in (u.get("resources") or {})       # no unit was needed or taken
+        assert u["resources"]["gold_bill"] == 50
+    run(go())

@@ -49,6 +49,9 @@ def world(monkeypatch, tmp_path=None):
         monkeypatch.setenv("UPLOADS_ROOT", str(tmp_path))
     run(base(db))
     run(db.admin_settings.insert_one({"type": "arcade", "enabled": True}))      # «Игры» switched on
+    run(db.admin_settings.update_one({"type": "minigame_event"}, {"$set": {"type": "minigame_event", "sorter_enabled": True,
+                                                                         "game_chests_enabled": True}},
+                                     upsert=True))                              # the Sorter and chests: off by default
     return db, c, who
 
 

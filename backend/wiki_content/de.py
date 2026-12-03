@@ -608,13 +608,13 @@ Nur Spiele mit Belohnung (mit Versuch) geben XP; Training nicht. Spiel-XP pro Ta
     ),
     "games": dict(
         t='Spiele',
-        s='10 Minispiele: City-Pass-XP, Truhen und wöchentliche $CITY-Preise.',
-        b="""Der Button **„Spiele“** ist auf der Seite „Unternehmen“ unter „Aufgaben“. Darin sind 10 Spiele: Snake, 2048, Shooter, Rennen, Basketball, Wolkenkratzer, Memory, Schnellrechnen, Tic-Tac-Toe und Sortierer.
-- **Spiele mit Belohnung.** Jedes Spiel hat {{gm_attempts}} Versuche; alle {{gm_regen}} Std. kommt ein neuer. So ein Spiel gibt City-Pass-XP: je besser das Ergebnis, desto mehr XP. Um die XP zu holen, schau nach dem Spiel eine kurze Werbung; gibt es gerade keine, werden die XP ohne sie gutgeschrieben. Ein gutes Ergebnis bringt zusätzlich eine Truhe.
+        s='9 Minispiele: City-Pass-XP und wöchentliche $CITY-Preise.',
+        b="""Der Button **„Spiele“** ist auf der Seite „Unternehmen“ unter „Aufgaben“. Darin sind 9 Spiele: Snake, 2048, Shooter, Rennen, Basketball, Wolkenkratzer, Memory, Schnellrechnen und Tic-Tac-Toe.
+- **Spiele mit Belohnung.** Jedes Spiel hat {{gm_attempts}} Versuche; alle {{gm_regen}} Std. kommt ein neuer. So ein Spiel gibt City-Pass-XP: je besser das Ergebnis, desto mehr XP. Manchmal musst du nach dem Spiel eine kurze Werbung schauen, um die XP zu holen; gibt es gerade keine, werden die XP ohne sie gutgeschrieben.
 - **Training.** Keine Versuche mehr — spiel weiter: ohne XP und ohne Wertung.
 - **Wochenwertung.** Jedes Spiel hat seine eigene Wertung — nach deinem **besten** Ergebnis der Woche, nicht der Summe. Die Woche geht von Montag 00:00 bis Sonntag 23:59 MSK.
 - **Preise.** Am Montag um 00:00 MSK erhalten die Plätze 1–5 jedes Spiels $CITY aufs Bonusguthaben: {{gm_prizes}}. Platz N wird bezahlt, wenn die Wertung mindestens 2×N Spieler hat (bei 6 Spielern — Plätze 1–3). Von Konten auf einem Gerät bekommt nur eines einen Preis.
-- **Rekord aus dem Training.** Wochenrekord im Training geschlagen? Innerhalb von 15 Minuten kannst du ihn für {{gm_record}} $CITY werten lassen (zuerst vom Bonusguthaben). Keine XP und keine Truhe.
+- **Rekord aus dem Training.** Wochenrekord im Training geschlagen? Innerhalb von 15 Minuten kannst du ihn für {{gm_record}} $CITY werten lassen (zuerst vom Bonusguthaben). Keine XP.
 > Gleichstand: Wer das Ergebnis früher erzielt hat, steht oben. Der Wochenpreis kommt mit einer Benachrichtigung und steht im „Verlauf“.""",
     ),
 }

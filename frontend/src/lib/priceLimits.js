@@ -44,3 +44,6 @@ export function clampPriceValue(value) {
 export function onClampedChange(setter) {
   return (e) => setter(clampPriceValue(e.target.value));
 }
+
+/** The smallest top-up: below 1 GRAM the «Пополнить» button stays off. */
+export const MIN_DEPOSIT_GRAM = 1;

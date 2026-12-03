@@ -8453,3 +8453,22 @@ Object.keys(__marketRaceI18n).forEach((code) => {
   if (!translations[code]) translations[code] = {};
   Object.assign(translations[code], __marketRaceI18n[code]);
 });
+
+// ────────────────────────────────────────────────────────────────────────────
+// Top up: the smallest amount is 1 GRAM (9 langs).
+// ────────────────────────────────────────────────────────────────────────────
+const __minDepositI18n = {
+  en: { minDepositHint: "Minimum top-up is 1 GRAM" },
+  ru: { minDepositHint: "Минимальное пополнение — 1 GRAM" },
+  es: { minDepositHint: "La recarga mínima es de 1 GRAM" },
+  zh: { minDepositHint: "最低充值 1 GRAM" },
+  fr: { minDepositHint: "La recharge minimale est de 1 GRAM" },
+  de: { minDepositHint: "Die Mindestaufladung beträgt 1 GRAM" },
+  ja: { minDepositHint: "最低入金額は1 GRAMです" },
+  ko: { minDepositHint: "최소 충전 금액은 1 GRAM입니다" },
+  id: { minDepositHint: "Isi ulang minimum 1 GRAM" },
+};
+Object.keys(__minDepositI18n).forEach((code) => {
+  if (!translations[code]) translations[code] = {};
+  Object.assign(translations[code], __minDepositI18n[code]);
+});

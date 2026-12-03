@@ -511,10 +511,11 @@ async def accounts_linked(uid_a: Optional[str], uid_b: Optional[str]) -> bool:
 
 
 async def sale_event(seller_ref: Any, buyer_ref: Any, amount: int, unique: Optional[str] = None,
-                     ton: Optional[float] = None) -> None:
+                     ton: Optional[float] = None, earned: Optional[float] = None) -> None:
     """A real sale to another player (counts for `market_sell` quests).
-    `ton` = the sale's value; given only for sales to PLAYERS (the City Market
-    passes none), it feeds the league ratings «units sold» / «TON sold»."""
+    `ton` = the sale's value (what the buyer paid); given only for sales to PLAYERS (the City Market
+    passes none), it feeds the league points and the City Pass sale XP. `earned` = what the seller got after
+    the sale tax — the league rating «Продажи, GRAM» (ton_sold) counts this, as the seller sees it in his history."""
     s_uid = await _resolve_uid(seller_ref)
     b_uid = await _resolve_uid(buyer_ref)
     if not s_uid or (b_uid and await accounts_linked(s_uid, b_uid)):
@@ -524,27 +525,27 @@ async def sale_event(seller_ref: Any, buyer_ref: Any, amount: int, unique: Optio
         try:
             import leagues
             import city_pass
-            leagues.sale_bg(s_uid, int(amount), float(ton))
+            leagues.sale_bg(s_uid, int(amount), float(ton), None if earned is None else float(earned))
             city_pass.sale_bg(s_uid, float(ton))
         except Exception:
             pass
 
 
-async def _safe_sale(seller_ref, buyer_ref, amount, unique, ton=None):
+async def _safe_sale(seller_ref, buyer_ref, amount, unique, ton=None, earned=None):
     try:
-        await sale_event(seller_ref, buyer_ref, amount, unique, ton)
+        await sale_event(seller_ref, buyer_ref, amount, unique, ton, earned)
     except Exception as e:
         logger.warning(f"quests: sale event failed: {e}")
 
 
 def fire_sale(seller_ref: Any, buyer_ref: Any, amount: int, unique: Optional[str] = None,
-              ton: Optional[float] = None) -> None:
+              ton: Optional[float] = None, earned: Optional[float] = None) -> None:
     """Fire-and-forget version of sale_event."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(_safe_sale(seller_ref, buyer_ref, amount, unique, ton))
+    task = loop.create_task(_safe_sale(seller_ref, buyer_ref, amount, unique, ton, earned))
     _bg.add(task)
     task.add_done_callback(_bg.discard)
 
@@ -901,15 +902,20 @@ async def msg(key: str, lang: str) -> str:
 
 
 # ───────────────────────────── presentation ─────────────────────────────
-def _serialize(t: Dict[str, Any], uq: Optional[Dict[str, Any]], lang: str) -> Dict[str, Any]:
+def _serialize(t: Dict[str, Any], uq: Optional[Dict[str, Any]], lang: str, xp_factor: int = 1) -> Dict[str, Any]:
+    """`xp_factor` = city_pass.quest_xp_factor. The card shows the quest's own XP (`xp_base`) and the «×2» badge
+    (`xp_mult`) while the «×2 опыт» booster runs; `xp` = what the claim really credits (nothing while no City Pass
+    season runs — the card then shows no XP)."""
     target = int(t.get("target", 1) or 1)
+    xp_card = int(t.get("reward_xp", 0) or 0)
     progress = min(int((uq or {}).get("progress", 0) or 0), target)
     return {
         "id": t["id"], "kind": t["kind"], "difficulty": t.get("difficulty"),
         "title": _loc(t.get("title"), lang), "description": _loc(t.get("description"), lang),
         "progress": progress, "target": target,
         "status": (uq or {}).get("status", "active"),
-        "reward": {"city": int(t.get("reward_city", 0) or 0), "xp": int(t.get("reward_xp", 0) or 0)},
+        "reward": {"city": int(t.get("reward_city", 0) or 0), "xp": xp_card * xp_factor, "xp_base": xp_card,
+                   "xp_mult": xp_factor},
         "deep_link": t.get("deep_link"),
         "event": t.get("event"),        # lets the app highlight the button that does the job
     }
@@ -965,8 +971,14 @@ async def build_overview(uid: str, lang: str) -> Dict[str, Any]:
         rows = await _DB.user_quests.find({"user_id": uid, "kind": kind, "period_key": period_key(kind)}, {"_id": 0}).to_list(100)
         return {r["quest_id"]: r for r in rows}
 
+    try:
+        import city_pass
+        xp_factor = await city_pass.quest_xp_factor(_DB, uid)
+    except Exception as e:
+        logger.warning(f"quests overview: xp factor failed: {e}")
+        xp_factor = 1
     ob_docs = await user_docs("onboarding")
-    onboarding = [_serialize(t, ob_docs.get(t["id"]), lang)
+    onboarding = [_serialize(t, ob_docs.get(t["id"]), lang, xp_factor)
                   for t in sorted([t for t in tpls.values() if t["kind"] == "onboarding" and t.get("active", True)],
                                   key=lambda x: x.get("order", 0))]
     out: Dict[str, Any] = {}
@@ -977,7 +989,7 @@ async def build_overview(uid: str, lang: str) -> Dict[str, Any]:
             logger.exception(f"quests overview: {kind} assignment failed for {uid}: {e}")
             ids = []
         docs = await user_docs(kind)
-        items = [_serialize(tpls[i], docs.get(i), lang) for i in ids if i in tpls and tpls[i].get("active", True)]
+        items = [_serialize(tpls[i], docs.get(i), lang, xp_factor) for i in ids if i in tpls and tpls[i].get("active", True)]
         out[kind] = {"items": items, "ends_at": period_end_iso(kind),
                      "all_claimed": bool(items) and all(x["status"] == "claimed" for x in items)}
     ob_done = sum(1 for x in onboarding if x["status"] == "claimed")
@@ -1064,24 +1076,29 @@ async def claim(uid: str, quest_id: str, lang: str) -> Dict[str, Any]:
             })
         except Exception as e:
             logger.warning(f"quests: tx log failed: {e}")
-    await track(uid, "quest_claimed", quest_id=quest_id, kind=t["kind"], city=city, xp=xp)
     try:   # leagues: a claimed daily / weekly goal = activity points
         import leagues
-        import city_pass
         if t["kind"] in ("daily", "weekly"):
             _act = "daily_goal" if t["kind"] == "daily" else "weekly_goal"
             leagues.activity_bg(uid, _act, 1)
-        # City Pass gets EXACTLY the XP written on the quest card (newbie, daily and weekly alike),
-        # right now — not in the background — so the app shows it at once
-        if xp > 0:
-            await city_pass.add_xp(_DB, uid, "quest", xp)
-    except Exception as _xe:
-        logger.debug(f"quests: city pass xp failed: {_xe}")
+    except Exception as _le:
+        logger.debug(f"quests: league points failed: {_le}")
+    # City Pass gets the XP written on the quest card (newbie, daily and weekly alike) — ×2 with the «×2 опыт»
+    # booster, none while no season runs — right now, not in the background. The answer reports what was REALLY
+    # credited (the card shows the same: build_overview → city_pass.quest_xp_factor), never the bare card number.
+    xp_credited = 0
+    if xp > 0:
+        try:
+            import city_pass
+            xp_credited = int(await city_pass.add_xp(_DB, uid, "quest", xp) or 0)
+        except Exception as _xe:
+            logger.warning(f"quests: city pass xp failed: {_xe}")
+    await track(uid, "quest_claimed", quest_id=quest_id, kind=t["kind"], city=city, xp=xp_credited, xp_card=xp)
     shield_granted = False
     if t["kind"] == "weekly":
         shield_granted = await _maybe_weekly_shield(uid)
     return {"ok": True, "quest_id": quest_id,
-            "granted": {"city": city, "xp": xp, "capped": capped, "shield": shield_granted}}
+            "granted": {"city": city, "xp": xp_credited, "xp_card": xp, "capped": capped, "shield": shield_granted}}
 
 
 async def _maybe_weekly_shield(uid: str) -> bool:

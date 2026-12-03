@@ -8,9 +8,10 @@ is paid only when the week has at least 2×N players; of two prize winners on on
 record of the week the app offers to rate it for `record_price_city` $CITY (arcade settings, default 200) within
 15 minutes — the purchased record keeps the time it was PLAYED (ties: earlier wins) and gives no XP / chest.
 
-Every game gives (minigame_rewards.py): points of the game's WEEKLY rating, a chest for a good game (the daily chest
-limit is shared by all games), threshold rewards of that game (for points of the week / for the record), puzzles,
-boosters, NFT. Every game has its own list of leaders and prizes (scores of different games can't be compared):
+Every game gives (minigame_rewards.py): points of the game's WEEKLY rating, threshold rewards of that game (for points
+of the week / for the record), puzzles, boosters, NFT — and, only when the admin switches `game_chests_enabled` on (off
+by default: the player's guide has 9 games without the Sorter and without chests), a chest for a good game (the daily
+chest limit is shared by all games). The Sorter is listed only with `sorter_enabled` (off by default too). Every game has its own list of leaders and prizes (scores of different games can't be compared):
 board = `w<monday MSK>:<game>`; when the week ends (Monday 00:00 MSK) the prizes of every board are given once
 (finalize_weeks, every 10 minutes). Arcade games also keep their City Pass XP unlocked by ads (arcade.py).
 
@@ -93,7 +94,12 @@ async def games_on(db) -> bool:
 async def sorter_on(db, cfg: Optional[Dict[str, Any]] = None) -> bool:
     import minigames as mg
     cfg = cfg or await mg.get_config(db)
-    return cfg.get("sorter_enabled", True) is not False and await games_on(db)
+    return bool(cfg.get("sorter_enabled")) and await games_on(db)
+
+
+def chests_on(cfg: Dict[str, Any]) -> bool:
+    """A chest for a good Arcade game (minigames settings `game_chests_enabled`, off by default — the guide has none)."""
+    return bool(cfg.get("game_chests_enabled"))
 
 
 async def my_board(db, uid: str, bid: str) -> Dict[str, Any]:
@@ -215,14 +221,17 @@ async def on_arcade_finish(db, uid: str, game: str, score: int, session_id: str,
     pts = await mr.add_points(db, uid, bid, int(score))          # activity (threshold rewards «points of the week»)
     await mr.set_best(db, uid, bid, int(score))                  # the week's record → the list of leaders
     new = await mr.check_thresholds(db, uid, bid, pts, best, notify="app", game=game)
-    need = chest_score(cfg, await arcade.get_config(db), game)
     nft: Dict[str, Any] = {}
     try:
         import game_nfts
         nft = await game_nfts.after_game(db, uid, game, int(score))
     except Exception as e:
         logger.warning(f"game nft after game: {e}")
-    if score < need:
+    need = chest_score(cfg, await arcade.get_config(db), game)
+    chest: Optional[Dict[str, Any]]
+    if not chests_on(cfg):
+        chest = None                                                           # no chests (the guide has none)
+    elif score < need:
         chest: Dict[str, Any] = {"given": False, "reason": "low_score"}
     elif reward and reward.get("status") == "done":
         chest = await give_game_chest(db, uid, game, session_id, cfg)          # no ads to watch → at once
@@ -236,16 +245,17 @@ async def on_arcade_finish(db, uid: str, game: str, score: int, session_id: str,
             chest = {"given": False, "reason": "no_reward"}                    # a game without XP (free round) has no ads
         else:
             chest = await give_game_chest(db, uid, game, session_id, cfg)
-    chest["chests_today"] = await mr.chests_today(db, uid)
-    chest["chests_per_day"] = int(cfg.get("chests_per_day") or 0)
-    chest["min_score"] = need
+    if chest is not None:
+        chest["chests_today"] = await mr.chests_today(db, uid)
+        chest["chests_per_day"] = int(cfg.get("chests_per_day") or 0)
+        chest["min_score"] = need
     out.update(counted=True, campaign_points=pts, best_score=best, new_best=new_best, chest=chest,
                week_best=await mr.week_best(db, uid, bid),
                place=(await my_board(db, uid, bid))["place"],
-               opened_chests=([chest["chest"]] if chest.get("chest") else []) + [n["chest"] for n in new if n.get("chest")],
+               opened_chests=([chest["chest"]] if (chest or {}).get("chest") else []) + [n["chest"] for n in new if n.get("chest")],
                new_rewards=[{"id": n["reward"]["id"], "type": n["reward"]["type"], "name": n["reward"]["name"],
                              "name_i18n": n["reward"].get("name_i18n")} for n in new],
-               total_points=nft.get("total_points"), nft_enabled=bool(nft.get("enabled")))
+               total_points=nft.get("total_points"), nft_enabled=bool(nft.get("enabled")) and chests_on(cfg))
     return out
 
 
@@ -582,7 +592,7 @@ def create_games_hub_router(db, get_current_user, get_current_admin=None) -> API
         on = bool(acfg.get("enabled"))
         games: List[Dict[str, Any]] = []
         if on or is_admin:
-            sorter_enabled = cfg.get("sorter_enabled", True) is not False
+            sorter_enabled = bool(cfg.get("sorter_enabled"))
             if sorter_enabled or is_admin:
                 sb = await my_board(db, uid, board_id("sorter"))
                 games.append({"id": "sorter", "kind": "sorter", "playable": sorter_enabled and on,
@@ -598,13 +608,14 @@ def create_games_hub_router(db, get_current_user, get_current_admin=None) -> API
                               "chest_score": chest_score(cfg, acfg, g)})
         try:
             import game_nfts
-            nft = await game_nfts.hub_summary(db, uid)
+            nft = await game_nfts.hub_summary(db, uid) if chests_on(cfg) else {}   # pieces come only in chests
             for g in games:
                 if g["id"] in nft:
                     g["nft"] = nft[g["id"]]
         except Exception as e:
             logger.debug(f"hub nft: {e}")
         return {"enabled": on, "week": {"id": week_id(), "ends_at": week_ends_at()},
+                "chests_enabled": chests_on(cfg),
                 "chests_today": await mr.chests_today(db, uid), "chests_per_day": int(cfg.get("chests_per_day") or 0),
                 "games": games, "user_id": uid}
 
@@ -616,8 +627,9 @@ async def clean_admin_patch(db, upd: Dict[str, Any], clean_prizes) -> None:
     games = set(arcade_games())
     if "arcade_rewards_enabled" in upd:
         upd["arcade_rewards_enabled"] = bool(upd["arcade_rewards_enabled"])
-    if "sorter_enabled" in upd:
-        upd["sorter_enabled"] = bool(upd["sorter_enabled"])
+    for k in ("sorter_enabled", "game_chests_enabled"):
+        if k in upd:
+            upd[k] = bool(upd[k])
     if "arcade_chest_score" in upd:
         upd["arcade_chest_score"] = {g: max(0, int(float(v or 0))) for g, v in dict(upd["arcade_chest_score"] or {}).items() if g in games}
     if "arcade_prizes" in upd:

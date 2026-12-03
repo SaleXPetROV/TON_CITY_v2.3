@@ -134,3 +134,31 @@ def test_rewards_list_accepts_comma_text():
         cfg = await lg.save_config(db, {"boards": {"points": {"rewards_city": "500, 250,100"}}})
         assert cfg["boards"]["points"]["rewards_city"] == [500, 250, 100]
     run(go())
+
+
+def test_sales_board_counts_what_the_seller_earned_after_tax():
+    """«Продажи, GRAM» = what the seller got (as in his history), not what the buyer paid with the sale tax in it."""
+    async def go():
+        db = await _db(1)
+        await lg.add_sale(db, "u0", 10, 0.10, earned=0.095)          # a 5 % sale tax
+        await lg.add_sale(db, "u0", 5, 0.05)                           # an old caller without `earned`: the sale value
+        m = await db.league_members.find_one({"user_id": "u0"})
+        assert m["units_sold"] == 15 and abs(m["ton_sold"] - 0.145) < 1e-9
+        assert m["points"] == 15                                       # points still by the sale value (0.15 / 0.01)
+    run(go())
+
+
+def test_sale_event_passes_the_earnings_to_the_league(monkeypatch):
+    import quests
+    import city_pass
+    got = {}
+    monkeypatch.setattr(lg, "sale_bg", lambda uid, units, ton, earned=None: got.update(uid=uid, units=units, ton=ton, earned=earned))
+    monkeypatch.setattr(city_pass, "sale_bg", lambda uid, ton: None)
+
+    async def go():
+        db = await _db(2)
+        quests.init(db)
+        quests._tpl_cache["items"] = []
+        await quests.sale_event("u0", "u1", 3, unique="s1", ton=0.3, earned=0.27)
+    run(go())
+    assert got == {"uid": "u0", "units": 3, "ton": 0.3, "earned": 0.27}

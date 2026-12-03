@@ -65,6 +65,7 @@ def test_arcade_game_feeds_promotion():
             # games on; ads off (XP credited at once); snake: chest from 300 points
             call(db.admin_settings.update_one, {"type": "minigame_event"},
                  {"$set": {"type": "minigame_event", "chests_per_day": 4, "chest_container_id": "c_sorter",
+                           "game_chests_enabled": True, "sorter_enabled": True,
                            "arcade_chest_score": {"snake": 300},
                            "arcade_prizes": {"snake": [{"from": 1, "to": 1, "kind": "city", "city": 2000}]}}}, True)
             call(db.minigame_points.delete_many, {"campaign_id": games_hub.board_id("snake")})

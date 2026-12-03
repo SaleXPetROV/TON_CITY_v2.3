@@ -149,6 +149,7 @@ def test_the_sorter_never_crashes_on_broken_taps(db):
     app.include_router(mg.create_minigames_router(db, lambda: me, lambda: {"id": "adm"}, None))
     run(db.users.insert_one({"id": "u", "username": "u"}))
     run(db.admin_settings.insert_one({"type": "arcade", "enabled": True}))
+    run(db.admin_settings.update_one({"type": "minigame_event"}, {"$set": {"sorter_enabled": True}}, upsert=True))
     bad = [None, "x", 5, [None], [{"i": "a", "b": "b", "t": "c"}], [{"i": -1, "b": 99, "t": -5}],
            [{"i": 10 ** 9, "b": 0, "t": 10 ** 12}], [{}] * 5000]
     with TestClient(app, raise_server_exceptions=False) as c:

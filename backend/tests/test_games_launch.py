@@ -56,7 +56,7 @@ def _play(c, db, call, game="snake", score=100, free=False):
 
 
 def _setup(c, call, db, ads=False, attempts=4):
-    c.put("/api/admin/arcade", json={"enabled": True, "one_ad_max_xp": 100,
+    c.put("/api/admin/arcade", json={"enabled": True, "one_ad_max_xp": 100, "ad_chance_pct": 100,
                                      "games": {"snake": {"enabled": True, "attempts_max": attempts, "regen_minutes": 120,
                                                          "target_score": 400, "diffs": {"hard": {"xp": 20}}}}})
     if ads:

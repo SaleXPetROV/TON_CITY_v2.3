@@ -4508,7 +4508,7 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     logger.info(f"Market purchase: {amount} {listing['resource_type']} for {total_cost} GRAM")
     # Daily activity: buyer bought units (seller is credited at listing time).
     await bump_daily_trade(buyer_id, bought=amount)
-    quest_engine.fire_sale(listing.get("seller_id"), buyer_id, amount, ton=total_cost)
+    quest_engine.fire_sale(listing.get("seller_id"), buyer_id, amount, ton=total_cost, earned=seller_receives)
     if listing.get("seller_id") == market_maker.CITY_MARKET_ID:
         try:
             await market_maker.on_player_bought(db, listing, amount, total_cost, buyer_id)
@@ -18754,6 +18754,9 @@ async def startup_event():
                     async def _minigame_rewards_setup():
                         try:
                             import minigame_rewards as _mr
+                            import minigames as _mg_docs
+                            if await _mg_docs.apply_docs_games_once(db):
+                                logger.info("games: the Sorter and the chests of a good game switched off (player's guide: 9 games, no chests)")
                             await _mr.ensure_indexes(db)
                             made = await _mr.seed_defaults(db)
                             if any(made.values()):

@@ -79,7 +79,12 @@ function QuestCard({ q, lang, onClaim, onGo, busy }) {
         </div>
         <div className="text-right flex-shrink-0">
           <div className="text-xs font-bold text-yellow-400 whitespace-nowrap">+{q.reward.city} $CITY</div>
-          {q.reward.xp > 0 && <div className="text-[10px] text-cyan-300">+{q.reward.xp} XP</div>}
+          {/* the quest's XP + «×2» while the «×2 опыт» booster runs (the claim credits double); none without a City Pass season */}
+          {q.reward.xp > 0 && (
+            <div className="text-[10px] text-cyan-300" data-testid={`quest-xp-${q.id}`}>
+              +{q.reward.xp_base ?? q.reward.xp} XP{q.reward.xp_mult > 1 && <span className="ml-1 rounded bg-cyan-400/20 px-1 font-bold">×{q.reward.xp_mult}</span>}
+            </div>
+          )}
         </div>
       </div>
       <div className="mt-2 flex items-center gap-2">
@@ -143,7 +148,10 @@ export default function QuestBoard({ lang = 'en', onChanged }) {
     try {
       const r = await axios.post(`${API}/quests/${q.id}/claim?lang=${encodeURIComponent(lang)}`, {}, authHeaders());
       const g = r.data?.granted || {};
-      toast.success(`${q.title}: +${g.city || 0} $CITY${g.xp ? ` · +${g.xp} XP` : ''}`);
+      // the quest's XP as on the card: «+20 XP ×2» when the «×2 опыт» booster doubled it (40 credited)
+      const mult = g.xp_card ? Math.round(g.xp / g.xp_card) : 1;
+      const xpText = mult > 1 && g.xp === g.xp_card * mult ? `+${g.xp_card} XP ×${mult}` : `+${g.xp} XP`;
+      toast.success(`${q.title}: +${g.city || 0} $CITY${g.xp ? ` · ${xpText}` : ''}`);
       if (g.capped) toast.message(tl('capped', lang));
       await load();
       onChanged && onChanged();

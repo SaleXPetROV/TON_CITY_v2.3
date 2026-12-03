@@ -739,10 +739,12 @@ export default function ArcadeApp({ preview = false, embedded = false, initialGa
 
         {promoOn && (
           <div className="space-y-2" data-testid="arcade-promo-detail">
-            <div className="rounded-2xl border border-amber-400/25 bg-amber-500/[0.06] p-3 text-[12px] text-white/80 flex items-start gap-2">
-              <Gift className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-              <span>{fill(t('gm_chest_from'), { n: nf(ghGame(game.id)?.chest_score || game.target_score), b: gh.chests_per_day })}</span>
-            </div>
+            {gh.chests_enabled && (                // a chest for a good game: only when the admin switched chests on
+              <div className="rounded-2xl border border-amber-400/25 bg-amber-500/[0.06] p-3 text-[12px] text-white/80 flex items-start gap-2">
+                <Gift className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <span>{fill(t('gm_chest_from'), { n: nf(ghGame(game.id)?.chest_score || game.target_score), b: gh.chests_per_day })}</span>
+              </div>
+            )}
             <MgLeaderboard lang={lang} t={t} game={game.id} myId={gh?.user_id} compact title={t('gm_leaders')} refreshKey={`${game.id}-${gh?.chests_today}`} />
             <button type="button" onClick={() => navigate(`/games/${game.id}/rewards`)} data-testid="arcade-rewards-btn"
               className="w-full h-12 rounded-2xl bg-gradient-to-r from-[#fde68a] via-[#f2b134] to-[#f59e0b] text-[#2a1600] font-black flex items-center justify-center gap-2 active:scale-[0.98] shadow-[0_6px_18px_rgba(242,177,52,.25)]">
@@ -768,7 +770,7 @@ export default function ArcadeApp({ preview = false, embedded = false, initialGa
           <div className="w-12 h-12 rounded-2xl bg-gradient-to-b from-[#fde68a] to-[#f2b134] flex items-center justify-center shadow-lg"><Gamepad2 className="w-6 h-6 text-[#2a1600]" /></div>
           <div className="min-w-0 flex-1">
             <div className="text-xl font-black text-white">{embedded || preview ? t('ar_title') : t('gm_title')}</div>
-            <div className="text-[12px] text-white/65">{embedded || preview ? t('ar_sub') : t('gm_sub')}</div>
+            <div className="text-[12px] text-white/65">{embedded || preview ? t('ar_sub') : t(gh?.chests_enabled ? 'gm_sub' : 'gm_sub_nochest')}</div>
           </div>
           {!embedded && !preview && (
             <button type="button" onClick={() => navigate('/minigames/rewards')} data-testid="games-rewards-btn"

@@ -6,8 +6,11 @@ Once a day (21:00 MSK by default, admin «Порча склада»):
   • the goods above its limit (the overflow) lose `over_pct` (20 %),
   • at least `min_units` (1) unit in total is lost per day when the warehouse is not empty.
 Every resource in the warehouse loses the SAME share (loss / everything), so nothing is singled out — counted in WHOLE
-units, rounded down per resource (resources are traded and used only in whole units: a single tier-3 unit used to rot
-into 0.9 → 0.81 → 0.729, which nobody can sell or use). The «at least 1 unit a day» rule takes that unit from the
+units (resources are traded and used only in whole units: a single tier-3 unit used to rot into 0.9 → 0.81 → 0.729,
+which nobody can sell or use). The share is taken of ALL the goods together and rounded down to whole units (never more
+than the share the player is shown): 30 units → 10 % = 3 units, also when they are 5 kinds × 6 (rounding every kind
+down on its own used to lose 0 + 0 + … → only the «1 unit a day»). Those units are spread over the kinds by their
+exact shares; the whole units left by the rounding go to the biggest remainders (ties: the bigger stack). The «at least 1 unit a day» rule takes that unit from the
 biggest tier-1/2 stack, never a tier-3 one. The warehouse is measured as the player sees it («Склад X / Y»: tier 2 / 3 take more
 space, resources put on the market take space too) — but lots on the market never spoil, only the warehouse goods do.
 Not spoiled: tier-3 resources (owner, 15 Nov 2026 — they still take their place in the warehouse, so the room for
@@ -74,8 +77,18 @@ def plan(resources: Dict[str, Any], capacity: float, listed: float, cfg: Dict[st
     if share <= 0:
         return None
     import math
-    # whole units, rounded down per resource (never more than the whole units there are)
-    dec = {r: float(min(math.floor(goods[r] + 1e-9), math.floor(goods[r] * share + 1e-9))) for r in goods}
+    whole = {r: math.floor(goods[r] + 1e-9) for r in goods}           # only whole units can be lost
+    exact = {r: whole[r] * share for r in goods}
+    # the loss of ALL the goods in whole units (rounded down: never more than the share shown), spread over the kinds
+    target = min(sum(whole.values()), math.floor(sum(exact.values()) + 1e-9))
+    dec = {r: float(math.floor(exact[r] + 1e-9)) for r in goods}
+    left = target - int(sum(dec.values()))
+    for r in sorted(goods, key=lambda k: (-(exact[k] - dec[k]), -whole[k])):   # biggest remainder first
+        if left <= 0:
+            break
+        if whole[r] - dec[r] >= 1:
+            dec[r] += 1.0
+            left -= 1
     if sum(dec.values()) < float(cfg["min_units"]):                   # at least 1 unit a day in total
         pool = [r for r in goods if goods[r] - dec[r] >= 1]
         if pool:

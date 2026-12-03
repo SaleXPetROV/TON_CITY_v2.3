@@ -32,6 +32,29 @@ def test_inside_the_limit_10_percent_every_day_same_share_for_all():
     assert p["overflow"] is False
 
 
+def test_the_share_is_taken_of_all_the_goods_not_of_every_kind():
+    """30 units → 10 % = 3 units, also when they are several kinds (each kind rounded down on its own used to lose 0,
+    so only the «1 unit a day» was taken)."""
+    for res in ({"energy": 6, "scrap": 6, "quartz": 6, "cu": 6, "biomass": 6},      # 5 kinds × 6
+                {"energy": 10, "scrap": 10, "quartz": 10},                          # 3 kinds × 10
+                {"energy": 30},
+                {"chips": 12, "energy": 18}):                                       # tier 2 + tier 1
+        p = ws.plan(res, 1000, 0, CFG)
+        assert p["lost_units"] == 3, res
+        assert all(float(v).is_integer() and v <= res[k] for k, v in p["dec"].items())
+    p = ws.plan({"energy": 25}, 1000, 0, CFG)                       # 2.5 → 2: never more than the 10 % shown
+    assert p["lost_units"] == 2
+    p = ws.plan({"energy": 13, "scrap": 12, "quartz": 9}, 1000, 0, CFG)  # 3.4 → 3: 1 + 1 + the biggest remainder (0.9)
+    assert p["dec"] == {"energy": 1.0, "scrap": 1.0, "quartz": 1.0}
+    p = ws.plan({"energy": 6, "scrap": 6, "quartz": 6, "cu": 6, "biomass": 6}, 10, 0, CFG)   # 10 fit, 20 over
+    assert p["lost_units"] == 5 and p["overflow"] is True            # 10 × 10 % + 20 × 20 % = 5
+
+
+def test_tier3_never_spoils_with_other_goods_either():
+    p = ws.plan({"neuro_core": 30, "gold_bill": 12, "energy": 30}, 5000, 0, CFG)
+    assert p["dec"] == {"energy": 3.0}
+
+
 def test_at_least_one_unit_a_day():
     p = ws.plan({"energy": 5}, 50, 0, CFG)
     assert round(p["lost_units"], 6) == 1
@@ -44,7 +67,7 @@ def test_lots_take_space_but_do_not_spoil():
 
 
 def test_whole_units_and_a_single_tier3_unit_does_not_rot():
-    """Resources are used and traded in whole units: the loss is rounded down per resource; the «1 unit a day» rule
+    """Resources are used and traded in whole units: the loss is rounded down to whole units; the «1 unit a day» rule
     never takes a tier-3 unit (1 war_protocol used to become 0.9 → 0.81 → 0.729)."""
     p = ws.plan({"war_protocol": 1}, 50, 0, CFG)
     assert p is None
@@ -184,3 +207,27 @@ def test_free_warehouse_claim_gives_the_bonus_and_clawback_takes_the_whole_bonus
     assert float(u["bonus_balance"]) == 3 + zb.LEASE_TON_BONUS
     assert float(b["lease_ton_bonus"]) == zb.LEASE_TON_BONUS
     assert took == 3 + zb.LEASE_TON_BONUS and float(u2["bonus_balance"]) == 0
+
+
+def test_run_takes_10_percent_of_all_the_goods_and_keeps_tier3(monkeypatch):
+    """The player's case: 30 units of several kinds, 10 % shown → 3 units lost (it used to be 1); tier 3 stays."""
+    sent = []
+
+    async def fake_notify(db, user, **kw):
+        sent.append(kw)
+    import core.notify
+    monkeypatch.setattr(core.notify, "notify_user", fake_notify)
+    start = {"energy": 6, "scrap": 6, "quartz": 6, "cu": 6, "biomass": 6, "neuro_core": 4}
+
+    async def go():
+        db = mongomock_motor.AsyncMongoMockClient()["spoil30"]
+        await db.users.insert_one({"id": "u", "email": "u@x.io", "resources": dict(start)})
+        await db.businesses.insert_one({"id": "b", "owner": "u", "owner_id": "u", "business_type": "helios",
+                                        "level": 5, "durability": 100, "status": "active"})
+        await ws.run(db, force=True)
+        return (await db.users.find_one({"id": "u"}, {"_id": 0}))["resources"]
+    r = run(go())
+    lost = {k: start[k] - r[k] for k in start}
+    assert sum(lost.values()) == 3 and lost["neuro_core"] == 0
+    assert all(v in (0, 1) for v in lost.values())                  # spread over the kinds, whole units
+    assert sent and "3" in str(sent[0])

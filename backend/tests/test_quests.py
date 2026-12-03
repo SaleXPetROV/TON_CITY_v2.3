@@ -434,3 +434,47 @@ def test_admin_edits_daily_goals(monkeypatch):
     assert c.delete("/api/admin/quests/templates/d_buy1").status_code == 400
     assert c.delete(f"/api/admin/quests/templates/{new_id}").status_code == 200
     assert c.get("/api/admin/quests/meta").json()["daily_per_difficulty"] == {"easy": 2, "medium": 0, "good": 1}
+
+
+async def _pass_on(db, x2=False):
+    import datetime as _dt
+    import city_pass
+    city_pass.init(db)
+    city_pass._idx = False
+    now = _dt.datetime.now(_dt.timezone.utc)
+    await city_pass.save_config(db, {"enabled": True, "starts_at": (now - _dt.timedelta(days=1)).isoformat()})
+    if x2:
+        await db.users.update_one({"id": "u1"}, {"$set": {"xp_x2_until": (now + _dt.timedelta(hours=2)).isoformat()}})
+
+
+def test_quest_card_and_claim_show_the_xp_really_credited():
+    """«Written +N XP, credited another number»: with «×2 опыт» the card and the claim say 2N — what City Pass gets."""
+    async def go():
+        db = await _fresh_db()
+        await _pass_on(db, x2=True)
+        await quests.quest_event("u1", "market_list", 1)
+        ov = await quests.build_overview("u1", "ru")
+        card = {x["id"]: x for x in ov["onboarding"]["items"]}["ob_first_list"]
+        assert card["reward"] == {"city": 15, "xp": 40, "xp_base": 20, "xp_mult": 2}
+        r = await quests.claim("u1", "ob_first_list", "ru")
+        assert r["granted"]["xp"] == 40 and r["granted"]["xp_card"] == 20
+        import city_pass
+        cfg = await city_pass.get_config(db)
+        p = await db.city_pass_progress.find_one({"user_id": "u1", "season_id": cfg["season_id"]})
+        assert p["xp"] == card["reward"]["xp"]                 # exactly what the card showed
+    run(go())
+
+
+def test_without_a_city_pass_season_no_xp_is_promised():
+    async def go():
+        db = await _fresh_db()
+        import city_pass
+        city_pass.init(db)
+        await city_pass.save_config(db, {"enabled": False})
+        await quests.quest_event("u1", "market_list", 1)
+        ov = await quests.build_overview("u1", "ru")
+        card = {x["id"]: x for x in ov["onboarding"]["items"]}["ob_first_list"]
+        assert card["reward"]["xp"] == 0 and card["reward"]["xp_base"] == 20
+        r = await quests.claim("u1", "ob_first_list", "ru")
+        assert r["granted"]["xp"] == 0
+    run(go())

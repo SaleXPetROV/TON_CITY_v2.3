@@ -86,6 +86,85 @@ RESOURCE_BUFFS = {
 }
 
 
+async def activate_t3(db, user: dict, resource_id: str, *, consume: bool = True) -> dict:
+    """Switch a tier-3 resource on as a buff for `user` (a users doc). Consumes 1 unit, lasts N days.
+
+    `resource_id` is the base T3 id (e.g. `neuro_core`, from the resource's card on the warehouse: the gift unit is
+    spent first, then the own stock) or the gift variant (`neuro_core_tutorial`, from Склад → Усилители: ONLY a
+    gift unit is spent — the sellable stock is never touched from there). `consume=False`: the unit is not taken
+    from the warehouse — the caller already holds it (a booster offer activated right away, boosters.py).
+    """
+    gift_only = resource_id.endswith("_tutorial")
+    # Normalize tutorial variants to their base T3 id.
+    base_resource_id = resource_id[:-len("_tutorial")] if gift_only else resource_id
+    if base_resource_id not in RESOURCE_BUFFS:
+        raise HTTPException(status_code=400, detail="Этот ресурс нельзя использовать как баф")
+
+    # v2.1.5 GATE: cannot activate a T3 buff without an active (non-tutorial) business
+    from core.helpers import user_has_active_business
+    if not await user_has_active_business(db, user):
+        raise HTTPException(
+            status_code=400,
+            detail="tutorial_buff_needs_business",
+        )
+
+    resources = user.get("resources", {})
+    tut_key = f"{base_resource_id}_tutorial"
+    qty_tutorial = int(resources.get(tut_key, 0) or 0)
+    qty_regular = 0 if gift_only else int(resources.get(base_resource_id, 0) or 0)
+    if consume and (qty_tutorial + qty_regular) < 1:
+        raise HTTPException(status_code=400, detail="Недостаточно ресурсов (нужна 1 ед.)")
+
+    active_buffs = user.get("active_resource_buffs", []) or []
+    now = datetime.now(timezone.utc)
+
+    # Drop expired
+    active_buffs = [
+        b for b in active_buffs
+        if b.get("expires_at") and
+           (to_aware(b["expires_at"]) or now) > now
+    ]
+
+    if any(b["resource_id"] == base_resource_id for b in active_buffs):
+        raise HTTPException(status_code=400, detail="Этот баф уже активен")
+    # not more than 2 effects at once — tier-3 buffs AND boosters together (core/effects.py)
+    from core.effects import can_activate, LIMIT_DETAIL
+    if not can_activate({**user, "active_resource_buffs": active_buffs}, f"t3:{base_resource_id}", now):
+        raise HTTPException(status_code=409, detail=LIMIT_DETAIL)
+
+    buff = RESOURCE_BUFFS[base_resource_id]
+    expires = now + timedelta(days=buff["duration_days"])
+
+    new_buff = {
+        "resource_id": base_resource_id,
+        "buff_name": buff["name"],
+        "buff_icon": buff["icon"],
+        "buff_description": buff["description"],
+        "effect_type": buff["effect_type"],
+        "effect_value": buff["effect_value"],
+        "activated_at": now.isoformat(),
+        "expires_at": expires.isoformat(),
+        "duration_days": buff["duration_days"],
+        "active": True,
+        "source": "player",          # switched on by the player (the reward is never switched on for him)
+    }
+    active_buffs.append(new_buff)
+
+    # Consume 1 unit — tutorial-reward slot first, then regular stock (nothing when the unit comes from elsewhere).
+    update = {"$set": {"active_resource_buffs": active_buffs}}
+    if consume:
+        update["$inc"] = {f"resources.{tut_key}" if qty_tutorial > 0 else f"resources.{base_resource_id}": -1}
+    await db.users.update_one(get_user_filter(user), update)
+
+    res_info = RESOURCE_TYPES.get(base_resource_id, {})
+    return {
+        "success": True,
+        "message": f"Баф «{buff['name']}» активирован на {buff['duration_days']} дней!",
+        "buff": new_buff,
+        "resource_consumed": f"1 {res_info.get('name_ru', base_resource_id)}" if consume else None,
+    }
+
+
 def create_buffs_router(db):
     """Factory: returns an APIRouter bound to the given Motor database."""
     router = APIRouter(prefix="/api", tags=["buffs"])
@@ -161,95 +240,12 @@ def create_buffs_router(db):
         resource_id: str,
         current_user: User = Depends(get_current_user)
     ):
-        """Activate a T3 resource as a buff. Consumes 1 unit, lasts X days.
-
-        Accepts either the base T3 id (e.g. `neuro_core`, from the resource's card on the warehouse: the gift unit is
-        spent first, then the own stock) or the gift variant (`neuro_core_tutorial`, from Склад → Усилители: ONLY a
-        gift unit is spent — the sellable stock is never touched from there).
-        """
-        gift_only = resource_id.endswith("_tutorial")
-        # Normalize tutorial variants to their base T3 id.
-        base_resource_id = resource_id[:-len("_tutorial")] if gift_only else resource_id
-        if base_resource_id not in RESOURCE_BUFFS:
-            raise HTTPException(status_code=400, detail="Этот ресурс нельзя использовать как баф")
-
+        """Activate a T3 resource as a buff (activate_t3): `neuro_core` from the warehouse card,
+        `neuro_core_tutorial` (a gift unit only) from Склад → Усилители."""
         ui = await get_user_identifiers(current_user)
         if not ui["user"]:
             raise HTTPException(status_code=401, detail="Пользователь не найден")
-        user = ui["user"]
-
-        # v2.1.5 GATE: cannot activate a T3 buff without an active (non-tutorial) business
-        from core.helpers import user_has_active_business
-        if not await user_has_active_business(db, user):
-            raise HTTPException(
-                status_code=400,
-                detail="tutorial_buff_needs_business",
-            )
-
-        resources = user.get("resources", {})
-        tut_key = f"{base_resource_id}_tutorial"
-        qty_tutorial = int(resources.get(tut_key, 0) or 0)
-        qty_regular = 0 if gift_only else int(resources.get(base_resource_id, 0) or 0)
-        if (qty_tutorial + qty_regular) < 1:
-            raise HTTPException(status_code=400, detail="Недостаточно ресурсов (нужна 1 ед.)")
-
-        active_buffs = user.get("active_resource_buffs", []) or []
-        now = datetime.now(timezone.utc)
-
-        # Drop expired
-        active_buffs = [
-            b for b in active_buffs
-            if b.get("expires_at") and
-               (to_aware(b["expires_at"]) or now) > now
-        ]
-
-        if any(b["resource_id"] == base_resource_id for b in active_buffs):
-            raise HTTPException(status_code=400, detail="Этот баф уже активен")
-        # not more than 2 effects at once — tier-3 buffs AND boosters together (core/effects.py)
-        from core.effects import can_activate, LIMIT_DETAIL
-        if not can_activate({**user, "active_resource_buffs": active_buffs}, f"t3:{base_resource_id}", now):
-            raise HTTPException(status_code=409, detail=LIMIT_DETAIL)
-
-        buff = RESOURCE_BUFFS[base_resource_id]
-        expires = now + timedelta(days=buff["duration_days"])
-
-        new_buff = {
-            "resource_id": base_resource_id,
-            "buff_name": buff["name"],
-            "buff_icon": buff["icon"],
-            "buff_description": buff["description"],
-            "effect_type": buff["effect_type"],
-            "effect_value": buff["effect_value"],
-            "activated_at": now.isoformat(),
-            "expires_at": expires.isoformat(),
-            "duration_days": buff["duration_days"],
-            "active": True,
-            "source": "player",          # switched on by the player (the reward is never switched on for him)
-        }
-        active_buffs.append(new_buff)
-
-        # Consume 1 unit — tutorial-reward slot first, then regular stock.
-        inc_ops = {}
-        if qty_tutorial > 0:
-            inc_ops[f"resources.{tut_key}"] = -1
-        else:
-            inc_ops[f"resources.{base_resource_id}"] = -1
-
-        await db.users.update_one(
-            get_user_filter(user),
-            {
-                "$inc": inc_ops,
-                "$set": {"active_resource_buffs": active_buffs},
-            }
-        )
-
-        res_info = RESOURCE_TYPES.get(base_resource_id, {})
-        return {
-            "success": True,
-            "message": f"Баф «{buff['name']}» активирован на {buff['duration_days']} дней!",
-            "buff": new_buff,
-            "resource_consumed": f"1 {res_info.get('name_ru', base_resource_id)}",
-        }
+        return await activate_t3(db, ui["user"], resource_id)
 
     @router.get("/my/resources")
     async def get_my_resources(current_user: User = Depends(get_current_user)):

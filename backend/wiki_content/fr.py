@@ -608,13 +608,13 @@ Seules les parties avec récompense (avec essai) donnent de l’XP ; l’entraî
     ),
     "games": dict(
         t='Jeux',
-        s='10 mini-jeux : XP du City Pass, coffres et prix hebdomadaires en $CITY.',
-        b="""Le bouton **« Jeux »** se trouve sur la page « Entreprises », sous « Missions ». Il contient 10 jeux : Serpent, 2048, Tir, Course, Basket, Gratte-ciel, Mémoire, Calcul rapide, Morpion et Trieur.
-- **Parties avec récompense.** Chaque jeu a {{gm_attempts}} essais ; un nouveau revient toutes les {{gm_regen}} h. Une telle partie donne de l’XP du City Pass : meilleur est le résultat, plus il y a d’XP. Pour récupérer l’XP, regardez une courte pub après la partie ; s’il n’y a pas de pub, l’XP est crédité sans elle. Un bon résultat rapporte aussi un coffre.
+        s='9 mini-jeux : XP du City Pass et prix hebdomadaires en $CITY.',
+        b="""Le bouton **« Jeux »** se trouve sur la page « Entreprises », sous « Missions ». Il contient 9 jeux : Serpent, 2048, Tir, Course, Basket, Gratte-ciel, Mémoire, Calcul rapide et Morpion.
+- **Parties avec récompense.** Chaque jeu a {{gm_attempts}} essais ; un nouveau revient toutes les {{gm_regen}} h. Une telle partie donne de l’XP du City Pass : meilleur est le résultat, plus il y a d’XP. Parfois, pour récupérer l’XP, il faut regarder une courte pub après la partie ; s’il n’y a pas de pub, l’XP est crédité sans elle.
 - **Entraînement.** Plus d’essais — continuez à jouer : sans XP et hors classement.
 - **Classement de la semaine.** Chaque jeu a son classement — selon votre **meilleur** résultat de la semaine, pas la somme. La semaine va du lundi 00:00 au dimanche 23:59 MSK.
 - **Prix.** Le lundi à 00:00 MSK, les places 1–5 de chaque jeu reçoivent des $CITY sur le solde bonus : {{gm_prizes}}. La place N est payée si le classement du jeu compte au moins 2×N joueurs (avec 6 joueurs — places 1–3). Parmi les comptes d’un même appareil, un seul reçoit un prix.
-- **Record d’entraînement.** Vous battez votre record de la semaine à l’entraînement ? Dans les 15 minutes, vous pouvez le faire compter pour {{gm_record}} $CITY (solde bonus d’abord). Sans XP ni coffre.
+- **Record d’entraînement.** Vous battez votre record de la semaine à l’entraînement ? Dans les 15 minutes, vous pouvez le faire compter pour {{gm_record}} $CITY (solde bonus d’abord). Sans XP.
 > Égalité : le premier à avoir fait le résultat passe devant. Le prix arrive avec une notification et apparaît dans l’« Historique ».""",
     ),
 }

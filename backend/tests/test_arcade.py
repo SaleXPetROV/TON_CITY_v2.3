@@ -117,7 +117,7 @@ def test_arcade_flow():
             state["user"] = player
 
             # on, 2 attempts of shooter; ads on with three ads per reward
-            c.put("/api/admin/arcade", json={"enabled": True, "one_ad_max_xp": 10,
+            c.put("/api/admin/arcade", json={"enabled": True, "one_ad_max_xp": 10, "ad_chance_pct": 100,
                                              "games": {"shooter": {"attempts_max": 2, "regen_minutes": 120, "target_score": 1000,
                                                                    "diffs": {"hard": {"xp": 20}}}}})
             c.portal.call(db.admin_settings.update_one, {"type": "ads"},
