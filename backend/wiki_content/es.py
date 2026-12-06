@@ -485,11 +485,11 @@ Sin el código o la Passkey, el retiro no se hace.
         t="Ligas",
         s="Una competición semanal entre iguales.",
         b="""Cada semana estás en un grupo de jugadores de fuerza parecida.
-- Puntos por objetivos, turnos, reparaciones, ventas a jugadores y la racha de entradas.
+- Puntos por objetivos, turnos, reparaciones, ventas (a jugadores y a la Ciudad) y la racha de entradas.
 - Los mejores suben: Bronce → Plata → Oro → Platino → Diamante.
 - **‹ ›**: otras ligas; **«Toda la división»**: todos los jugadores, búsqueda y amigos.
 - Premios semanales: $CITY en la cuenta bonus y escudos de racha.
-> No cuentan las ventas a la Ciudad ni entre cuentas vinculadas.""",
+> No cuentan las ventas entre cuentas vinculadas (un mismo dispositivo).""",
         show=["Recorre las ligas con las flechas.", "El selector de clasificaciones."],
     ),
     "alliances": dict(

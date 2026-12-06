@@ -125,11 +125,13 @@ def test_sales_between_linked_accounts_do_not_count():
         db = await _fresh_db(uid="seller")
         await db.users.insert_one({"id": "twin", "email": "t@x.io"})
         await db.users.insert_one({"id": "stranger", "email": "s@x.io"})
-        await db.fingerprints.insert_many([
-            {"user_id": "seller", "visitor_id": "dev-1"},
-            {"user_id": "twin", "visitor_id": "dev-1"},
-            {"user_id": "stranger", "visitor_id": "dev-2"},
+        await db.user_devices.insert_many([                 # the app's own device id: one storage = one person
+            {"user_id": "seller", "kind": "id", "dev": "dev-1"},
+            {"user_id": "twin", "kind": "id", "dev": "dev-1"},
+            {"user_id": "stranger", "kind": "id", "dev": "dev-2"},
         ])
+        # the same FingerprintJS hash (identical phone models share it) does NOT make accounts linked
+        await db.fingerprints.insert_many([{"user_id": "seller", "visitor_id": "fp"}, {"user_id": "stranger", "visitor_id": "fp"}])
         await quests.sale_event("seller", "twin", 5)
         doc = await db.user_quests.find_one({"user_id": "seller", "quest_id": "ob_first_sale"})
         assert doc is None

@@ -416,14 +416,9 @@ def _alliance_axp(db, uid: str, xp: int) -> None:
         pass
 
 
-def _spawn(coro):
-    import asyncio
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    t = loop.create_task(coro)
-    t.add_done_callback(lambda x: x.exception() and logger.debug(f"city pass hook: {x.exception()}"))
+def _spawn(coro) -> None:
+    from core.bg import spawn_bg
+    spawn_bg(coro, "city pass hook")
 
 
 def xp_bg(uid: str, action: str, count: int = 1) -> None:

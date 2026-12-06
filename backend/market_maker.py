@@ -854,13 +854,7 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
         out["newbie"] += 1 if reason == "newbie" else 0
         first_sale_cache[seller["id"]] = False
         out["auto_price"] = out.get("auto_price", 0) + (1 if reason == "auto_price" else 0)
-
-        # the newbie quest «Sell a resource» counts this sale
-        try:
-            import quests as _q
-            _q.fire_sale(seller["id"], None, units, unique=f"mm:{trade['id']}")
-        except Exception:
-            pass
+        # the seller's quests and league count this sale inside apply_sale (server._admin_buyout_apply_sale)
     return out
 
 

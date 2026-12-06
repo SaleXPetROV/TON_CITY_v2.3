@@ -18,6 +18,7 @@ import ShiftButton from '@/components/ShiftButton';
 import PaybackButton, { UpgradePaybackLine } from '@/components/payback/Payback';
 import FitText from '@/components/ui/FitText';
 import EventBanner from '@/components/EventBanner';
+import SeasonButton from '@/components/SeasonButton';
 import { buffTimeLeft } from '@/components/BusinessBuffs';
 // icons of the tier-3 buffs (same as backend/routes/buffs.py RESOURCE_BUFFS) — used when the stored buff has none
 const BUFF_ICON = { neuro_core: '🔮', gold_bill: '📜', license_token: '🎫', luck_chip: '🎲', war_protocol: '⚔️', bio_module: '🧬', gateway_code: '🔑' };
@@ -1266,6 +1267,8 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                     <Target className="w-5 h-5" />
                     <span className="text-[8px] sm:text-[9px] font-bold uppercase tracking-wide text-center leading-tight">{({ru:'Задания',en:'Tasks',es:'Tareas',zh:'任务',fr:'Tâches',de:'Aufgaben',ja:'タスク',ko:'작업',id:'Tugas'}[lang] || 'Задания')}</span>
                   </button>
+                  {/* «Сезон» (the New Year season) — under «Задания», only while there is a season */}
+                  <SeasonButton />
                   {/* mini-game event — same button as «Задания», only while the event runs */}
                   <EventBanner />
                   {/* «Аналитика» — at the bottom of the left column, opposite «Чат» */}
@@ -1349,6 +1352,8 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                     <Target className="w-5 h-5" />
                     <span className="text-[8px] sm:text-[9px] font-bold uppercase tracking-wide text-center leading-tight">{({ru:'Задания',en:'Tasks',es:'Tareas',zh:'任务',fr:'Tâches',de:'Aufgaben',ja:'タスク',ko:'작업',id:'Tugas'}[lang] || 'Задания')}</span>
                   </button>
+                  {/* «Сезон» (the New Year season) — under «Задания», only while there is a season */}
+                  <SeasonButton />
                   {/* mini-game event — same button as «Задания», only while the event runs */}
                   <EventBanner />
                   {/* «Аналитика» — at the bottom of the left column, opposite «Чат» */}

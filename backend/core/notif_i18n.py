@@ -464,6 +464,17 @@ NOTIF: Dict[str, Dict[str, Tuple[str, str]]] = {
         "ko": ("계약 자동 해지", "@{partner}와(과)의 «{resource}» 계약(하루 {amount}개)이 자동 해지되었습니다: 상대방이 {hours}시간 동안 조건을 이행하지 않았습니다. 보상: {comp} $CITY. 동결 자금이 해제되었습니다.\n계약 #{cid}"),
         "id": ("Kontrak berakhir otomatis", "Kontrak «{resource}» ({amount} unit/hari) dengan @{partner} berakhir otomatis: mitra tidak memenuhi syarat selama {hours} jam. Kompensasi Anda: {comp} $CITY. Dana beku dibuka.\nKontrak #{cid}"),
     },
+    "season_prize": {
+        "en": ("🎄 Season prize", "🏆 The season is over — you took <b>place {place}</b>!\n🎁 Your reward: {reward_line}."),
+        "ru": ("🎄 Приз сезона", "🏆 Сезон завершён — вы заняли <b>{place} место</b>!\n🎁 Ваша награда: {reward_line}."),
+        "es": ("🎄 Premio de la temporada", "🏆 La temporada ha terminado: ¡quedaste en el <b>puesto {place}</b>!\n🎁 Tu recompensa: {reward_line}."),
+        "zh": ("🎄 赛季奖励", "🏆 赛季已结束——您获得了<b>第 {place} 名</b>！\n🎁 您的奖励：{reward_line}。"),
+        "fr": ("🎄 Prix de la saison", "🏆 La saison est terminée — vous avez pris la <b>{place}ᵉ place</b> !\n🎁 Votre récompense : {reward_line}."),
+        "de": ("🎄 Saisonpreis", "🏆 Die Saison ist vorbei — du hast <b>Platz {place}</b> belegt!\n🎁 Deine Belohnung: {reward_line}."),
+        "ja": ("🎄 シーズン賞品", "🏆 シーズンが終了しました — あなたは<b>{place}位</b>でした！\n🎁 報酬：{reward_line}。"),
+        "ko": ("🎄 시즌 상품", "🏆 시즌이 끝났습니다 — <b>{place}위</b>를 차지했습니다!\n🎁 보상: {reward_line}."),
+        "id": ("🎄 Hadiah musim", "🏆 Musim telah berakhir — Anda meraih <b>peringkat {place}</b>!\n🎁 Hadiah Anda: {reward_line}."),
+    },
 }
 
 
@@ -495,6 +506,8 @@ def resource_label(rid: Optional[str], lang: Optional[str], icon: bool = True) -
 
 # Короткие подписи (кнопки, единицы, ошибки).
 LABELS: Dict[str, Dict[str, str]] = {
+    "season_bonus": {"en": "+{n} $CITY to the bonus balance", "ru": "+{n} $CITY на бонусный баланс", "es": "+{n} $CITY al saldo de bonos", "zh": "+{n} $CITY 存入奖励余额", "fr": "+{n} $CITY sur le solde bonus", "de": "+{n} $CITY aufs Bonusguthaben", "ja": "ボーナス残高に +{n} $CITY", "ko": "보너스 잔액에 +{n} $CITY", "id": "+{n} $CITY ke saldo bonus"},
+    "season_skin": {"en": "the skin «{name}» with its buff on all your businesses", "ru": "скин «{name}» с баффом на все ваши бизнесы", "es": "el skin «{name}» con su mejora en todos tus negocios", "zh": "皮肤«{name}»，其增益作用于您的所有企业", "fr": "le skin «{name}» avec son bonus sur toutes vos entreprises", "de": "der Skin «{name}» mit seinem Buff für alle deine Unternehmen", "ja": "スキン«{name}»（全ビジネスにバフ付き）", "ko": "모든 사업에 버프가 적용되는 스킨 «{name}»", "id": "skin «{name}» dengan buff untuk semua bisnis Anda"},
     "home_button": {"en": "🏠 Main menu", "ru": "🏠 На главную", "es": "🏠 Menú principal", "zh": "🏠 主菜单", "fr": "🏠 Menu principal", "de": "🏠 Hauptmenü", "ja": "🏠 メインメニュー", "ko": "🏠 메인 메뉴", "id": "🏠 Menu utama"},
     "open_app": {"en": "🎮 Open the app", "ru": "🎮 Открыть приложение", "es": "🎮 Abrir la app", "zh": "🎮 打开应用", "fr": "🎮 Ouvrir l'application", "de": "🎮 App öffnen", "ja": "🎮 アプリを開く", "ko": "🎮 앱 열기", "id": "🎮 Buka aplikasi"},
     "tx_button": {"en": "🔍 Check in Tonviewer", "ru": "🔍 Проверить в Tonviewer", "es": "🔍 Verificar en Tonviewer", "zh": "🔍 在 Tonviewer 中查看", "fr": "🔍 Vérifier sur Tonviewer", "de": "🔍 In Tonviewer prüfen", "ja": "🔍 Tonviewerで確認", "ko": "🔍 Tonviewer에서 확인", "id": "🔍 Periksa di Tonviewer"},

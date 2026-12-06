@@ -256,8 +256,10 @@ async def _resolve_uid(ref: Any) -> Optional[str]:
         ids = [ref]
     if not ids:
         return None
-    q = {"$or": [{"id": x} for x in ids] + [{"wallet_address": x} for x in ids]}
-    u = await _DB.users.find_one(q, {"_id": 0, "id": 1})
+    u = await _DB.users.find_one({"id": {"$in": ids}}, {"_id": 0, "id": 1})          # the usual case: indexed
+    if not u:
+        q = {"$or": [{"id": x} for x in ids] + [{"wallet_address": x} for x in ids] + [{"email": x} for x in ids]}
+        u = await _DB.users.find_one(q, {"_id": 0, "id": 1})
     return (u or {}).get("id")
 
 
@@ -489,63 +491,59 @@ async def quest_event(user_ref: Any, event: str, amount: int = 1, unique: Option
 
 
 async def accounts_linked(uid_a: Optional[str], uid_b: Optional[str]) -> bool:
-    """True if two accounts share a device fingerprint (antifraud `fingerprints`).
-    Sales between linked accounts never count towards quests."""
-    if _DB is None or not uid_a or not uid_b or uid_a == uid_b:
+    """True if two accounts are one person: they share the app's storage on a device (device_watch: the device id the
+    app keeps — the strong mark, the same rule as the market caps; a browser fingerprint is not enough, identical phone
+    models share it). Sales between linked accounts never count towards quests and leagues."""
+    db = _DB
+    if db is None or not uid_a or not uid_b or uid_a == uid_b:
         return bool(uid_a and uid_a == uid_b)
     try:
-        try:                               # the same app storage on one device (device_watch.py)
-            import device_watch as _dw
-            if uid_b in await _dw.same_device_users(_DB, uid_a):
-                return True
-        except Exception:  # noqa: BLE001
-            pass
-        va = set(await _DB.fingerprints.distinct("visitor_id", {"user_id": uid_a, "visitor_id": {"$ne": None}}))
-        if not va:
-            return False
-        return await _DB.fingerprints.count_documents(
-            {"user_id": uid_b, "visitor_id": {"$in": list(va)}}, limit=1) > 0
-    except Exception as e:
+        import device_watch as _dw
+        return uid_b in await _dw.same_device_users(db, uid_a)
+    except Exception as e:  # noqa: BLE001
         logger.debug(f"quests: linked-accounts check failed: {e}")
         return False
 
 
 async def sale_event(seller_ref: Any, buyer_ref: Any, amount: int, unique: Optional[str] = None,
-                     ton: Optional[float] = None, earned: Optional[float] = None) -> None:
-    """A real sale to another player (counts for `market_sell` quests).
-    `ton` = the sale's value (what the buyer paid); given only for sales to PLAYERS (the City Market
-    passes none), it feeds the league points and the City Pass sale XP. `earned` = what the seller got after
-    the sale tax — the league rating «Продажи, GRAM» (ton_sold) counts this, as the seller sees it in his history."""
+                     ton: Optional[float] = None, earned: Optional[float] = None, city: bool = False) -> None:
+    """A real sale (counts for `market_sell` quests).
+    `ton` = the sale's value (what the buyer paid) — it feeds the league (points, «Продано, ед.», «Продажи, GRAM»)
+    and, for sales to PLAYERS, the City Pass sale XP. `earned` = what the seller got after the sale tax — the league
+    rating «Продажи, GRAM» (ton_sold) counts this, as the seller sees it in his history.
+    `city` = the City bought (the City Market / a buyout by the administration — server._admin_buyout_apply_sale):
+    no buyer account; it counts for the league like a sale to a player, not for City Pass XP."""
     s_uid = await _resolve_uid(seller_ref)
-    b_uid = await _resolve_uid(buyer_ref)
+    b_uid = None if city else await _resolve_uid(buyer_ref)
     if not s_uid or (b_uid and await accounts_linked(s_uid, b_uid)):
         return
     await quest_event(s_uid, "market_sell", amount, unique)
-    if ton is not None and b_uid:
+    if ton is not None and (b_uid or city):
         try:
             import leagues
-            import city_pass
             leagues.sale_bg(s_uid, int(amount), float(ton), None if earned is None else float(earned))
-            city_pass.sale_bg(s_uid, float(ton))
+            if not city:
+                import city_pass
+                city_pass.sale_bg(s_uid, float(ton))
         except Exception:
             pass
 
 
-async def _safe_sale(seller_ref, buyer_ref, amount, unique, ton=None, earned=None):
+async def _safe_sale(seller_ref, buyer_ref, amount, unique, ton=None, earned=None, city=False):
     try:
-        await sale_event(seller_ref, buyer_ref, amount, unique, ton, earned)
+        await sale_event(seller_ref, buyer_ref, amount, unique, ton, earned, city)
     except Exception as e:
         logger.warning(f"quests: sale event failed: {e}")
 
 
 def fire_sale(seller_ref: Any, buyer_ref: Any, amount: int, unique: Optional[str] = None,
-              ton: Optional[float] = None, earned: Optional[float] = None) -> None:
+              ton: Optional[float] = None, earned: Optional[float] = None, city: bool = False) -> None:
     """Fire-and-forget version of sale_event."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    task = loop.create_task(_safe_sale(seller_ref, buyer_ref, amount, unique, ton, earned))
+    task = loop.create_task(_safe_sale(seller_ref, buyer_ref, amount, unique, ton, earned, city))
     _bg.add(task)
     task.add_done_callback(_bg.discard)
 

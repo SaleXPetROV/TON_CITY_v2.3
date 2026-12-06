@@ -485,11 +485,11 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
         t="Ligen",
         s="Ein wöchentlicher Wettbewerb unter Gleichen.",
         b="""Jede Woche bist du in einer Gruppe gleich starker Spieler.
-- Punkte für Ziele, Schichten, Reparaturen, Verkäufe an Spieler und die Login-Serie.
+- Punkte für Ziele, Schichten, Reparaturen, Verkäufe (an Spieler und die Stadt) und die Login-Serie.
 - Die Besten steigen auf: Bronze → Silber → Gold → Platin → Diamant.
 - **‹ ›** — andere Ligen, **«Ganze Division»** — alle Spieler, Suche und Freunde.
 - Wochenpreise — $CITY aufs Bonuskonto und Serienschilde.
-> Verkäufe an die Stadt und zwischen verknüpften Konten zählen nicht.""",
+> Verkäufe zwischen verknüpften Konten (ein Gerät) zählen nicht.""",
         show=["Blättere mit den Pfeilen durch die Ligen.", "Der Ranglisten-Schalter."],
     ),
     "alliances": dict(

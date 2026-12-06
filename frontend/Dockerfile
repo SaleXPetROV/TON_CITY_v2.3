@@ -15,4 +15,6 @@ FROM nginx:1.27-alpine
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/build /usr/share/nginx/html
 COPY --from=build /app/build/csp.conf /etc/nginx/snippets/csp.conf
+# «Технические работы» while the server is updated (nginx.conf: error_page 403 503)
+COPY updating /usr/share/nginx/updating
 EXPOSE 80

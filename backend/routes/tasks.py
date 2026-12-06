@@ -750,6 +750,11 @@ def create_tasks_router(db, get_current_user, get_admin_user):
                 logger.debug(f"skin catalog upsert failed: {e}")
         if skin_ids:
             await db.users.update_one({"id": uid}, {"$addToSet": {"available_skins": {"$each": skin_ids}}})
+            try:                                         # a skin with a buff (skin_perks.py): the buff comes with it
+                import skin_perks
+                await skin_perks.after_skins_given(db, uid, skin_ids)
+            except Exception as _sp_e:
+                logger.warning(f"skin buffs for {uid}: {_sp_e}")
 
         # 4) Extra funds → bonus_balance or real balance_ton ($CITY = TON * 1000)
         funds = task.get("reward_funds_amount")

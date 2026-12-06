@@ -1806,12 +1806,13 @@ async def get_user_active_buffs_all(user_id: str) -> list:
     # Include user-activated T3 resource buffs
     user_doc = await db.users.find_one(
         {"$or": [{"id": user_id}, {"wallet_address": user_id}, {"email": user_id}]},
-        {"_id": 0, "active_resource_buffs": 1, "alliance_effects": 1, "alliance_tag": 1},
+        {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "alliance_effects": 1, "alliance_tag": 1},
     )
     if user_doc:
         from datetime import datetime as _dt, timezone as _tz
+        from core.effects import resource_buffs as _resource_buffs          # tier-3 + skin buffs
         now_u = _dt.now(_tz.utc)
-        for rb in (user_doc.get("active_resource_buffs") or []):
+        for rb in _resource_buffs(user_doc):
             if not isinstance(rb, dict):
                 continue
             effect_type = rb.get("effect_type")
@@ -1836,7 +1837,7 @@ async def get_user_active_buffs_all(user_id: str) -> list:
                 "icon": rb.get("buff_icon", ""),
                 "description": rb.get("buff_description", ""),
                 "effect": {"type": effect_type, "value": float(effect_value)},
-                "source": "resource",
+                "source": "skin" if rb.get("source") == "skin" else "resource",
             })
     # Founder Pass investor perks (−% sale tax / withdrawal fee / repair) while the player has an active share
     try:
@@ -1886,14 +1887,22 @@ def _buff_value_for(buffs, effect_type, default=1.0):
                 continue
         return total if found else default
 
-    # Founder Pass perks stack ON TOP of the best resource / patron buff (multiplied), they don't compete with it.
-    founder = 1.0
+    # Founder Pass perks and skin buffs (skin_perks.py) stack ON TOP of the best resource / patron buff (multiplied; a skin crit chance is added),
+    # they don't compete with it — the same as the production tick multiplies a skin buff with a tier-3 one.
+    founder, skin_add = 1.0, 0.0
     best = None
     for b in buffs or []:
         eff = (b or {}).get("effect") or {}
         if eff.get("type") != effect_type:
             continue
-        if (b or {}).get("source") == "founder_pass":
+        src = (b or {}).get("source")
+        if src == "skin" and effect_type == "crit_chance_bonus":       # a chance adds
+            try:
+                skin_add += float(eff.get("value", 0.0))
+            except (TypeError, ValueError):
+                pass
+            continue
+        if src in ("founder_pass", "skin"):
             try:
                 founder *= float(eff.get("value", 1.0))
             except (TypeError, ValueError):
@@ -1913,8 +1922,9 @@ def _buff_value_for(buffs, effect_type, default=1.0):
             else:
                 best = min(best, v) if v < 1.0 else max(best, v)
     if best is None:
-        return default * founder if founder != 1.0 else default
-    return best * founder
+        best = default * founder if founder != 1.0 else default
+        return best + skin_add if skin_add else best
+    return best * founder + skin_add
 
 
 @api_router.get("/my/active-buff-multipliers")
@@ -2066,7 +2076,8 @@ async def _get_my_businesses_full_impl(current_user: User):
     user_cons_mult = 1.0
     try:
         now_u = datetime.now(timezone.utc)
-        for rb in (ui["user"].get("active_resource_buffs") or []):
+        from core.effects import resource_buffs as _resource_buffs          # tier-3 + skin buffs
+        for rb in _resource_buffs(ui["user"]):
             if not isinstance(rb, dict):
                 continue
             if rb.get("effect_type") != "consumption_multiplier":
@@ -4494,6 +4505,9 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     await db.transactions.insert_one(tx)
+    if not listing.get("tutorial"):                     # the season: points to the buyer and a player seller
+        import season as _season
+        _season.on_market_bg(tx["id"], buyer_id, listing["seller_id"], total_cost, _mkt_upd.get("from_real"))
     if not listing.get("tutorial"):
         try:
             import market_analytics as _mka
@@ -8612,6 +8626,7 @@ async def trade_resource(
         
         bought = 0
         total_spent = 0
+        deals = []                                       # (seller, cost) of each order filled — the season's points
         
         for order in sell_orders:
             if bought >= amount:
@@ -8622,6 +8637,7 @@ async def trade_resource(
             
             bought += can_buy
             total_spent += cost
+            deals.append((order["seller"], cost))
             
             # Update order
             remaining = order["amount"] - can_buy
@@ -8664,6 +8680,15 @@ async def trade_resource(
                 await _ledger.record(db, "trade_tax", _trade_income, real_ton=_ledger.real_part(total_spent + tax_on_purchase, _rmkt_upd.get("from_real"), _trade_income), user_id=user.get("id"), note=f"{bought} {resource}")
             except Exception:
                 pass
+            # the season: as for a lot bought on the market (each order is a deal with its seller, paid in the same
+            # real/bonus proportion as the whole purchase)
+            import season as _season
+            _paid = total_spent + tax_on_purchase
+            _real = _rmkt_upd.get("from_real")
+            _trade_id = str(uuid.uuid4())
+            for _i, (_seller, _cost) in enumerate(deals):
+                _season.on_market_bg(f"trade:{_trade_id}:{_i}", user.get("id"), _seller, _cost,
+                                     None if _real is None or not _paid else float(_real) * _cost / _paid)
             # Daily activity: buyer bought units.
             await bump_daily_trade(user, bought=bought)
         
@@ -14503,6 +14528,10 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.transactions.insert_one(tx)
+    # the seller's «Продать» quests and the league (units, GRAM after the tax, points): a purchase by the City counts
+    # like a sale to a player (owner, 5 Dec 2026); once per transaction
+    quest_engine.fire_sale(listing.get("seller_id"), None, amount, unique=f"sale:{tx['id']}",
+                           ton=total_cost, earned=seller_receives, city=True)
     try:                                          # the order book's tape: the City's purchase is a trade too
         import spot_market as _spot
         await _spot.record_trade(db, listing, market_analytics_city_id() if city_market else buyer_nick, amount, total_cost)
@@ -15345,6 +15374,22 @@ async def start_market_live():
         market_live.start(db, manager, _enrich_seller_usernames)
     except Exception as _e:
         logger.warning(f"market live failed to start: {_e}")
+
+
+@app.on_event("startup")
+async def start_season():
+    """«Сезоны»: indexes, the live prize pool in every open app, the auto finish at the end time, skin buffs copied
+    onto every owner (also players who got a skin before its group had a buff)."""
+    try:
+        import season, skin_perks
+        await season.ensure_indexes(db)
+        season.start_pool_live(db, manager)
+        season.start_auto_finish(db, manager)                # at the end time: results + prizes
+        n = await skin_perks.sync_all(db)
+        if n:
+            logger.info(f"skin buffs: {n} owners updated")
+    except Exception as _e:
+        logger.warning(f"season start failed: {_e}")
 
 
 @app.on_event("startup")
@@ -17784,6 +17829,8 @@ app.include_router(_alliances_mod.create_alliances_router(db, get_current_user, 
 app.include_router(reconciliation.create_reconciliation_router(db, get_current_admin))  # /api/admin/reconciliation
 app.include_router(boosters.create_boosters_router(db, get_current_user))  # /api/boosters
 app.include_router(city_pass.create_city_pass_router(db, get_current_user, get_current_admin))  # /api/pass
+import season as _season_mod  # «Сезоны»: the New Year season, its prize pool and standings
+app.include_router(_season_mod.create_season_router(db, get_current_user, get_current_admin, get_current_admin_with_2fa))  # /api/season, /api/admin/seasons
 import founder_pass as _founder_pass  # Founder Pass (private investor pool) + profile card
 app.include_router(_founder_pass.create_founder_pass_router(db, get_current_user, get_current_admin))  # /api/founder-pass, /api/profile/card
 import ledger as _ledger_mod  # platform ledger → admin «Доходы»

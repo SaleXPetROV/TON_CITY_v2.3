@@ -3,7 +3,9 @@
  *  • «Стандарт» = the buildings of the city map (base skin of every player) — CitySpritesPanel.
  *  • Other groups (Crazy, Неон, …): the same editor (CitySpritesPanel group mode) — a picture per business and
  *    growth stage, processed like the buildings, with the same sliders and «На карте» preview.
- *  • «+ Новая группа»: name + key, then the first picture creates the group.
+ *  • «+ Новая группа»: name + key (+ an optional buff), then the first picture creates the group.
+ *  • «Бафф группы»: one of the tier-3 effects with the admin's percent (backend skin_perks.py) — works for every player
+ *    who owns the group, on all his businesses (the skin belongs to the player, not to a business).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -16,6 +18,30 @@ const API = `${BACKEND}/api`;
 const STAGES = [['1', 'ур. 0–3', 0], ['2', 'ур. 4–6', 4], ['3', 'ур. 7–10', 7]];
 const abs = (u) => (u && u.startsWith('/api/') ? `${BACKEND}${u}` : u);
 
+/** The buff of a skin group: the type (the effects tier-3 resources give) and the percent. */
+function PerkEditor({ value, types, onChange }) {
+  const t = types.find((x) => x.key === value?.effect_type);
+  return (
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="text-xs space-y-1">
+        <span className="block text-text-muted">Бафф</span>
+        <select value={value?.effect_type || ''} onChange={(e) => onChange({ ...(value || {}), effect_type: e.target.value })}
+          className="rounded bg-black/40 border border-white/10 px-2 py-2 text-white text-sm" data-testid="skin-perk-type">
+          <option value="">— без баффа —</option>
+          {types.map((x) => <option key={x.key} value={x.key}>{x.ru} (как у Т3 «{x.like}»)</option>)}
+        </select>
+      </label>
+      {value?.effect_type && (
+        <label className="text-xs space-y-1">
+          <span className="block text-text-muted">Процент (до {t?.max_pct ?? 50})</span>
+          <input type="number" min="0.01" max={t?.max_pct ?? 50} step="0.5" value={value?.pct ?? ''} onChange={(e) => onChange({ ...value, pct: e.target.value })}
+            className="w-24 rounded bg-black/40 border border-white/10 px-2 py-2 text-white text-sm" data-testid="skin-perk-pct" />
+        </label>
+      )}
+    </div>
+  );
+}
+
 export default function SkinsStudio({ token }) {
   const h = { headers: { Authorization: `Bearer ${token}` } };
   const [manifest, setManifest] = useState(null);
@@ -24,12 +50,16 @@ export default function SkinsStudio({ token }) {
   const [skins, setSkins] = useState([]);
   const [busy, setBusy] = useState(false);
   const [newKey, setNewKey] = useState(''); const [newName, setNewName] = useState('');
+  const [perkTypes, setPerkTypes] = useState([]);
+  const [perk, setPerk] = useState(null);           // the buff being edited (the open group or the new one)
   const fileRef = useRef(null); const target = useRef(null);
 
   const load = useCallback(async () => {
     try {
       const [m, g] = await Promise.all([fetch('/sprites/city/manifest.json').then((r) => r.json()), axios.get(`${API}/admin/skins/groups`, h)]);
       setManifest(m); setGroups((g.data.groups || []).filter((x) => x.group_key !== 'standard'));
+      const p = await axios.get(`${API}/admin/skins/perks`, h);
+      setPerkTypes(p.data.types || []);
     } catch (e) { toast.error('Не удалось загрузить скины'); }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const loadSkins = useCallback(async (gk) => {
@@ -39,6 +69,20 @@ export default function SkinsStudio({ token }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, [load]);
   useEffect(() => { loadSkins(group); }, [group, loadSkins]);
+  useEffect(() => { setPerk(group === '__new' ? null : (groups.find((g) => g.group_key === group)?.perk || null)); }, [group, groups]);
+
+  const savePerk = async (gk, p) => {
+    try {
+      if (p?.effect_type) {
+        const r = await axios.put(`${API}/admin/skins/perk/${gk}`, { effect_type: p.effect_type, pct: Number(p.pct) }, h);
+        toast.success(`Бафф сохранён: у ${r.data.owners_updated} владельцев обновлён`);
+      } else {
+        await axios.delete(`${API}/admin/skins/perk/${gk}`, h);
+        toast.success('Бафф снят');
+      }
+      await load();
+    } catch (e) { toast.error(e?.response?.data?.detail || 'Не удалось сохранить бафф'); }
+  };
 
   const pick = (type, stage) => { target.current = { type, stage }; fileRef.current.value = ''; fileRef.current.click(); };
   const upload = async (file) => {
@@ -52,7 +96,10 @@ export default function SkinsStudio({ token }) {
       fd.append('stage', target.current.stage); fd.append('file', file);
       await axios.post(`${API}/admin/skins/upload`, fd, h);
       toast.success('Скин загружен');
-      if (group === '__new') { await load(); setGroup(gk); } else { loadSkins(gk); }
+      if (group === '__new') {
+        if (perk?.effect_type) await savePerk(gk, perk);         // the buff chosen with the new group
+        await load(); setGroup(gk);
+      } else { loadSkins(gk); }
     } catch (e) { toast.error(e?.response?.data?.detail || 'Не удалось загрузить'); } finally { setBusy(false); }
   };
   const remove = async (type, stage) => {
@@ -79,6 +126,15 @@ export default function SkinsStudio({ token }) {
 
       {group === 'standard' && <CitySpritesPanel token={token} />}
 
+      {group !== 'standard' && group !== '__new' && (
+        <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 p-3 space-y-2" data-testid="skin-perk-block">
+          <div className="text-sm text-white font-semibold">Бафф группы</div>
+          <div className="text-[11px] text-text-muted">Действует у каждого игрока, у которого есть этот скин, на все его бизнесы — пока скин у него. Не занимает слот усилителя и складывается с Т3.</div>
+          <PerkEditor value={perk} types={perkTypes} onChange={setPerk} />
+          <Button size="sm" onClick={() => savePerk(group, perk)} data-testid="skin-perk-save">Сохранить бафф</Button>
+        </div>
+      )}
+
       {/* a skin group: the same editor as the city buildings (list on the left, preview on the lot and on the map, sliders) */}
       {group !== 'standard' && group !== '__new' && (
         <CitySpritesPanel key={group} token={token} group={group} groupName={groups.find((g) => g.group_key === group)?.group_name || group} />
@@ -90,7 +146,8 @@ export default function SkinsStudio({ token }) {
             <div className="grid sm:grid-cols-2 gap-3">
               <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Название группы (например, Киберпанк)" className="rounded bg-black/40 border border-white/10 px-3 py-2 text-white text-sm" />
               <input value={newKey} onChange={(e) => setNewKey(e.target.value.replace(/[^a-z0-9_]/gi, '').toLowerCase())} placeholder="Ключ (латиница): cyberpunk" className="rounded bg-black/40 border border-white/10 px-3 py-2 text-white text-sm" data-testid="skins-new-key" />
-              <div className="sm:col-span-2 text-[11px] text-text-muted">Загрузите первую картинку ниже — группа создастся.</div>
+              <div className="sm:col-span-2"><PerkEditor value={perk} types={perkTypes} onChange={setPerk} /></div>
+              <div className="sm:col-span-2 text-[11px] text-text-muted">Загрузите первую картинку ниже — группа создастся (с выбранным баффом).</div>
             </div>
           )}
           <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => upload(e.target.files?.[0])} data-testid="skins-file" />

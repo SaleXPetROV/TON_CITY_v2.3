@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<!--
+  «Технические работы» while the server is being updated. nginx serves this page (outside the build folder, so it
+  survives a rebuild) whenever the app itself is not there: the frontend is being rebuilt (no index.html for a few
+  minutes) or the page would be 403 / 503. Without JS it shows Russian + English; with JS — the player's language
+  (the one the app saved), and it returns to the game by itself once the site and the API answer again.
+  nginx config: frontend/nginx.conf (Docker) or deploy/UPDATE.md (a server with its own nginx).
+-->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="gram-updating" content="1">
+<title>GRAM City — Технические работы</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: #030304;
+    background-image:
+      linear-gradient(rgba(255,165,0,.05) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,165,0,.05) 1px, transparent 1px);
+    background-size: 40px 40px;
+    color: #fff;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+  }
+  main { max-width: 26rem; width: 100%; text-align: center; }
+  .icon {
+    width: 112px; height: 112px; margin: 0 auto 28px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(135deg, rgba(249,115,22,.2), rgba(234,179,8,.2));
+    border: 2px solid rgba(249,115,22,.3);
+    animation: sway 2s ease-in-out infinite;
+  }
+  .icon svg { width: 56px; height: 56px; color: #fb923c; }
+  h1 { font-size: 28px; line-height: 1.15; font-weight: 800; letter-spacing: -.01em; margin: 0 0 12px; text-transform: uppercase; }
+  p { color: #9a9a9a; font-size: 16px; line-height: 1.5; margin: 0 0 24px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 10px;
+    background: rgba(249,115,22,.1); border: 1px solid rgba(249,115,22,.2); border-radius: 12px;
+    padding: 12px 22px; color: #fb923c; font-weight: 700; font-size: 14px;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #f97316; animation: pulse 1.5s ease-in-out infinite; }
+  .alt { margin-top: 34px; padding-top: 18px; border-top: 1px solid rgba(255,255,255,.1); color: #777; font-size: 13px; line-height: 1.5; }
+  .alt b { color: #bbb; font-weight: 600; }
+  @keyframes sway { 0%,100% { transform: rotate(0) scale(1); } 33% { transform: rotate(10deg) scale(1.05); } 66% { transform: rotate(-10deg) scale(1.05); } }
+  @keyframes pulse { 0%,100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.25); opacity: .6; } }
+  @media (prefers-reduced-motion: reduce) { .icon, .dot { animation: none; } }
+</style>
+</head>
+<body>
+<main data-testid="updating-page">
+  <div class="icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+  </div>
+  <h1 id="t">Технические работы</h1>
+  <p id="s">Мы обновляем GRAM City. Страница откроется сама, как только всё будет готово.</p>
+  <div class="badge"><span class="dot" aria-hidden="true"></span><span id="b">Обновляем сервер</span></div>
+  <div class="alt" id="alt"><b>Under maintenance.</b> We are updating GRAM City. This page reopens the game by itself as soon as it is ready.</div>
+</main>
+<script>
+(function () {
+  var T = {
+    en: ['Under maintenance', 'We are updating GRAM City. This page reopens the game by itself as soon as it is ready.', 'Updating the server'],
+    ru: ['Технические работы', 'Мы обновляем GRAM City. Страница откроется сама, как только всё будет готово.', 'Обновляем сервер'],
+    es: ['En mantenimiento', 'Estamos actualizando GRAM City. Esta página volverá al juego sola en cuanto esté listo.', 'Actualizando el servidor'],
+    zh: ['系统维护中', '我们正在更新 GRAM City。准备就绪后，此页面会自动返回游戏。', '正在更新服务器'],
+    fr: ['En maintenance', 'Nous mettons à jour GRAM City. Cette page rouvrira le jeu toute seule dès que ce sera prêt.', 'Mise à jour du serveur'],
+    de: ['Wartungsarbeiten', 'Wir aktualisieren GRAM City. Diese Seite öffnet das Spiel von selbst, sobald alles bereit ist.', 'Server wird aktualisiert'],
+    ja: ['メンテナンス中', 'GRAM City を更新しています。準備ができ次第、このページは自動でゲームに戻ります。', 'サーバー更新中'],
+    ko: ['점검 중', 'GRAM City를 업데이트하고 있습니다. 준비되면 이 페이지가 자동으로 게임으로 돌아갑니다.', '서버 업데이트 중'],
+    id: ['Sedang pemeliharaan', 'Kami sedang memperbarui GRAM City. Halaman ini akan membuka game sendiri begitu siap.', 'Memperbarui server']
+  };
+  var lang = '';
+  try { lang = localStorage.getItem('ton_city_lang') || ''; } catch (e) {}
+  if (!T[lang]) {
+    var tg = window.Telegram && Telegram.WebApp && Telegram.WebApp.initDataUnsafe && Telegram.WebApp.initDataUnsafe.user;
+    lang = ((tg && tg.language_code) || navigator.language || 'ru').slice(0, 2).toLowerCase();
+  }
+  if (!T[lang]) lang = 'en';
+  var x = T[lang];
+  document.documentElement.lang = lang;
+  document.title = 'GRAM City — ' + x[0];
+  document.getElementById('t').textContent = x[0];
+  document.getElementById('s').textContent = x[1];
+  document.getElementById('b').textContent = x[2];
+  if (lang === 'ru' || lang === 'en') document.getElementById('alt').style.display = 'none';
+
+  // back to the game when the app page is there again (not this page) and the API answers
+  function check() {
+    fetch(location.pathname + (location.search ? location.search + '&' : '?') + '_u=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (html) {
+        if (!html || html.indexOf('gram-updating') !== -1) return;
+        return fetch('/api/maintenance-status', { cache: 'no-store' }).then(function (r) { if (r.ok) location.reload(); });
+      })
+      .catch(function () {});
+  }
+  setInterval(check, 10000);
+})();
+</script>
+</body>
+</html>

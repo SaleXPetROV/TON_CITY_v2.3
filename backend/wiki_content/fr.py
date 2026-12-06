@@ -485,11 +485,11 @@ Sans le code ou la Passkey, le retrait ne passe pas.
         t="Ligues",
         s="Une compétition hebdomadaire entre égaux.",
         b="""Chaque semaine, vous êtes dans un groupe de joueurs de force égale.
-- Des points pour les objectifs, quarts, réparations, ventes aux joueurs et la série de connexions.
+- Des points pour les objectifs, quarts, réparations, ventes (aux joueurs et à la Ville) et la série de connexions.
 - Les meilleurs montent : Bronze → Argent → Or → Platine → Diamant.
 - **‹ ›** : les autres ligues ; **« Toute la division »** : tous les joueurs, la recherche et les amis.
 - Récompenses de la semaine : $CITY sur le compte bonus et boucliers de série.
-> Les ventes à la Ville et entre comptes liés ne comptent pas.""",
+> Les ventes entre comptes liés (un même appareil) ne comptent pas.""",
         show=["Parcourez les ligues avec les flèches.", "Le sélecteur de classements."],
     ),
     "alliances": dict(

@@ -2,13 +2,14 @@
  * Build step: Content-Security-Policy for the SPA, WITHOUT 'unsafe-inline' for scripts.
  * Every inline <script> of build/index.html is allowed by its exact SHA-256 hash, so an injected
  * script can't run. Writes build/csp.conf (an nginx `add_header`), included by nginx.conf.
- *   node scripts/csp.js            (run after `craco build`; the Dockerfile does it)
+ *   node scripts/csp.js            (run after `craco build`; the Dockerfile does it; BUILD_PATH=… for another folder)
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'build', 'index.html'), 'utf8');
+const BUILD = path.resolve(__dirname, '..', process.env.BUILD_PATH || 'build');
+const html = fs.readFileSync(path.join(BUILD, 'index.html'), 'utf8');
 const hashes = [];
 for (const m of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
   if (!m[1].trim()) continue;
@@ -61,5 +62,5 @@ const policy = [
   "base-uri 'self'",
   "form-action 'self'",
 ].join('; ');
-fs.writeFileSync(path.join(__dirname, '..', 'build', 'csp.conf'), `add_header Content-Security-Policy "${policy}" always;\n`);
+fs.writeFileSync(path.join(BUILD, 'csp.conf'), `add_header Content-Security-Policy "${policy}" always;\n`);
 console.log(`CSP: ${hashes.length} inline script hash(es), no 'unsafe-inline' for scripts`);

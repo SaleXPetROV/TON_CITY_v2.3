@@ -12,9 +12,12 @@ Structure
 Three ratings in every group (each can be switched off by the admin)
     points     — activity points (daily/weekly goals, shifts, repairs, sales,
                  streak days) with per-action and per-day caps;
-    units_sold — units of resources sold to OTHER players this week;
+    units_sold — units of resources sold this week — to other players and to the City (owner, 5 Dec 2026);
     ton_sold   — TON the seller earned from those sales this week (after the sale tax).
-    Sales to the City Market and between linked accounts never count.
+    Sale points come from the day's sales together. Sales between linked accounts (one device:
+    quests.accounts_linked) never count.
+    The live hook moves the board at once; `recount_sales` rebuilds units_sold / ton_sold of the week for every
+    player from the sales ledger (every 30 min and before the prizes), so no sale is lost or miscounted.
 
 End of week
     Rewards per rating and place (bonus $CITY, non-withdrawable), streak shields
@@ -27,15 +30,20 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 import uuid
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from core.bg import spawn_bg
+from core.dtutils import to_aware
+from core.timeutil import MSK
+
 logger = logging.getLogger(__name__)
 
-MSK = timezone(timedelta(hours=3))
 DIVISIONS = ["bronze", "silver", "gold", "platinum", "diamond"]
 DIVISION_NAMES_RU = ["Бронза", "Серебро", "Золото", "Платина", "Алмаз"]
 BOARDS = ["points", "units_sold", "ton_sold"]
@@ -174,6 +182,7 @@ async def _ensure_indexes(db) -> None:
         await db.league_members.create_index([("group_id", 1), ("week", 1)])
         await db.league_groups.create_index([("week", 1), ("division", 1), ("finalized", 1)])
         await db.league_history.create_index([("user_id", 1), ("week", -1)])
+        await db.transactions.create_index([("tx_type", 1), ("created_at", 1)])     # recount_sales: a week's sales
     except Exception as e:
         logger.warning(f"leagues: index creation failed: {e}")
 
@@ -252,10 +261,39 @@ async def add_activity(db, uid: str, action: str, count: int = 1) -> int:
     return pts
 
 
+def sale_points_due(ton_day: float, cfg: Dict[str, Any]) -> int:
+    """Sale points of ONE day: `sale_per_0_01_ton` per 0.01 GRAM of the day's sales together (not per sale — a lot
+    of 0.0099 GRAM used to bring 0 and 0.0272 GRAM 2, so small lots lost most of their points), up to caps.sale."""
+    raw = int(math.floor(float(ton_day) / 0.01 + 1e-9)) * int(cfg["points"]["sale_per_0_01_ton"])
+    return max(0, min(raw, int(cfg["caps"]["sale"])))
+
+
+async def _settle_sale_points(db, uid: str, wk: str, day: str, cfg: Dict[str, Any]) -> int:
+    """Give the day's sale points that are due and not given yet (within the daily points cap). Safe when two sales
+    land at once: the grant is conditional on the sale points already given (retried); other activity of the same
+    moment does not spoil it — the day's cap is checked in the same update."""
+    cap = int(cfg["daily_points_cap"])
+    for _ in range(8):
+        m = await db.league_members.find_one({"user_id": uid, "week": wk}, {"_id": 0, f"daily.{day}": 1})
+        d = ((m or {}).get("daily") or {}).get(day, {})
+        given, day_pts = int(d.get("sale_points", 0) or 0), int(d.get("points", 0) or 0)
+        pts = max(0, min(sale_points_due(float(d.get("sale_ton", 0) or 0), cfg) - given, cap - day_pts))
+        if pts <= 0:
+            return 0
+        res = await db.league_members.update_one(
+            {"user_id": uid, "week": wk, f"daily.{day}.sale_points": _same(given),
+             "$or": [{f"daily.{day}.points": {"$lte": cap - pts}}, {f"daily.{day}.points": None}]},
+            {"$inc": {"points": pts, f"daily.{day}.sale_points": pts, f"daily.{day}.points": pts}})
+        if res.modified_count:
+            return pts
+    logger.warning(f"leagues: sale points of {uid} for {day} not settled (busy); the next recount gives them")
+    return 0
+
+
 async def add_sale(db, uid: str, units: int, ton: float, earned: Optional[float] = None) -> int:
-    """A sale to ANOTHER player (callers exclude the City Market and linked accounts).
-    `ton` = what the buyer paid (activity points); `earned` = what the seller got after the sale tax — the
-    rating «Продажи, GRAM» (ton_sold) counts it, so it matches the sales in the seller's history."""
+    """A sale — to another player or to the City (callers exclude linked accounts).
+    `ton` = what the buyer paid (activity points: of the day's sales together); `earned` = what the seller got after
+    the sale tax — the rating «Продажи, GRAM» (ton_sold) counts it, so it matches the sales in the seller's history."""
     if not uid or (units <= 0 and ton <= 0):
         return 0
     cfg = await get_config(db)
@@ -265,26 +303,126 @@ async def add_sale(db, uid: str, units: int, ton: float, earned: Optional[float]
     if not m:
         return 0
     day = _day()
-    d = (m.get("daily") or {}).get(day, {})
-    raw = int(math.floor(float(ton) / 0.01 + 1e-9)) * int(cfg["points"]["sale_per_0_01_ton"])
-    pts = max(0, min(raw, int(cfg["caps"]["sale"]) - int(d.get("sale_points", 0))))
-    pts = max(0, min(pts, int(cfg["daily_points_cap"]) - int(d.get("points", 0))))
     await db.league_members.update_one({"user_id": uid, "week": m["week"]},
                                        {"$inc": {"units_sold": int(units),
                                                  "ton_sold": round(float(ton if earned is None else earned), 6),
-                                                 "points": pts, f"daily.{day}.sale_points": pts,
-                                                 f"daily.{day}.points": pts}})
-    return pts
+                                                 f"daily.{day}.sale_ton": round(float(ton), 6)}})
+    return await _settle_sale_points(db, uid, m["week"], day, cfg)
+
+
+# ───────────────────────────── the sales, rebuilt from the ledger ─────────────────────────────
+RECOUNT_EVERY_S = 30 * 60
+FRESH_S = 120                            # recount_sales leaves a seller who sold this recently to its next run
+_last_recount: Dict[str, float] = {}
+
+
+async def recount_sales(db, wk: Optional[str] = None) -> Dict[str, Any]:
+    """«Продано, ед.» (units_sold) and «Продажи, GRAM» (ton_sold) of week `wk` rebuilt for EVERY player from the sales
+    ledger — db.transactions `market_purchase`, written by the code that sells before the league hook runs. The live
+    hook (add_sale) moves the board at once; this makes it right for everybody (a sale whose hook was lost comes back).
+    Same rules as the live hook: a purchase by the City (the City Market, a buyout by the administration) counts like
+    a sale to a player; the City's own lots and sales between accounts of one device (device_watch) don't count.
+    ton_sold counts what the seller got after the sale tax. Sale points: the day's sales together (sale_points_due) —
+    points a day is owed are added (within the caps), never taken away.
+    A seller with a sale in the last FRESH_S seconds is left to the next run: that sale's live hook may not have
+    landed yet, and a $set now plus its $inc later would count it twice. The other writes are conditional on the
+    values read, so a sale whose hook lands meanwhile is never wiped out."""
+    import device_watch
+    from market_maker import CITY_MARKET_ID
+    wk = wk or week_key()
+    fresh_after = _now() - timedelta(seconds=FRESH_S)
+    cfg = await get_config(db)
+    if not cfg["enabled"]:
+        return {"week": wk, "skipped": "off"}
+    start, end = week_bounds(wk)
+    q = {"tx_type": "market_purchase", "status": "completed",
+         "seller_id": {"$nin": [CITY_MARKET_ID, None, ""]},
+         "$or": [{"created_at": {"$gte": start.isoformat(), "$lt": end.isoformat()}},
+                 {"created_at": {"$gte": start, "$lt": end}}]}
+    txs = await db.transactions.find(q, {"_id": 0, "seller_id": 1, "buyer_id": 1, "resource_amount": 1,
+                                         "amount_ton": 1, "tax": 1, "is_city_market": 1, "is_admin_buyout": 1,
+                                         "created_at": 1}).to_list(None)
+    refs = {t.get("seller_id") for t in txs} | {t.get("buyer_id") for t in txs}
+    refs = [r for r in refs if isinstance(r, str) and r]
+    uid_of: Dict[str, str] = {}
+    if refs:
+        async for u in db.users.find({"$or": [{"id": {"$in": refs}}, {"wallet_address": {"$in": refs}},
+                                              {"email": {"$in": refs}}]}, {"_id": 0, "id": 1, "wallet_address": 1, "email": 1}):
+            for k in ("id", "wallet_address", "email"):
+                if u.get(k):
+                    uid_of[u[k]] = u["id"]
+    devices: Dict[str, set] = {}                            # seller → the accounts of his devices (one person)
+    units: Dict[str, int] = defaultdict(int)
+    earned: Dict[str, float] = defaultdict(float)
+    gross_day: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))  # seller → MSK day → paid
+    fresh: set = set()                                      # sold just now: the live hook may still be on its way
+    for t in txs:
+        s = uid_of.get(t.get("seller_id"))
+        if not s:
+            continue
+        at = to_aware(t.get("created_at"))
+        if at is None or at >= fresh_after:
+            fresh.add(s)
+        if not (t.get("is_city_market") or t.get("is_admin_buyout")):     # a player bought: not oneself / one device
+            b = uid_of.get(t.get("buyer_id"))
+            if not b or s == b:
+                continue
+            if s not in devices:
+                devices[s] = await device_watch.same_device_users(db, s)
+            if b in devices[s]:
+                continue
+        units[s] += int(t.get("resource_amount") or 0)
+        earned[s] += float(t.get("amount_ton") or 0) - float(t.get("tax") or 0)
+        if at is not None:
+            gross_day[s][at.astimezone(MSK).date().isoformat()] += float(t.get("amount_ton") or 0)
+    rows = {m["user_id"]: m async for m in db.league_members.find(
+        {"week": wk}, {"_id": 0, "user_id": 1, "units_sold": 1, "ton_sold": 1, "daily": 1})}
+    if wk == week_key():                    # a seller of this week who never opened the leagues joins (as a sale does)
+        for uid in units:
+            if uid not in rows and uid not in fresh:
+                m = await ensure_member(db, uid, cfg)
+                if m and m.get("week") == wk:
+                    rows[uid] = m
+    changed = points_added = 0
+    for uid, m in rows.items():
+        if uid in fresh:
+            continue
+        u, e = units.get(uid, 0), round(max(0.0, earned.get(uid, 0.0)), 6)
+        if int(m.get("units_sold") or 0) != u or abs(float(m.get("ton_sold") or 0) - e) > 1e-6:
+            res = await db.league_members.update_one(
+                {"user_id": uid, "week": wk, "units_sold": _same(m.get("units_sold")), "ton_sold": _same(m.get("ton_sold"))},
+                {"$set": {"units_sold": u, "ton_sold": e}})
+            changed += res.modified_count
+        for day, ton_day in gross_day.get(uid, {}).items():     # the sale points each day is owed (never taken away)
+            d = (m.get("daily") or {}).get(day) or {}
+            ton_day = round(ton_day, 6)
+            if abs(float(d.get("sale_ton") or 0) - ton_day) > 1e-9:
+                await db.league_members.update_one({"user_id": uid, "week": wk},
+                                                   {"$set": {f"daily.{day}.sale_ton": ton_day}})
+            elif (sale_points_due(ton_day, cfg) <= int(d.get("sale_points") or 0)
+                  or int(d.get("points") or 0) >= int(cfg["daily_points_cap"])):
+                continue                    # nothing new for this day
+            points_added += await _settle_sale_points(db, uid, wk, day, cfg)
+    _last_recount[wk] = time.monotonic()
+    return {"week": wk, "sales": len(txs), "sellers": len(units), "changed": changed, "points_added": points_added,
+            "left_for_later": len(fresh)}
+
+
+def _same(v: Any) -> Any:
+    """A filter value «still what was read» (0 / missing alike)."""
+    return v if v else {"$in": [0, None]}
+
+
+async def recount_current_if_due(db) -> Optional[Dict[str, Any]]:
+    """The current week again every RECOUNT_EVERY_S (the 10-minute league job calls it; the first call right away)."""
+    wk = week_key()
+    if time.monotonic() - _last_recount.get(wk, -1e9) < RECOUNT_EVERY_S:
+        return None
+    return await recount_sales(db, wk)
 
 
 def _spawn(coro) -> None:
-    import asyncio
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    task = loop.create_task(coro)
-    task.add_done_callback(lambda t: t.exception() and logger.debug(f"league hook failed: {t.exception()}"))
+    spawn_bg(coro, "league hook")
 
 
 def activity_bg(uid: str, action: str, count: int = 1) -> None:
@@ -501,7 +639,17 @@ async def finalize_due(db) -> Dict[str, Any]:
     out = {}
     for wk in await db.league_groups.distinct("week", {"finalized": {"$ne": True}}):
         if wk < cur:
+            try:                            # the sales of the week as the ledger has them — before the prizes
+                await recount_sales(db, wk)
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"league recount {wk} failed: {e}")
             out[wk] = await finalize_week(db, wk)
+    try:
+        r = await recount_current_if_due(db)
+        if r and r.get("changed"):
+            logger.info(f"leagues: sales of {r['week']} recounted from the ledger: {r}")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"league recount failed: {e}")
     return out
 
 

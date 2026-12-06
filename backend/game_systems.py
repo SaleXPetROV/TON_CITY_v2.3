@@ -36,7 +36,8 @@ def get_user_production_buff(user_doc: dict) -> float:
     """
     if not user_doc:
         return 1.0
-    buffs = user_doc.get("active_resource_buffs") or []
+    from core.effects import resource_buffs                              # tier-3 + skin buffs
+    buffs = resource_buffs(user_doc)
     if not buffs:
         return alliance_effect(user_doc, "production_multiplier")
     now = datetime.now(timezone.utc)

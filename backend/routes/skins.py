@@ -15,7 +15,8 @@ Unique key: (group_key, business_type, level).
 
 Ownership: everyone owns the "standard" group. A player owns other groups when the
 group_key is present in `user.available_skins` (granted by partner quests). A skin
-is applied PER BUSINESS via `business.skin_group`.
+is applied PER BUSINESS via `business.skin_group` (the look). A group may carry a BUFF (skin_perks.py): it belongs
+to the player and works on all his businesses while he owns the group, whatever his businesses show.
 """
 import uuid
 import logging
@@ -300,9 +301,12 @@ def create_skins_admin_router(db, admin_dependency):
             img = s.get("image")
             if img and (g["image"] is None or int(s.get("level", 0) or 0) == 0):
                 g["image"] = img
+        import skin_perks
+        perks = await skin_perks.get_perks(db)
         out = []
         for g in groups.values():
             g["business_types"] = sorted(list(g["business_types"]))
+            g["perk"] = perks.get(g["group_key"])
             out.append(g)
         return {"groups": sorted(out, key=lambda x: (not x["is_standard"], x["group_key"]))}
 
@@ -358,6 +362,29 @@ def create_skins_admin_router(db, admin_dependency):
             raise HTTPException(status_code=404, detail="Скин не найден")
         skin = await db.business_skins.find_one({"id": skin_id}, {"_id": 0})
         return {"status": "updated", "skin": skin}
+
+    # ── the buff of a skin group (skin_perks.py): works for every player who owns the group ──
+    @router.get("/perks")
+    async def list_perks(admin=Depends(admin_dependency)):
+        import skin_perks
+        return {"types": [{"key": k, "ru": v[1], "like": v[2], "max_pct": skin_perks.MAX_PCT}
+                          for k, v in skin_perks.PERK_TYPES.items()],
+                "perks": await skin_perks.get_perks(db)}
+
+    @router.put("/perk/{group_key}")
+    async def set_perk(group_key: str, body: Dict = Body(...), admin=Depends(admin_dependency)):
+        import skin_perks
+        if group_key == STANDARD_GROUP or not await db.business_skins.find_one({"group_key": group_key}, {"_id": 1}):
+            raise HTTPException(status_code=404, detail="Нет такой группы скинов")
+        try:
+            return await skin_perks.set_perk(db, group_key, body.get("effect_type"), body.get("pct"))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @router.delete("/perk/{group_key}")
+    async def clear_perk(group_key: str, admin=Depends(admin_dependency)):
+        import skin_perks
+        return {"ok": True, "owners_updated": await skin_perks.clear_perk(db, group_key)}
 
     return router
 
@@ -440,6 +467,10 @@ def create_skins_user_router(db, get_current_user):
             by_level = {str(lv): _url(1 if lv <= 3 else 2 if lv <= 6 else 3) for lv in range(0, 11)}
             groups[STANDARD_GROUP] = {"group_key": STANDARD_GROUP, "group_name": "Базовый", "is_standard": True,
                                       "image": by_level["0"], "by_level": by_level}
+        import skin_perks
+        perks = await skin_perks.get_perks(db)
+        for g in groups.values():
+            g["perk"] = perks.get(g["group_key"])
         out = sorted(groups.values(), key=lambda x: (not x["is_standard"], x["group_key"]))
         return {"skins": out}
 

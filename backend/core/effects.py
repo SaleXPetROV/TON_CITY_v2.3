@@ -42,3 +42,11 @@ def can_activate(user: Dict[str, Any], key: str, now: Optional[datetime] = None)
 
 
 LIMIT_DETAIL = "boosters_limit"          # the app shows «Одновременно могут работать только 2 усилителя»
+
+
+def resource_buffs(user: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Every buff that works like a tier-3 one: the active tier-3 buffs (users.active_resource_buffs) and the buffs of
+    the skins the player owns (skin_perks.py — users.skin_perks; they have an end far away and are NOT boosters, so
+    active_effects / the 2-slot limit above never count them). Readers apply the effects as for tier-3 buffs."""
+    import skin_perks
+    return [b for b in ((user or {}).get("active_resource_buffs") or []) if isinstance(b, dict)] + skin_perks.skin_buffs(user)

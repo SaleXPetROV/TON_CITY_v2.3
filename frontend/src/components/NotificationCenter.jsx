@@ -489,7 +489,7 @@ function NotificationCard({ notif, expanded, onToggleExpand, onMarkRead, onDelet
   // same styling shown by Telegram is preserved on the in-app notification
   // (deposit / withdrawal messages contain <b>amount</b> and <code>hash</code>).
   // For safety we allow only a whitelist of tags and strip inline JS.
-  const HTML_NOTIF_TYPES = ['announcement', 'deposit', 'withdrawal_approved', 'withdrawal_rejected', 'withdrawal_pending', 'promo_announcement'];
+  const HTML_NOTIF_TYPES = ['announcement', 'deposit', 'withdrawal_approved', 'withdrawal_rejected', 'withdrawal_pending', 'promo_announcement', 'season_prize'];
   const renderAsHtml = HTML_NOTIF_TYPES.includes(notif.type);
   // allow-list sanitizer (lib/sanitizeHtml.js): notification text contains other players' names
   const sanitizeHtml = (raw) => sanitizeHtmlLib(raw);

@@ -18,6 +18,7 @@ import AdminTenderRemindersCard from '@/components/admin/AdminTenderRemindersCar
 import AdminWarehouseSpoilageCard from '@/components/admin/AdminWarehouseSpoilageCard';
 import ComebackPanel from '@/components/admin/ComebackPanel';
 import LeaguesPanel from '@/components/admin/LeaguesPanel';
+import SeasonsPanel from '@/components/admin/SeasonsPanel';
 import ReconciliationPanel from '@/components/admin/ReconciliationPanel';
 import CityPassPanel from '@/components/admin/CityPassPanel';
 import FounderPassPanel from '@/components/admin/FounderPassPanel';
@@ -1868,6 +1869,9 @@ export default function AdminPage({ user }) {
             <TabsTrigger value="leagues" className="data-[state=active]:bg-yellow-500/10 data-[state=active]:text-yellow-300" data-testid="admin-tab-leagues">
               Лиги
             </TabsTrigger>
+            <TabsTrigger value="seasons" className="data-[state=active]:bg-sky-500/10 data-[state=active]:text-sky-300" data-testid="admin-tab-seasons">
+              Сезоны
+            </TabsTrigger>
             <TabsTrigger value="reconciliation" className="data-[state=active]:bg-emerald-500/10 data-[state=active]:text-emerald-300" data-testid="admin-tab-reconciliation">
               Сверка
             </TabsTrigger>
@@ -3358,6 +3362,10 @@ export default function AdminPage({ user }) {
 
           <TabsContent value="leagues">
             <LeaguesPanel token={localStorage.getItem('token') || localStorage.getItem('ton_city_token')} />
+          </TabsContent>
+
+          <TabsContent value="seasons">
+            <SeasonsPanel token={localStorage.getItem('token') || localStorage.getItem('ton_city_token')} />
           </TabsContent>
 
           <TabsContent value="comeback">

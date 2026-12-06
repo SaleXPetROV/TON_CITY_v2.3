@@ -47,16 +47,35 @@ def test_sales_fill_units_and_ton_boards_and_capped_points():
     run(go())
 
 
-def test_city_market_and_linked_sales_do_not_count():
+def test_linked_sales_do_not_count_but_the_city_purchase_does():
     async def go():
         import quests
         db = await _db(2)
         quests.init(db)
-        await db.fingerprints.insert_many([{"user_id": "u0", "visitor_id": "d"}, {"user_id": "u1", "visitor_id": "d"}])
-        await quests.sale_event("u0", None, 10)                    # City Market: no ton
+        await db.user_devices.insert_many([{"user_id": "u0", "kind": "id", "dev": "d"},   # one app storage = one person
+                                           {"user_id": "u1", "kind": "id", "dev": "d"}])
+        await quests.sale_event("u0", None, 10)                    # no value given: the quest only
         await quests.sale_event("u0", "u1", 10, ton=0.05)           # linked buyer
         await asyncio.sleep(0.05)
         assert await db.league_members.count_documents({"user_id": "u0", "units_sold": {"$gt": 0}}) == 0
+        # «Город купил ваш лот»: counts like a sale to a player (units, GRAM after the tax, points)
+        await quests.sale_event("u0", None, 490, ton=1.3328, earned=1.19952, city=True)
+        await asyncio.sleep(0.05)
+        m = await db.league_members.find_one({"user_id": "u0"})
+        assert m["units_sold"] == 490 and abs(m["ton_sold"] - 1.19952) < 1e-9 and m["points"] == 50   # sale cap 50
+    run(go())
+
+
+def test_sale_points_come_from_the_days_sales_together():
+    """Ten lots of 0.0099 GRAM = 0.099 GRAM → 9 points (each lot alone used to give 0)."""
+    async def go():
+        db = await _db(1)
+        for _ in range(10):
+            await lg.add_sale(db, "u0", 3, 0.0099)
+        m = await db.league_members.find_one({"user_id": "u0"})
+        assert m["points"] == 9 and m["units_sold"] == 30
+        await lg.add_sale(db, "u0", 1, 0.0012)                     # 0.1002 → 10
+        assert (await db.league_members.find_one({"user_id": "u0"}))["points"] == 10
     run(go())
 
 
@@ -162,3 +181,92 @@ def test_sale_event_passes_the_earnings_to_the_league(monkeypatch):
         await quests.sale_event("u0", "u1", 3, unique="s1", ton=0.3, earned=0.27)
     run(go())
     assert got == {"uid": "u0", "units": 3, "ton": 0.3, "earned": 0.27}
+
+
+def test_a_shared_phone_fingerprint_does_not_hide_a_sale():
+    """Identical phone models share the FingerprintJS hash: a stranger's purchase must still count."""
+    async def go():
+        import quests
+        db = await _db(2)
+        quests.init(db)
+        await db.fingerprints.insert_many([{"user_id": "u0", "visitor_id": "iphone"}, {"user_id": "u1", "visitor_id": "iphone"}])
+        await quests.sale_event("u0", "u1", 30, ton=0.1, earned=0.09)
+        await asyncio.sleep(0.05)
+        m = await db.league_members.find_one({"user_id": "u0"})
+        assert m["units_sold"] == 30 and abs(m["ton_sold"] - 0.09) < 1e-9
+    run(go())
+
+
+def test_recount_rebuilds_the_week_for_every_player_from_the_ledger():
+    async def go():
+        db = await _db(4)
+        start, _ = lg.week_bounds(lg.week_key())
+        now = max(start + lg.timedelta(seconds=1), lg._now() - lg.timedelta(minutes=10)).isoformat()   # this week, settled
+        old = (lg._now() - lg.timedelta(days=8)).isoformat()            # last week: not this week's
+        def tx(seller, buyer, units, ton, tax, when=now, **kw):
+            return {"id": f"t{seller}{buyer}{units}{when}", "tx_type": "market_purchase", "status": "completed",
+                    "seller_id": seller, "buyer_id": buyer, "resource_amount": units, "amount_ton": ton, "tax": tax,
+                    "created_at": when, **kw}
+        await db.users.update_one({"id": "u2"}, {"$set": {"wallet_address": "EQwallet-u2"}})
+        await db.transactions.insert_many([
+            tx("u0", "u1", 110, 0.2992, 0.02992),            # a stranger bought: counts (net 0.26928)
+            tx("u0", "u3", 50, 0.1360, 0.0136),              # another one
+            tx("u0", "CITY_MARKET", 490, 1.3328, 0.0, is_city_market=True),   # «Город купил ваш лот»: counts
+            tx("u0", "MarketWhale", 40, 0.1, 0.01, is_admin_buyout=True),     # a buyout by the administration: counts
+            tx("CITY_MARKET", "u0", 70, 0.2, 0.0),           # the City's own lot sold TO a player: not a sale of his
+            tx("u0", "u2", 7, 0.02, 0.002),                  # u2 shares u0's device: one person, never counts
+            tx("u0", "u1", 999, 9.0, 0.9, when=old),         # last week
+            tx("EQwallet-u2", "u1", 12, 0.05, 0.005),        # an old lot stored under the seller's wallet: counts for u2
+        ])
+        await db.user_devices.insert_many([{"user_id": "u0", "kind": "id", "dev": "d"},
+                                           {"user_id": "u2", "kind": "id", "dev": "d"}])
+        # the live hooks lost everything / counted something wrong — a player who never opened the leagues included
+        await lg.ensure_member(db, "u0")
+        await db.league_members.update_one({"user_id": "u0"}, {"$set": {"units_sold": 3, "ton_sold": 0.5, "points": 7}})
+        r = await lg.recount_sales(db)
+        assert r["sellers"] == 2
+        m0 = await db.league_members.find_one({"user_id": "u0"})
+        # players 110 + 50, the City 490, a buyout 40 — not the linked twin, not last week
+        assert m0["units_sold"] == 690 and abs(m0["ton_sold"] - (0.26928 + 0.1224 + 1.3328 + 0.09)) < 1e-9
+        assert m0["points"] == 7 + 50                                     # today's sale points added (cap 50), never taken
+        m2 = await db.league_members.find_one({"user_id": "u2"})          # joined by the recount
+        assert m2["units_sold"] == 12 and abs(m2["ton_sold"] - 0.045) < 1e-9
+        assert (await lg.recount_sales(db))["changed"] == 0              # nothing to fix the second time
+        # due-check: the 10-minute job recounts the current week once per 30 min
+        assert await lg.recount_current_if_due(db) is None
+    run(go())
+
+
+def test_recount_leaves_a_sale_of_this_very_moment_to_its_live_hook():
+    """The ledger row is written before the live hook adds the sale: a recount in between must not count it twice."""
+    async def go():
+        db = await _db(2)
+        await lg.ensure_member(db, "u0")
+        await db.transactions.insert_one({"id": "t1", "tx_type": "market_purchase", "status": "completed",
+                                          "seller_id": "u0", "buyer_id": "u1", "resource_amount": 30,
+                                          "amount_ton": 0.1, "tax": 0.01, "created_at": lg._now().isoformat()})
+        r = await lg.recount_sales(db)                                    # the hook has not landed yet
+        assert r["left_for_later"] == 1 and r["changed"] == 0
+        await lg.add_sale(db, "u0", 30, 0.1, earned=0.09)                 # now it lands
+        m = await db.league_members.find_one({"user_id": "u0"})
+        assert m["units_sold"] == 30 and abs(m["ton_sold"] - 0.09) < 1e-9 and m["points"] == 10
+    run(go())
+
+
+def test_sale_points_are_not_lost_when_other_activity_lands_meanwhile(monkeypatch):
+    async def go():
+        db = await _db(1)
+        real = db.league_members.find_one
+        calls = {"n": 0}
+
+        async def racing_find_one(*a, **k):                              # a shift's points land after every read
+            doc = await real(*a, **k)
+            calls["n"] += 1
+            if a and isinstance(a[1] if len(a) > 1 else None, dict) and any(x.startswith("daily.") for x in a[1]):
+                await db.league_members.update_one({"user_id": "u0"}, {"$inc": {f"daily.{lg._day()}.points": 2, "points": 2}})
+            return doc
+        await lg.ensure_member(db, "u0")
+        monkeypatch.setattr(db.league_members, "find_one", racing_find_one)
+        got = await lg.add_sale(db, "u0", 10, 0.1)
+        assert got == 10
+    run(go())

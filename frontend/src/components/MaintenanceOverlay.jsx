@@ -1,4 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import axios from 'axios';
+import api from '@/lib/api';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Wrench, Clock } from 'lucide-react';
 import { ADMIN_PATH } from '@/lib/adminPath';
@@ -27,6 +29,15 @@ const MAINT_I18N = {
   id: { title: 'Sedang Pemeliharaan', subtitle: 'Kami sedang meningkatkan GRAM City untuk Anda. Silakan kembali lagi nanti.', badge: 'Sedang dikerjakan', footer: 'Segera kembali!' },
 };
 
+// The server is being updated: our nginx answers /api with 503 {"detail":"server_updating"} while the backend restarts
+// (frontend/nginx.conf), a proxy in front gives 502 / 504, Cloudflare 520–530 when the origin is down. A plain network
+// failure (no answer at all) is the player's connection — never shown as maintenance.
+const isServerUpdating = async (res) => {
+  if (res.status === 502 || res.status === 504 || (res.status >= 520 && res.status <= 530)) return true;
+  if (res.status !== 503) return false;
+  try { return (await res.json())?.detail === 'server_updating'; } catch (_) { return false; }
+};
+
 export default function MaintenanceOverlay() {
   const { language } = useLanguage();
   const tr = MAINT_I18N[language] || MAINT_I18N.en;
@@ -34,10 +45,12 @@ export default function MaintenanceOverlay() {
   const [message, setMessage] = useState(DEFAULT_MAINTENANCE_MESSAGE);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [updating, setUpdating] = useState(false);       // the server is being updated right now
+  const wasUpdating = useRef(false);
 
   // Admin can set a custom message; when they haven't (still the default), we
   // show the localized title so the screen matches the user's account language.
-  const displayTitle = (!message || message === DEFAULT_MAINTENANCE_MESSAGE) ? tr.title : message;
+  const displayTitle = (updating || !message || message === DEFAULT_MAINTENANCE_MESSAGE) ? tr.title : message;
 
   useEffect(() => {
     let interval = null;
@@ -105,22 +118,54 @@ export default function MaintenanceOverlay() {
 
   const checkMaintenanceStatus = async () => {
     try {
-      const response = await fetch(`${API}/maintenance-status`);
+      const response = await fetch(`${API}/maintenance-status`, { cache: 'no-store' });
       if (response.ok) {
         const data = await response.json();
         setIsMaintenanceMode(data.enabled === true);
         if (data.message) {
           setMessage(data.message);
         }
+        if (wasUpdating.current) {
+          // the update is over: reload so the player gets the new version (old page chunks may be gone)
+          wasUpdating.current = false;
+          if (data.enabled !== true) window.location.reload();
+          setUpdating(false);
+        }
+      } else if (await isServerUpdating(response)) {
+        wasUpdating.current = true;
+        setUpdating(true);
       }
     } catch (error) {
       console.error('Failed to check maintenance status:', error);
     }
   };
 
-  // Only show if: maintenance is on AND user is authenticated (tried to login) AND user is NOT admin
+  // any game request that meets «the server is being updated» shows the screen at once (not after the 30 s poll)
+  useEffect(() => {
+    const onError = (error) => {
+      const st = error?.response?.status;
+      if (!wasUpdating.current && (st === 502 || st === 504 || (st >= 520 && st <= 530)
+          || (st === 503 && error?.response?.data?.detail === 'server_updating'))) {
+        checkMaintenanceStatus();
+      }
+      return Promise.reject(error);
+    };
+    // both clients of the game: plain axios and the shared instance of @/lib/api
+    const ids = [axios, api].map((c) => [c, c.interceptors.response.use(undefined, onError)]);
+    return () => ids.forEach(([c, id]) => c.interceptors.response.eject(id));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // while the server is being updated: look every 5 s, so the game comes back as soon as it can
+  useEffect(() => {
+    if (!updating) return undefined;
+    const i = setInterval(checkMaintenanceStatus, 5000);
+    return () => clearInterval(i);
+  }, [updating]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Show if: maintenance is on AND user is authenticated (tried to login) AND user is NOT admin;
+  // or the server is being updated (nothing works then — for everybody, admins too).
   const isOnAdminPage = typeof window !== 'undefined' && window.location.pathname === ADMIN_PATH;
-  const shouldShow = isMaintenanceMode && isAuthenticated && !isAdmin && !isOnAdminPage;
+  const shouldShow = (isMaintenanceMode && isAuthenticated && !isAdmin && !isOnAdminPage) || updating;
 
   return (
     <AnimatePresence>
@@ -130,7 +175,8 @@ export default function MaintenanceOverlay() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 z-[9999] bg-void/98 backdrop-blur-xl flex items-center justify-center"
+          // above every window of the game (guide 2147483000, «Как заработать» 2147483100, rally modal…): during works nothing may cover it
+          className="fixed inset-0 z-[2147483600] bg-void/98 backdrop-blur-xl flex items-center justify-center"
         >
           {/* Background Grid Effect */}
           <div className="absolute inset-0 opacity-5 pointer-events-none">

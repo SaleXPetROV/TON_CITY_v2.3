@@ -48,6 +48,7 @@ KINDS: Dict[str, tuple] = {
     "city_pass_premium":    ("in", "City Pass Premium", "Покупки"),
     "arcade_record":        ("in", "Игры: рекорд из тренировки засчитан в рейтинг", "Покупки"),
     "alliance_create":      ("in", "Создание альянсов", "Покупки"),
+    "delivery_speedup":     ("in", "Ускорение доставки", "Покупки"),
     "credit_repaid":        ("in", "Возврат кредитов (тело + проценты)", "Кредиты"),
     "founder_pass_sale":    ("in", "Founder Pass — продажа долей", "Founder Pass"),
     "founder_payout_back":  ("in", "Founder Pass — корректировка (возврат выплаты)", "Founder Pass"),
@@ -86,11 +87,15 @@ async def record(db, kind: str, ton: float, *, real_ton: Optional[float] = None,
             real_ton = ton if real is not False else 0.0
         real_ton = round(max(0.0, min(ton, float(real_ton))), 9)
         now = _now()
-        await db.platform_ledger.insert_one({
+        entry = {
             "id": str(uuid.uuid4()), "kind": kind, "dir": KINDS[kind][0], "ton": ton, "real_ton": real_ton,
             "user_id": user_id, "ref": ref, "note": (note or "")[:300], "external": bool(external),
             "day": _day(now), "created_at": now.isoformat(),
-        })
+        }
+        await db.platform_ledger.insert_one(dict(entry))
+        if entry["dir"] == "in":                                 # the season: its prize pool and the player's points
+            import season
+            season.on_ledger_bg(db, entry)
     except Exception as e:                                   # the ledger must never break a payment
         logger.warning(f"ledger.record {kind} {ton}: {e}")
 

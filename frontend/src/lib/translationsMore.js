@@ -3,6 +3,7 @@
 import REWARDS from './translationsRewards';
 import ALLIANCES from './translationsAlliances';
 import FOUNDER from './translationsFounder';
+import SEASON from './translationsSeason';
 import ARCADE from './translationsArcade';
 import MAPFILTER from './translationsMapFilter';
 import ANALYTICS from './translationsAnalytics';
@@ -232,6 +233,7 @@ const K = {
   ...REWARDS,
   ...ALLIANCES,
   ...FOUNDER,
+  ...SEASON,
   ...ARCADE,
   listingSoldOut:      ['This lot has just been bought or removed. The list is updated.', 'Этот лот только что выкупили или сняли с продажи. Список обновлён.', 'Este lote acaba de ser comprado o retirado. La lista se ha actualizado.', '该商品刚刚被买走或下架，列表已更新。', 'Ce lot vient d’être acheté ou retiré. La liste est mise à jour.', 'Dieses Angebot wurde gerade gekauft oder entfernt. Die Liste ist aktualisiert.', 'この出品はたった今購入または取り下げられました。リストを更新しました。', '이 상품은 방금 구매되었거나 내려갔습니다. 목록을 새로 고쳤습니다.', 'Lot ini baru saja dibeli atau ditarik. Daftar sudah diperbarui.'],
   listingPartlySold:   ['Part of this lot has just been bought — only {n} left. The list is updated.', 'Часть лота только что купили — осталось {n}. Список обновлён.', 'Parte del lote acaba de comprarse: quedan {n}. La lista se ha actualizado.', '该商品部分刚被买走，仅剩 {n}。列表已更新。', 'Une partie du lot vient d’être achetée : il en reste {n}. La liste est mise à jour.', 'Ein Teil wurde gerade gekauft — nur noch {n}. Die Liste ist aktualisiert.', '一部がたった今購入されました。残り {n}。リストを更新しました。', '일부가 방금 구매되어 {n}개 남았습니다. 목록을 새로 고쳤습니다.', 'Sebagian lot baru saja dibeli — tersisa {n}. Daftar sudah diperbarui.'],

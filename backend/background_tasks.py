@@ -311,10 +311,11 @@ async def economic_tick():
         # Pre-compute active resource buffs per user (production_multiplier, consumption_multiplier, crit_chance_bonus)
         # These are user-activated T3 resource buffs; apply on top of patron/contract buffs.
         def _compute_user_resource_buffs(user_doc):
-            prod_m, cons_m, crit_p = 1.0, 1.0, 0.0
+            prod_m, cons_m, crit_p, skin_crit = 1.0, 1.0, 0.0, 0.0
             if not user_doc:
                 return prod_m, cons_m, crit_p
-            for rb in (user_doc.get("active_resource_buffs") or []):
+            from core.effects import resource_buffs as _resource_buffs     # tier-3 + skin buffs
+            for rb in _resource_buffs(user_doc):
                 if not isinstance(rb, dict):
                     continue
                 et = rb.get("effect_type")
@@ -337,8 +338,11 @@ async def economic_tick():
                     prod_m *= fv
                 elif et == "consumption_multiplier":
                     cons_m *= fv
+                elif et == "crit_chance_bonus" and rb.get("source") == "skin":
+                    skin_crit += fv           # a skin chance adds to the tier-3 one (skin_perks.py)
                 elif et == "crit_chance_bonus":
                     crit_p = max(crit_p, fv)  # keep the best single chance
+            crit_p += skin_crit
             # the alliance level bonus (+3 % / +5 % production) — alliances.effects_for_level
             try:
                 prod_m *= float((user_doc.get("alliance_effects") or {}).get("production_multiplier") or 1.0)
@@ -1800,18 +1804,23 @@ async def apply_global_durability_wear():
                 return owner_wear_mult[owner_id]
             user = await db.users.find_one(
                 {"$or": [{"id": owner_id}, {"wallet_address": owner_id}]},
-                {"_id": 0, "active_resource_buffs": 1}
+                {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1}
             )
-            mult = 1.0
+            mult, skin_mult = 1.0, 1.0
             if user:
-                for b in (user.get("active_resource_buffs") or []):
+                from core.effects import resource_buffs as _resource_buffs     # tier-3 + skin buffs
+                for b in _resource_buffs(user):
                     if b.get("effect_type") == "wear_reduction" and b.get("expires_at"):
                         try:
                             exp = datetime.fromisoformat(b["expires_at"].replace('Z', '+00:00'))
                             if exp > now:
-                                mult = min(mult, b["effect_value"])  # e.g. 0.75
+                                if b.get("source") == "skin":
+                                    skin_mult *= float(b["effect_value"])   # a skin stacks on the tier-3 one
+                                else:
+                                    mult = min(mult, b["effect_value"])  # e.g. 0.75
                         except (ValueError, TypeError):
                             pass
+            mult *= skin_mult
             owner_wear_mult[owner_id] = mult
             return mult
         

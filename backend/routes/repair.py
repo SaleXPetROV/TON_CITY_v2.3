@@ -150,7 +150,8 @@ def create_repair_router(db):
             # T3 resource buff (Gold Bill -20%)
             try:
                 now_utc = datetime.now(timezone.utc)
-                for rb in (user.get("active_resource_buffs") or []):
+                from core.effects import resource_buffs as _resource_buffs  # tier-3 + skin buffs
+                for rb in _resource_buffs(user):
                     if rb.get("effect_type") != "repair_cost_multiplier":
                         continue
                     expires = rb.get("expires_at") or ""

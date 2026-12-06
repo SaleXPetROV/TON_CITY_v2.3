@@ -485,11 +485,11 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
         t="Liga",
         s="Kompetisi mingguan antarpemain setara.",
         b="""Setiap minggu Anda masuk grup pemain dengan kekuatan setara.
-- Poin dari target, shift, perbaikan, penjualan ke pemain, dan rangkaian login.
+- Poin dari target, shift, perbaikan, penjualan (ke pemain dan Kota), dan rangkaian login.
 - Yang terbaik naik: Perunggu → Perak → Emas → Platinum → Berlian.
 - **‹ ›** — liga lain, **«Seluruh divisi»** — semua pemain, pencarian, dan teman.
 - Hadiah mingguan — $CITY ke akun bonus dan perisai rangkaian.
-> Penjualan ke Kota dan antarakun tertaut tidak dihitung.""",
+> Penjualan antarakun tertaut (satu perangkat) tidak dihitung.""",
         show=["Geser liga dengan panah.", "Pengalih peringkat."],
     ),
     "alliances": dict(

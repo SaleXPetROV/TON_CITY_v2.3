@@ -485,11 +485,11 @@ Without the code or Passkey a withdrawal does not go through.
         t="Leagues",
         s="A weekly contest among equals.",
         b="""Every week you are in a group of players of equal strength.
-- Points for goals, shifts, repairs, sales to players and the login streak.
+- Points for goals, shifts, repairs, sales (to players and the City) and the login streak.
 - The best move up: Bronze → Silver → Gold → Platinum → Diamond.
 - **‹ ›** — other leagues, **«Whole division»** — all players, search and friends.
 - Weekly rewards — $CITY on the bonus account and streak shields.
-> Sales to the City and between linked accounts do not count.""",
+> Sales between linked accounts (one device) do not count.""",
         show=["Browse leagues with the arrows.", "The ratings switch."],
     ),
     "alliances": dict(

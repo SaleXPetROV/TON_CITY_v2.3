@@ -38,6 +38,7 @@ const LeaderboardPage = lazy(() => import("@/pages/LeaderboardPage"));
 const ChatPage = lazy(() => import("@/pages/ChatPage"));
 const CommunityPage = lazy(() => import("@/pages/CommunityPage"));
 const CityPassPage = lazy(() => import("@/pages/CityPassPage"));
+const SeasonPage = lazy(() => import("@/pages/SeasonPage"));
 const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
 const ForgotPasswordPage = lazy(() => import('@/pages/ForgotPasswordPage'));
 const SecurityPage = lazy(() => import('@/pages/SecurityPage'));
@@ -1142,6 +1143,7 @@ function App() {
                 <Route path="/community" element={<RequireAuth user={user} authResolving={authResolving}><CommunityPage user={user} refreshBalance={refreshBalance} /></RequireAuth>} />
                 <Route path="/alliance" element={<RequireAuth user={user} authResolving={authResolving}><CommunityPage user={user} refreshBalance={refreshBalance} initialTab="alliance" /></RequireAuth>} />
                 <Route path="/city-pass" element={<RequireAuth user={user} authResolving={authResolving}><CityPassPage user={user} refreshBalance={refreshBalance} /></RequireAuth>} />
+                <Route path="/season" element={<RequireAuth user={user} authResolving={authResolving}><SeasonPage user={user} /></RequireAuth>} />
                 <Route path="/settings" element={<RequireAuth user={user} authResolving={authResolving}><SettingsPage user={user} setUser={setUser} onLogout={handleLogout} refreshBalance={refreshBalance} /></RequireAuth>} />
                 <Route path="/security" element={<RequireAuth user={user} authResolving={authResolving}><SecurityPage user={user} /></RequireAuth>} />
                 <Route path="/history" element={<RequireAuth user={user} authResolving={authResolving}><TransactionHistoryPage user={user} /></RequireAuth>} />
