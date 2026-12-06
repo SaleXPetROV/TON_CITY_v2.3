@@ -151,7 +151,7 @@ def create_repair_router(db):
             try:
                 now_utc = datetime.now(timezone.utc)
                 from core.effects import resource_buffs as _resource_buffs  # tier-3 + skin buffs
-                for rb in _resource_buffs(user):
+                for rb in _resource_buffs(user, business):        # a skin only if it stands on this business
                     if rb.get("effect_type") != "repair_cost_multiplier":
                         continue
                     expires = rb.get("expires_at") or ""

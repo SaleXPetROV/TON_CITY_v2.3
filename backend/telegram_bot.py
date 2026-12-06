@@ -3,6 +3,7 @@ GRAM City Telegram Bot - Full Implementation
 Handles user notifications, admin commands, and account management
 """
 
+import re
 import os
 import logging
 import asyncio
@@ -21,6 +22,8 @@ from dotenv import load_dotenv as _load_dotenv
 _load_dotenv(_Path(__file__).parent / ".env")
 
 logger = logging.getLogger(__name__)
+# the shape of an account-link token (server.generate_telegram_link_token: 14 upper-case hex characters)
+LINK_TOKEN_RE = re.compile(r"[0-9A-F]{14}")
 
 # Optional outbound proxy for reaching api.telegram.org. Set TELEGRAM_PROXY_URL
 # in backend/.env (e.g. http://user:pass@host:port or socks5://host:port) on
@@ -1091,9 +1094,10 @@ class TelegramBot:
             # be sent to process_link_token, which answered «invalid token» and the invitation was lost.
             if not await self._is_link_token(token):
                 ref_id = await self._remember_bot_referral(chat_id, token)
-                if not ref_id:
-                    return await self.process_link_token(chat_id, username, token)
-                # a referral: go on with the normal /start below
+                if not ref_id and LINK_TOKEN_RE.fullmatch(token):
+                    return await self.process_link_token(chat_id, username, token)   # an old link: «expired / invalid»
+                # a referral, or any other start parameter (an ad tag, a stale or foreign link): the normal /start
+                # below — not «❌ Invalid token», which players took for an anti-spam block
             else:
                 return await self.process_link_token(chat_id, username, token)
 

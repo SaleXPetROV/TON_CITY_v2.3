@@ -55,3 +55,31 @@ def test_bot_remembers_and_binds_fresh_account():
         assert not (await db.users.find_one({"id": "old"})).get("referrerId")     # an old player is not re-bound
         assert await bot._remember_bot_referral(555, "nobody") is None
     run(go())
+
+
+def test_an_unknown_start_parameter_gets_the_welcome_not_invalid_token():
+    """/start <ad tag / stale invite / foreign text> used to answer «❌ Invalid token» (players took it for an anti-spam
+    block). Only a link token of the site's shape (14 upper-case hex) that is gone gets «invalid / expired»."""
+    async def go():
+        import uuid
+        import telegram_bot as TB
+        db = mongomock_motor.AsyncMongoMockClient()["r"]
+        bot = TB.TelegramBot.__new__(TB.TelegramBot)
+        bot.db = db
+        linked = []
+
+        async def fake_link(chat_id, username, token):
+            linked.append(token)
+            return {"ok": True, "link": token}
+        bot.process_link_token = fake_link
+        bot._remember_bot_referral = lambda chat_id, payload: asyncio.sleep(0, None)
+        for payload in ("promo_dec", "tgads-7731", "nobody"):
+            try:
+                await bot.cmd_start("901", "p", "P", [payload])
+            except Exception:
+                pass                                      # the normal welcome needs more of the bot: not under test
+        assert linked == []
+        token = str(uuid.uuid4())[:16].replace("-", "").upper()   # as server.generate_telegram_link_token makes it
+        assert TB.LINK_TOKEN_RE.fullmatch(token)
+        assert await bot.cmd_start("901", "p", "P", [token]) == {"ok": True, "link": token}
+    run(go())

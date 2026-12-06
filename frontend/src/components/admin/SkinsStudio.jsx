@@ -5,18 +5,50 @@
  *    growth stage, processed like the buildings, with the same sliders and «На карте» preview.
  *  • «+ Новая группа»: name + key (+ an optional buff), then the first picture creates the group.
  *  • «Бафф группы»: one of the tier-3 effects with the admin's percent (backend skin_perks.py) — works for every player
- *    who owns the group, on all his businesses (the skin belongs to the player, not to a business).
+ *    who owns the group, on the ONE business the skin stands on (sale tax / withdrawal: the whole account meanwhile).
+ *  • «Скачать»: every picture of the groups (or of the open one) in a .zip, built in the browser from the same URLs
+ *    the game uses (uploaded files, /sprites, data: URLs).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import CitySpritesPanel from '@/components/admin/CitySpritesPanel';
+import { makeZip, saveBlob } from '@/lib/zipStore';
 
 const BACKEND = process.env.REACT_APP_BACKEND_URL || '';
 const API = `${BACKEND}/api`;
 const STAGES = [['1', 'ур. 0–3', 0], ['2', 'ур. 4–6', 4], ['3', 'ур. 7–10', 7]];
 const abs = (u) => (u && u.startsWith('/api/') ? `${BACKEND}${u}` : u);
+const safe = (x) => String(x || '').replace(/[\\/:*?"<>|]+/g, '_').trim() || '_';
+const ext = (u, type) => (/png/.test(type) || /\.png(\?|$)/.test(u) ? 'png' : 'webp');
+
+/** The pictures of the given skin docs as zip entries: «Группа (key)/business/ур0-3.webp» (+ «_2x1» for the other view).
+ *  A picture shared by several levels (one per growth stage) is stored once, named by its level range. */
+async function skinZipFiles(docs, names) {
+  const byUrl = new Map();
+  docs.forEach((d) => [['image', ''], ['image_alt', '_2x1']].forEach(([f, suffix]) => {
+    if (!d[f]) return;
+    const k = `${d.group_key}|${d.business_type}|${suffix}|${d[f]}`;
+    const e = byUrl.get(k) || { d, url: d[f], suffix, levels: [] };
+    e.levels.push(Number(d.level) || 0);
+    byUrl.set(k, e);
+  }));
+  const out = [];
+  const failed = [];
+  await Promise.all([...byUrl.values()].map(async ({ d, url, suffix, levels }) => {
+    try {
+      const r = await fetch(abs(url));
+      if (!r.ok) throw new Error(String(r.status));
+      const lo = Math.min(...levels); const hi = Math.max(...levels);
+      const dir = `${safe(names[d.group_key] || d.group_key)} (${safe(d.group_key)})/${safe(d.business_type)}`;
+      out.push({ name: `${dir}/ур${lo === hi ? lo : `${lo}-${hi}`}${suffix}.${ext(url, r.headers.get('content-type') || '')}`,
+                 data: new Uint8Array(await r.arrayBuffer()) });
+    } catch (e) { failed.push(`${d.group_key}/${d.business_type}`); }
+  }));
+  out.sort((a, b) => a.name.localeCompare(b.name));
+  return { out, failed };
+}
 
 /** The buff of a skin group: the type (the effects tier-3 resources give) and the percent. */
 function PerkEditor({ value, types, onChange }) {
@@ -84,6 +116,22 @@ export default function SkinsStudio({ token }) {
     } catch (e) { toast.error(e?.response?.data?.detail || 'Не удалось сохранить бафф'); }
   };
 
+  const [zipping, setZipping] = useState(false);
+  const download = async (gk) => {
+    setZipping(true);
+    try {
+      // the open group's docs are loaded already; all groups: one request
+      const all = gk === group ? skins : (await axios.get(`${API}/admin/skins`, { ...h, params: gk ? { group_key: gk } : {} })).data.skins || [];
+      const keep = new Set(groups.map((g) => g.group_key));              // the groups of the studio (not «Стандарт»)
+      const docs = all.filter((d) => keep.has(d.group_key));
+      const names = Object.fromEntries(groups.map((g) => [g.group_key, g.group_name]));
+      const { out, failed } = await skinZipFiles(docs, names);
+      if (!out.length) { toast.error('Нет картинок для скачивания'); return; }
+      saveBlob(makeZip(out), `skins_${gk || 'all'}.zip`);
+      toast.success(`Скачано картинок: ${out.length}${failed.length ? ` · не удалось: ${failed.length}` : ''}`);
+    } catch (e) { toast.error('Не удалось собрать архив'); } finally { setZipping(false); }
+  };
+
   const pick = (type, stage) => { target.current = { type, stage }; fileRef.current.value = ''; fileRef.current.click(); };
   const upload = async (file) => {
     if (!file || !target.current) return;
@@ -122,6 +170,13 @@ export default function SkinsStudio({ token }) {
         {chip('standard', '⭐ Стандарт (здания карты)')}
         {groups.map((g) => chip(g.group_key, `${g.group_name || g.group_key} · ${g.count ?? ''}`))}
         {chip('__new', '+ Новая группа')}
+        <div className="ml-auto flex gap-2">
+          {group !== 'standard' && group !== '__new' && (
+            <Button size="sm" variant="outline" disabled={zipping} onClick={() => download(group)} data-testid="skins-download-group">Скачать группу (.zip)</Button>
+          )}
+          <Button size="sm" variant="outline" disabled={zipping || !groups.length} onClick={() => download(null)} data-testid="skins-download-all">
+            {zipping ? 'Собираю архив…' : 'Скачать все скины (.zip)'}</Button>
+        </div>
       </div>
 
       {group === 'standard' && <CitySpritesPanel token={token} />}
@@ -129,7 +184,7 @@ export default function SkinsStudio({ token }) {
       {group !== 'standard' && group !== '__new' && (
         <div className="rounded-xl border border-amber-400/30 bg-amber-500/5 p-3 space-y-2" data-testid="skin-perk-block">
           <div className="text-sm text-white font-semibold">Бафф группы</div>
-          <div className="text-[11px] text-text-muted">Действует у каждого игрока, у которого есть этот скин, на все его бизнесы — пока скин у него. Не занимает слот усилителя и складывается с Т3.</div>
+          <div className="text-[11px] text-text-muted">Скин ставится на любой бизнес игрока; бафф действует только на тот бизнес, на котором стоит скин (налог с продаж и комиссия вывода — на весь счёт, пока скин стоит). Скин с баффом стоит на одном бизнесе за раз: при установке на другой он снимается с прежнего. Не занимает слот усилителя и складывается с Т3.</div>
           <PerkEditor value={perk} types={perkTypes} onChange={setPerk} />
           <Button size="sm" onClick={() => savePerk(group, perk)} data-testid="skin-perk-save">Сохранить бафф</Button>
         </div>

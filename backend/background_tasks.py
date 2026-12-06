@@ -29,6 +29,7 @@ import random
 import uuid
 from datetime import datetime, timezone, timedelta
 from core.dtutils import to_aware
+import skin_perks as _skin_perks
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -310,12 +311,12 @@ async def economic_tick():
         # === PER-USER RESOURCE BUFFS ===
         # Pre-compute active resource buffs per user (production_multiplier, consumption_multiplier, crit_chance_bonus)
         # These are user-activated T3 resource buffs; apply on top of patron/contract buffs.
-        def _compute_user_resource_buffs(user_doc):
+        def _compute_user_resource_buffs(user_doc, biz):
             prod_m, cons_m, crit_p, skin_crit = 1.0, 1.0, 0.0, 0.0
             if not user_doc:
                 return prod_m, cons_m, crit_p
-            from core.effects import resource_buffs as _resource_buffs     # tier-3 + skin buffs
-            for rb in _resource_buffs(user_doc):
+            from core.effects import resource_buffs as _resource_buffs     # tier-3 + the skin standing on `biz`
+            for rb in _resource_buffs(user_doc, biz):
                 if not isinstance(rb, dict):
                     continue
                 et = rb.get("effect_type")
@@ -350,7 +351,7 @@ async def economic_tick():
                 pass
             return prod_m, cons_m, crit_p
 
-        user_resource_buffs = {}  # owner_id -> (prod_m, cons_m, crit_p)
+        user_resource_buffs = {}  # (owner_id, business id if a buffed skin stands on it) -> (prod_m, cons_m, crit_p)
 
         # === Блэкаут острова: a district lit by the players shines (+%), one left dark works slower (−%) ===
         try:
@@ -764,9 +765,10 @@ async def economic_tick():
                     effective_prod = effective_prod * buff_value
 
                 # === USER RESOURCE BUFFS (owner-level) ===
-                if owner not in user_resource_buffs:
-                    user_resource_buffs[owner] = _compute_user_resource_buffs(users.get(owner))
-                u_prod_m, u_cons_m, u_crit_p = user_resource_buffs[owner]
+                _bkey = _skin_perks.buff_key(owner, users.get(owner), business)
+                if _bkey not in user_resource_buffs:
+                    user_resource_buffs[_bkey] = _compute_user_resource_buffs(users.get(owner), business)
+                u_prod_m, u_cons_m, u_crit_p = user_resource_buffs[_bkey]
 
                 # Разгон системы (neuro_core +8%)
                 if u_prod_m != 1.0:
@@ -1793,23 +1795,27 @@ async def apply_global_durability_wear():
         
         businesses = await db.businesses.find(
             {"paused_reason": {"$ne": "bankruptcy"}, "durability": {"$gt": 0}, "is_trial": {"$ne": True}},
-            {"_id": 0, "id": 1, "business_type": 1, "level": 1, "durability": 1, "owner": 1, "last_wear_update": 1, "last_tick": 1, "shift_ends_at": 1, "tutorial": 1, "is_trial": 1, "is_zero_business": 1}
+            {"_id": 0, "id": 1, "business_type": 1, "level": 1, "durability": 1, "owner": 1, "last_wear_update": 1, "last_tick": 1, "shift_ends_at": 1, "tutorial": 1, "is_trial": 1, "is_zero_business": 1, "skin_group": 1}
         ).to_list(length=None)
         
         # Cache owner wear reduction buffs
         owner_wear_mult = {}
         
-        async def get_owner_wear_mult(owner_id):
-            if owner_id in owner_wear_mult:
-                return owner_wear_mult[owner_id]
-            user = await db.users.find_one(
-                {"$or": [{"id": owner_id}, {"wallet_address": owner_id}]},
-                {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1}
-            )
+        owner_docs = {}
+
+        async def get_owner_wear_mult(owner_id, biz):
+            if owner_id not in owner_docs:
+                owner_docs[owner_id] = await db.users.find_one(
+                    {"$or": [{"id": owner_id}, {"wallet_address": owner_id}]},
+                    {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "skin_on": 1})
+            user = owner_docs[owner_id]
+            key = _skin_perks.buff_key(owner_id, user, biz)
+            if key in owner_wear_mult:
+                return owner_wear_mult[key]
             mult, skin_mult = 1.0, 1.0
             if user:
-                from core.effects import resource_buffs as _resource_buffs     # tier-3 + skin buffs
-                for b in _resource_buffs(user):
+                from core.effects import resource_buffs as _resource_buffs     # tier-3 + the skin standing on `biz`
+                for b in _resource_buffs(user, biz):
                     if b.get("effect_type") == "wear_reduction" and b.get("expires_at"):
                         try:
                             exp = datetime.fromisoformat(b["expires_at"].replace('Z', '+00:00'))
@@ -1821,7 +1827,7 @@ async def apply_global_durability_wear():
                         except (ValueError, TypeError):
                             pass
             mult *= skin_mult
-            owner_wear_mult[owner_id] = mult
+            owner_wear_mult[key] = mult
             return mult
         
         updates = []
@@ -1855,7 +1861,7 @@ async def apply_global_durability_wear():
             # Apply owner's wear reduction buff
             owner = biz.get("owner", "")
             if owner:
-                wmult = await get_owner_wear_mult(owner)
+                wmult = await get_owner_wear_mult(owner, biz)
                 wear *= wmult
             
             new_dur = max(0, cur - wear)

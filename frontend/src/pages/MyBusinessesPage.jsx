@@ -2090,13 +2090,16 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                       business={selectedBusiness}
                       lang={lang}
                       token={token}
-                      onApplied={(g) => {
+                      onApplied={(g, done) => {
                         // Мгновенно обновляем скин: и в открытой модалке, и в
                         // массиве карточек — картинка на карточке меняется сразу.
+                        // Скин с баффом переехал сюда — с бизнесов moved_ids он снят.
+                        const left = new Set(done?.moved_ids || []);
                         setSelectedBusiness((b) => b ? { ...b, skin_group: g } : b);
-                        setBusinesses((prev) => prev.map((b) =>
-                          b.id === selectedBusiness.id ? { ...b, skin_group: g } : b
-                        ));
+                        setBusinesses((prev) => prev.map((b) => {
+                          if (b.id === selectedBusiness.id) return { ...b, skin_group: g };
+                          return left.has(b.id) ? { ...b, skin_group: undefined } : b;
+                        }));
                       }}
                     />}
                   </div>

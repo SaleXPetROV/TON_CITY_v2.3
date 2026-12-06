@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Check, Palette, X, Loader2 } from 'lucide-react';
-import { fetchSkinsIndex, getCachedSkinsIndex, resolveSkinUrl } from '@/lib/skins';
+import { ACCOUNT_PERKS, fetchSkinsIndex, getCachedSkinsIndex, perkText, resolveSkinUrl } from '@/lib/skins';
 import { useTranslation } from '@/lib/translations';
 import { useLanguage } from '@/context/LanguageContext';
 
@@ -70,10 +70,12 @@ export default function SkinPicker({ business, lang = 'ru', token, onApplied }) 
         const d = await res.json().catch(() => ({}));
         throw new Error(d.detail || 'error');
       }
+      const done = await res.json().catch(() => ({}));
       setCurrent(groupKey);
-      toast.success(APPLIED[lang] || APPLIED.en);
+      // a buffed skin stands on one business at a time: say so when it left another one (routes/skins.py apply)
+      toast.success(done.moved_from > 0 ? tt('sn_skin_moved') : (APPLIED[lang] || APPLIED.en));
       try { window.dispatchEvent(new CustomEvent('gc-skin-applied', { detail: { business_id: business.id, group_key: groupKey } })); } catch (_) {}
-      onApplied && onApplied(groupKey);
+      onApplied && onApplied(groupKey, done);
       setOpen(false);
     } catch (e) {
       toast.error(typeof e.message === 'string' ? e.message : 'Ошибка');
@@ -142,11 +144,19 @@ export default function SkinPicker({ business, lang = 'ru', token, onApplied }) 
                                : <Palette className="w-6 h-6 text-white/30" />}
                         </div>
                         <span className="text-[11px] text-white/80 text-center leading-tight line-clamp-2">{s.is_standard ? (tt('skin_base') || s.group_name) : s.group_name}</span>
+                        {s.perk && <span className="text-[10.5px] font-semibold text-amber-300 text-center leading-tight" data-testid={`skin-perk-${s.group_key}`}>{perkText(s.perk, tt)}</span>}
                         {applying === s.group_key && <Loader2 className="w-4 h-4 animate-spin text-cyan-300 absolute inset-0 m-auto" />}
                       </button>
                     );
                   })}
                 </div>
+              )}
+              {skins.some((s) => s.perk) && (
+                <p className="mt-3 text-[11.5px] leading-snug text-white/60" data-testid="skins-perk-note">
+                  {skins.some((s) => s.perk && !ACCOUNT_PERKS.has(s.perk.effect_type)) && `${tt('sn_skin_buff_here')} `}
+                  {skins.some((s) => s.perk && ACCOUNT_PERKS.has(s.perk.effect_type)) && `${tt('sn_skin_buff_acc')} `}
+                  {tt('sn_skin_one_note')}
+                </p>
               )}
             </div>
           </div>

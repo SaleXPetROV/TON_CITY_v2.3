@@ -15,8 +15,9 @@ Unique key: (group_key, business_type, level).
 
 Ownership: everyone owns the "standard" group. A player owns other groups when the
 group_key is present in `user.available_skins` (granted by partner quests). A skin
-is applied PER BUSINESS via `business.skin_group` (the look). A group may carry a BUFF (skin_perks.py): it belongs
-to the player and works on all his businesses while he owns the group, whatever his businesses show.
+is applied PER BUSINESS via `business.skin_group` (the look). A group may carry a BUFF (skin_perks.py): such a skin
+stands on one of the player's businesses at a time and its buff works on that business (sale-tax / withdrawal buffs:
+on the whole account while the skin stands on a business).
 """
 import uuid
 import logging
@@ -363,7 +364,7 @@ def create_skins_admin_router(db, admin_dependency):
         skin = await db.business_skins.find_one({"id": skin_id}, {"_id": 0})
         return {"status": "updated", "skin": skin}
 
-    # ── the buff of a skin group (skin_perks.py): works for every player who owns the group ──
+    # ── the buff of a skin group (skin_perks.py): works on the business the owner put the skin on ──
     @router.get("/perks")
     async def list_perks(admin=Depends(admin_dependency)):
         import skin_perks
@@ -497,7 +498,28 @@ def create_skins_user_router(db, get_current_user):
                  "business_type": {"$in": _type_variants(biz.get("business_type"))}})
             if not has:
                 raise HTTPException(status_code=400, detail="Для этого бизнеса нет такого скина")
+        # a skin WITH a buff stands on one business at a time (owner, 6 Dec 2026): it leaves the others, and its buff
+        # works on this one (skin_perks.py: users.skin_on.<group>)
+        import skin_perks
+        from core.helpers import resolve_owner_keys
+        perk = None if data.group_key == STANDARD_GROUP else \
+            await db[skin_perks.COLLECTION].find_one({"group_key": data.group_key}, {"_id": 0, "effect_type": 1, "pct": 1})
+        skin_on = user_doc.get("skin_on") or {}
+        held = skin_on.get(data.group_key)
+        if perk and held and held != data.business_id and await db.businesses.find_one(
+                {"id": held, "skin_group": data.group_key, "rental_id": {"$nin": [None, ""]}}, {"_id": 1}):
+            raise HTTPException(status_code=409, detail="Скин стоит на бизнесе в аренде — перенести его можно после окончания аренды")
         await db.businesses.update_one({"id": data.business_id}, {"$set": {"skin_group": data.group_key}})
-        return {"status": "applied", "business_id": data.business_id, "skin_group": data.group_key}
+        moved, upd = [], {}
+        old = biz.get("skin_group")
+        if old and old != data.group_key and skin_on.get(old) == data.business_id:
+            upd["$unset"] = {f"skin_on.{old}": ""}                       # the old buffed skin left this business
+        if perk:
+            moved = await skin_perks.stand(db, await resolve_owner_keys(db, uid), data.group_key, data.business_id)
+            upd["$set"] = {f"skin_on.{data.group_key}": data.business_id}
+        if upd:
+            await db.users.update_one({"id": uid}, upd)
+        return {"status": "applied", "business_id": data.business_id, "skin_group": data.group_key,
+                "moved_from": len(moved), "moved_ids": moved, "perk": perk}
 
     return router

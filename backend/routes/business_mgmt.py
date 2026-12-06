@@ -81,8 +81,8 @@ def create_business_mgmt_router(db):
             {"telegram_id": business.get("owner")},
             {"username": business.get("owner")},
             {"email": business.get("owner")},
-        ]}, {"active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "alliance_effects": 1, "_id": 0})
-        user_buff_mult = get_user_production_buff(owner_user) if owner_user else 1.0
+        ]}, {"active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "skin_on": 1, "alliance_effects": 1, "_id": 0})
+        user_buff_mult = get_user_production_buff(owner_user, business) if owner_user else 1.0
 
         # Production & pending income
         biz_type = business.get("business_type", "")
@@ -135,7 +135,7 @@ def create_business_mgmt_router(db):
                 from datetime import datetime as _dt, timezone as _tz
                 now_u = _dt.now(_tz.utc)
                 from core.effects import resource_buffs as _resource_buffs  # tier-3 + skin buffs
-                for rb in _resource_buffs(owner_user):
+                for rb in _resource_buffs(owner_user, business):
                     if rb.get("effect_type") != "repair_cost_multiplier":
                         continue
                     exp_raw = rb.get("expires_at")

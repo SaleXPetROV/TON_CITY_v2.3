@@ -16,6 +16,7 @@ import { FirTree } from '@/components/SeasonButton';
 import { useLanguage } from '@/context/LanguageContext';
 import { useTranslation } from '@/lib/translations';
 import { fill } from '@/lib/translationsMore';
+import { ACCOUNT_PERKS, perkText } from '@/lib/skins';
 import { subscribeUserSocket } from '@/lib/userSocket';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
@@ -78,16 +79,46 @@ function Countdown({ to, t }) {
 
 const endText = (iso, lang) => new Date(iso).toLocaleString(LOCALE[lang] || 'ru-RU',
   { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const perkText = (perk, t) => (perk ? fill(t(`sn_perk_${perk.effect_type}`), { p: Number(perk.pct) }) : '');
+const placesText = (w, t) => (w.from === w.to ? fill(t('sn_place_one'), { a: w.from }) : fill(t('sn_place_range'), { a: w.from, b: w.to }));
 
-function RulesModal({ s, t, lang, onClose }) {
-  const dt = (iso) => new Date(iso).toLocaleString(LOCALE[lang] || 'ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
-  const r = s.referral;
+function useEscape(onClose) {
   useEffect(() => {
     const k = (e) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);
   }, [onClose]);
+}
+
+/** A prize skin up close: the picture, its name and the buff it gives (tap on the skin in «Награды»). */
+function SkinModal({ w, t, onClose }) {
+  useEscape(onClose);
+  const { skin } = w;
+  return (
+    <div className="fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" onClick={onClose}
+      role="dialog" aria-modal="true" aria-labelledby="sn-skin-title" data-testid="season-skin-modal">
+      <div className="sn-sheet relative w-full max-w-sm rounded-2xl p-5 text-center text-[#D7F3FF]" onClick={(e) => e.stopPropagation()}>
+        <button type="button" onClick={onClose} aria-label={t('sn_r_ok')} className="absolute right-4 top-4 text-[#D7F3FF]/70 hover:text-white"><X className="w-5 h-5" /></button>
+        <div className="text-[12.5px] text-[#D7F3FF]/70">{placesText(w, t)}</div>
+        <h3 id="sn-skin-title" className="mt-1 font-unbounded text-white text-[17px]">{fill(t('sn_skin'), { name: skin.name })}</h3>
+        {skin.image && <img src={imgUrl(skin.image)} alt={skin.name} className="mx-auto mt-3 w-56 h-56 object-contain drop-shadow-[0_0_28px_rgba(255,209,102,0.35)]" />}
+        <div className="mt-3 rounded-xl border border-[#FFD166]/40 bg-[#FFD166]/[0.08] px-4 py-3" data-testid="season-skin-buff">
+          <div className="text-[12px] text-[#FFD166]/80">{t('sn_skin_buff')}</div>
+          <div className="mt-0.5 text-[15px] font-semibold text-[#FFD166]">{skin.perk ? perkText(skin.perk, t) : t('sn_skin_no_buff')}</div>
+        </div>
+        <ul className="mt-3 space-y-1 text-left text-[12.5px] text-[#D7F3FF]/80 list-disc pl-4" data-testid="season-skin-scope">
+          <li>{t('sn_skin_any')}</li>
+          {skin.perk && <li>{t(ACCOUNT_PERKS.has(skin.perk.effect_type) ? 'sn_skin_buff_acc' : 'sn_skin_buff_here')}</li>}
+        </ul>
+        <button type="button" onClick={onClose} className="mt-4 w-full rounded-xl py-3 font-bold text-[#0A1230] bg-[#D7F3FF] hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5CE1FF]">{t('sn_r_ok')}</button>
+      </div>
+    </div>
+  );
+}
+
+function RulesModal({ s, t, lang, onClose }) {
+  const dt = (iso) => new Date(iso).toLocaleString(LOCALE[lang] || 'ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+  const r = s.referral;
+  useEscape(onClose);
   return (
     <div className="fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-3" onClick={onClose}
       role="dialog" aria-modal="true" aria-labelledby="sn-rules-title" data-testid="season-rules">
@@ -134,7 +165,7 @@ function RulesModal({ s, t, lang, onClose }) {
         <ul className="space-y-1.5">
           {s.rewards.map((w) => (
             <li key={w.from} className="border-b border-white/5 pb-1.5">
-              <span className="text-white">{w.from === w.to ? fill(t('sn_place_one'), { a: w.from }) : fill(t('sn_place_range'), { a: w.from, b: w.to })}</span>
+              <span className="text-white">{placesText(w, t)}</span>
               {' — '}{fill(t('sn_share_each'), { p: Number(w.pct_each), v: city(w.share_ton, lang) })}
               {w.skin && <span className="block text-[#FFD166]">{fill(t('sn_skin'), { name: w.skin.name })}{w.skin.perk && `: ${perkText(w.skin.perk, t)}`}</span>}
             </li>
@@ -144,7 +175,7 @@ function RulesModal({ s, t, lang, onClose }) {
           <li>{t('sn_bonus_note')}</li>
           {s.min_points > 0 && <li>{fill(t('sn_r_min'), { n: fmtPts(s.min_points, lang) })}</li>}
           {s.cap_to_spend && <li>{t('sn_r_cap')}</li>}
-          {s.rewards.some((w) => w.skin) && <li>{t('sn_skin_yours')}</li>}
+          {s.rewards.some((w) => w.skin) && <li>{t('sn_skin_any')}</li>}
           <li>{t(s.auto_payout ? 'sn_r_fair_auto' : 'sn_r_fair')}</li>
         </ul>
         <button type="button" onClick={onClose} className="mt-5 w-full rounded-xl py-3 font-bold text-[#0A1230] bg-[#D7F3FF] hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5CE1FF]">{t('sn_r_ok')}</button>
@@ -162,6 +193,7 @@ export default function SeasonPage({ user }) {
   const [failed, setFailed] = useState(false);
   const [pool, setPool] = useState(null);
   const [rules, setRules] = useState(false);
+  const [skinOf, setSkinOf] = useState(null);         // the reward whose skin is open up close
   const [refLink, setRefLink] = useState(null);
 
   const load = useCallback(async () => {
@@ -301,17 +333,19 @@ export default function SeasonPage({ user }) {
                   {s.rewards.map((w) => (
                     <li key={w.from} className={`rounded-2xl border p-3 flex gap-3 items-center ${w.skin ? 'border-[#FFD166]/40 bg-[#FFD166]/[0.06]' : 'border-white/10 bg-white/[0.03]'}`}>
                       {w.skin?.image
-                        ? <img src={imgUrl(w.skin.image)} alt="" className="w-12 h-12 object-contain shrink-0" loading="lazy" />
+                        ? <button type="button" onClick={() => setSkinOf(w)} aria-label={fill(t('sn_skin'), { name: w.skin.name })} data-testid={`season-skin-${w.from}`}
+                            className="shrink-0 rounded-xl p-0.5 hover:bg-[#FFD166]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD166]">
+                            <img src={imgUrl(w.skin.image)} alt="" className="w-12 h-12 object-contain" loading="lazy" /></button>
                         : <span className="w-12 h-12 shrink-0 rounded-xl bg-[#0A1230] border border-white/10 flex items-center justify-center font-unbounded text-[#D7F3FF] text-sm">{w.from}</span>}
                       <div className="min-w-0 flex-1">
-                        <div className="text-white text-[14px]">{w.from === w.to ? fill(t('sn_place_one'), { a: w.from }) : fill(t('sn_place_range'), { a: w.from, b: w.to })}</div>
+                        <div className="text-white text-[14px]">{placesText(w, t)}</div>
                         <div className="text-[12.5px] text-[#D7F3FF]/80">{fill(t('sn_share_each'), { p: Number(w.pct_each), v: city(w.share_ton, lang) })}</div>
                         {w.skin && <div className="text-[12.5px] text-[#FFD166]">{fill(t('sn_skin'), { name: w.skin.name })}{w.skin.perk && ` · ${perkText(w.skin.perk, t)}`}</div>}
                       </div>
                     </li>
                   ))}
                 </ul>
-                <p className="mt-2 text-[12px] text-[#D7F3FF]/60">{t('sn_bonus_note')}{s.rewards.some((w) => w.skin) && ` ${t('sn_skin_yours')}`}</p>
+                <p className="mt-2 text-[12px] text-[#D7F3FF]/60">{t('sn_bonus_note')}{s.rewards.some((w) => w.skin) && ` ${t('sn_skin_any')}`}</p>
 
                 {/* standings */}
                 <h2 className="font-unbounded text-white text-[15px] mt-6 mb-2">{t('sn_standings')}</h2>
@@ -350,6 +384,7 @@ export default function SeasonPage({ user }) {
         </ScrollArea>
       </div>
       {rules && s && <RulesModal s={s} t={t} lang={lang} onClose={() => setRules(false)} />}
+      {skinOf && <SkinModal w={skinOf} t={t} onClose={() => setSkinOf(null)} />}
       <style>{`.sn-round{width:38px;height:38px;border-radius:9999px;display:flex;align-items:center;justify-content:center;color:#D7F3FF;background:#0d1838;border:1px solid rgba(215,243,255,.35)}
 .sn-round:hover{background:#14306b}.sn-round:focus-visible{outline:none;box-shadow:0 0 0 2px #5CE1FF}
 .sn-hero{background:radial-gradient(120% 90% at 50% 0%,#1d4a96 0%,#122a63 45%,#0A1230 100%);border:1px solid rgba(215,243,255,.35);box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 10px 40px rgba(10,18,48,.6)}

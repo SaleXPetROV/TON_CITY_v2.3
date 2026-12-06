@@ -186,11 +186,13 @@ Vous payez chaque point manquant. Les points sous 50 % coûtent double : à 1 $C
     ),
     "skins": dict(
         t="Apparences",
-        s="Un autre aspect de l’entreprise sur la carte.",
-        b="""Une apparence change l’aspect du bâtiment sur la carte, sans effet sur l’entreprise.
-- On les obtient avec les tâches partenaires.
-- Elle se choisit pour chaque entreprise séparément.
-- Une entreprise louée ne peut pas changer d’apparence.""",
+        s="Un autre aspect de l’entreprise sur la carte ; certaines apparences donnent un bonus.",
+        b="""Une apparence change l’aspect du bâtiment sur la carte. Elle vous appartient : posez-la sur n’importe laquelle de vos entreprises compatibles.
+- On les obtient avec les tâches partenaires et les places primées d’une saison.
+- Certaines apparences donnent un bonus. Il n’agit que sur l’entreprise qui porte l’apparence ; une réduction de la taxe de vente ou des frais de retrait agit sur tout le compte tant que l’apparence est posée sur une de vos entreprises.
+- Une apparence avec bonus ne se pose que sur une entreprise à la fois : posée ailleurs, elle quitte la première. Une apparence sans bonus se pose sur autant d’entreprises que vous voulez.
+- Le bonus d’apparence n’occupe pas d’emplacement de booster et se cumule avec les [[t3-buffs|bonus de ressources de niveau 3]].
+- Une entreprise louée ne peut pas changer d’apparence, et une apparence avec bonus ne peut pas en être retirée avant la fin de la location.""",
     ),
     "business-sale": dict(
         t="Vendre une entreprise",

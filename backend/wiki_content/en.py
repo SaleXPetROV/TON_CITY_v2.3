@@ -186,11 +186,13 @@ You pay for each missing percent. Percents below 50% cost double: at 1 $CITY per
     ),
     "skins": dict(
         t="Skins",
-        s="A different look for a business on the map.",
-        b="""A skin changes how the building looks on the map; it does not affect the business.
-- Skins are given for partner tasks.
-- A skin is chosen for each business separately.
-- A rented business cannot change its skin.""",
+        s="A different look for a business on the map; some skins give a buff.",
+        b="""A skin changes how the building looks on the map. The skin is yours: put it on any of your businesses it fits.
+- Skins are given for partner tasks and for prize places in a season.
+- Some skins give a buff. It works only on the business the skin stands on; a discount on the sale tax or the withdrawal fee works on the whole account while the skin stands on one of your businesses.
+- A skin with a buff stands on one business at a time: put it on another one and it leaves the first. A skin without a buff can go on as many businesses as you like.
+- A skin buff does not take a booster slot and stacks with [[t3-buffs|tier 3 resource buffs]].
+- A rented business cannot change its skin, and a skin with a buff cannot be moved off it until the rent ends.""",
     ),
     "business-sale": dict(
         t="Selling a business",

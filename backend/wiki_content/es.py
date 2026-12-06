@@ -186,11 +186,13 @@ Pagas por cada punto que falta. Los puntos por debajo del 50% cuestan el doble: 
     ),
     "skins": dict(
         t="Aspectos",
-        s="Otro aspecto del negocio en el mapa.",
-        b="""Un aspecto cambia cómo se ve el edificio en el mapa; no afecta al negocio.
-- Se dan por tareas de socios.
-- Se elige para cada negocio por separado.
-- Un negocio alquilado no puede cambiar de aspecto.""",
+        s="Otro aspecto del negocio en el mapa; algunos aspectos dan una mejora.",
+        b="""Un aspecto cambia cómo se ve el edificio en el mapa. El aspecto es tuyo: colócalo en cualquiera de tus negocios compatibles.
+- Se dan por tareas de socios y por los puestos con premio de una temporada.
+- Algunos aspectos dan una mejora. Solo funciona en el negocio donde está el aspecto; un descuento en el impuesto de venta o en la comisión de retiro funciona en toda la cuenta mientras el aspecto esté en uno de tus negocios.
+- Un aspecto con mejora está en un solo negocio a la vez: si lo pones en otro, deja el primero. Un aspecto sin mejora puede ir en todos los negocios que quieras.
+- La mejora del aspecto no ocupa un espacio de potenciador y se suma a las [[t3-buffs|mejoras de recursos de nivel 3]].
+- Un negocio alquilado no puede cambiar de aspecto, y un aspecto con mejora no se puede mover de él hasta que acabe el alquiler.""",
     ),
     "business-sale": dict(
         t="Vender un negocio",

@@ -3,6 +3,13 @@
  * Fetches the skin index once and resolves a skin image URL for a given
  * (group, business_type, level) with graceful fallback to the standard group.
  */
+import { fill } from '@/lib/translationsMore';
+
+// sale tax / withdrawal: the whole account while the skin stands on one business (backend skin_perks.ACCOUNT_TYPES)
+export const ACCOUNT_PERKS = new Set(['trade_fee_multiplier', 'withdrawal_fee_multiplier']);
+/** «+10% к производству бизнеса» — the buff of a skin group ({effect_type, pct}) in the player's language. */
+export const perkText = (perk, t) => (perk ? fill(t(`sn_perk_${perk.effect_type}`), { p: Number(perk.pct) }) : '');
+
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const API = `${BACKEND_URL}/api`;
 

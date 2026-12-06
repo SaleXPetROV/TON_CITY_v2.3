@@ -186,11 +186,13 @@ Anda membayar setiap persen yang kurang. Persen di bawah 50% berharga dua kali l
     ),
     "skins": dict(
         t="Skin",
-        s="Tampilan lain bisnis di peta.",
-        b="""Skin hanya mengubah tampilan bangunan di peta, tidak memengaruhi bisnis.
-- Skin didapat dari tugas mitra.
-- Dipilih untuk setiap bisnis secara terpisah.
-- Bisnis yang disewa tidak bisa ganti skin.""",
+        s="Tampilan lain bisnis di peta; beberapa skin memberi buff.",
+        b="""Skin mengubah tampilan bangunan di peta. Skin milik Anda: pasang di bisnis mana pun yang cocok.
+- Skin didapat dari tugas mitra dan dari peringkat berhadiah dalam musim.
+- Beberapa skin memberi buff. Buff hanya bekerja di bisnis tempat skin dipasang; potongan pajak penjualan atau biaya penarikan bekerja di seluruh akun selama skin terpasang di salah satu bisnis Anda.
+- Skin dengan buff hanya terpasang di satu bisnis: jika dipasang di bisnis lain, ia lepas dari yang pertama. Skin tanpa buff bisa dipasang di bisnis sebanyak yang Anda mau.
+- Buff skin tidak memakai slot booster dan bertumpuk dengan [[t3-buffs|buff sumber daya tingkat 3]].
+- Bisnis yang disewa tidak bisa ganti skin, dan skin dengan buff tidak bisa dipindahkan darinya sampai sewa berakhir.""",
     ),
     "business-sale": dict(
         t="Menjual bisnis",

@@ -1806,13 +1806,22 @@ async def get_user_active_buffs_all(user_id: str) -> list:
     # Include user-activated T3 resource buffs
     user_doc = await db.users.find_one(
         {"$or": [{"id": user_id}, {"wallet_address": user_id}, {"email": user_id}]},
-        {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "alliance_effects": 1, "alliance_tag": 1},
+        {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "skin_on": 1, "alliance_effects": 1, "alliance_tag": 1},
     )
     if user_doc:
         from datetime import datetime as _dt, timezone as _tz
-        from core.effects import resource_buffs as _resource_buffs          # tier-3 + skin buffs
+        from core.effects import resource_buffs as _resource_buffs          # tier-3 + skin account buffs
         now_u = _dt.now(_tz.utc)
-        for rb in _resource_buffs(user_doc):
+        # the account's buffs: a skin's sale-tax / withdrawal buff while it still stands on one of his businesses
+        # (looked up by id — user_bizs is capped at 50; no query for players without such a skin)
+        import skin_perks as _sp
+        _wearing = set()
+        _on_ids = _sp.account_skin_business_ids(user_doc)
+        if _on_ids:
+            async for b in db.businesses.find({**owner_businesses_query(owner_keys), "id": {"$in": _on_ids}},
+                                              {"_id": 0, "id": 1, "skin_group": 1}):
+                _wearing.add((b.get("id"), b.get("skin_group")))
+        for rb in _resource_buffs(user_doc, wearing=_wearing):
             if not isinstance(rb, dict):
                 continue
             effect_type = rb.get("effect_type")
@@ -2069,7 +2078,9 @@ async def _get_my_businesses_full_impl(current_user: User):
         _b["xp"] = _num(_b.get("xp", 0), 0.0)
     # ─────────────────────────────────────────────────────────────────────────
 
-    # Active resource-buff multiplier (e.g. neuro_core +8%) applies to all owner's businesses
+    # Active resource-buff multiplier (e.g. neuro_core +8%) applies to all owner's businesses; a buffed skin adds its
+    # own on the one business it stands on (skin_perks.skin_mult below)
+    import skin_perks as _sp
     user_buff_mult = get_user_production_buff(ui["user"])
 
     # Resource-buff consumption multiplier (e.g. bio_module -10%). Stacks with patron's (e.g. lean_production -5%).
@@ -2225,12 +2236,13 @@ async def _get_my_businesses_full_impl(current_user: User):
             # Calculate production — fold alliance buff's production_multiplier into user_buff_mult
             biz_type = biz.get("business_type", "")
             biz_level = biz.get("level", 1)
-            effective_user_buff = user_buff_mult * prod_mult_from_buff
+            effective_user_buff = user_buff_mult * prod_mult_from_buff * _sp.skin_mult(ui["user"], biz, "production_multiplier")
+            biz_cons_mult = user_cons_mult * _sp.skin_mult(ui["user"], biz, "consumption_multiplier")
             production = BusinessEconomics.calculate_effective_production(biz, patron_bonus, effective_user_buff)
             production["base_production"] = get_production(biz_type, biz_level)
             # Show buffed consumption breakdown (patron × user resource buff, e.g. lean_production × bio_module)
             _raw_consumption = get_consumption_breakdown(biz_type, biz_level) or {}
-            total_cons_mult = cons_mult_from_buff * user_cons_mult
+            total_cons_mult = cons_mult_from_buff * biz_cons_mult
             if total_cons_mult != 1.0:
                 production["consumption_breakdown"] = {
                     r: round(v * total_cons_mult, 4) for r, v in _raw_consumption.items()
@@ -2239,7 +2251,7 @@ async def _get_my_businesses_full_impl(current_user: User):
                 production["consumption_breakdown"] = _raw_consumption
             production["consumption_multiplier"] = total_cons_mult
             production["consumption_multiplier_patron"] = cons_mult_from_buff
-            production["consumption_multiplier_resource"] = user_cons_mult
+            production["consumption_multiplier_resource"] = biz_cons_mult
             # Attach buff info for UI transparency
             production["alliance_buff"] = {
                 "id": biz_buff.get("id"),
@@ -2278,7 +2290,7 @@ async def _get_my_businesses_full_impl(current_user: User):
             # [quests/onboarding] names + shortfall of every missing input, used by
             # the "your business is idle — buy X on the market" hint in the UI.
             missing_resources = []
-            _total_cons = cons_mult_from_buff * user_cons_mult
+            _total_cons = cons_mult_from_buff * biz_cons_mult
             if consumption:
                 for resource, daily_amount in consumption.items():
                     needed_for_tick = (daily_amount * _total_cons) / 24.0

@@ -186,11 +186,13 @@ Du zahlst für jeden fehlenden Prozentpunkt. Punkte unter 50 % kosten das Doppel
     ),
     "skins": dict(
         t="Skins",
-        s="Ein anderes Aussehen des Unternehmens auf der Karte.",
-        b="""Ein Skin ändert nur das Aussehen des Gebäudes auf der Karte, nicht das Unternehmen.
-- Skins gibt es für Partneraufgaben.
-- Er wird für jedes Unternehmen einzeln gewählt.
-- Ein gepachtetes Unternehmen kann den Skin nicht wechseln.""",
+        s="Ein anderes Aussehen des Unternehmens auf der Karte; manche Skins geben einen Buff.",
+        b="""Ein Skin ändert das Aussehen des Gebäudes auf der Karte. Der Skin gehört dir: Setze ihn auf jedes deiner Unternehmen, zu dem er passt.
+- Skins gibt es für Partneraufgaben und für Preisplätze in einer Saison.
+- Manche Skins geben einen Buff. Er wirkt nur auf das Unternehmen, auf dem der Skin steht; ein Rabatt auf die Verkaufssteuer oder die Auszahlungsgebühr wirkt auf das ganze Konto, solange der Skin auf einem deiner Unternehmen steht.
+- Ein Skin mit Buff steht immer nur auf einem Unternehmen: Setzt du ihn woanders hin, verlässt er das erste. Ein Skin ohne Buff kann auf beliebig vielen Unternehmen stehen.
+- Der Skin-Buff belegt keinen Booster-Platz und addiert sich zu den [[t3-buffs|Ressourcen-Buffs der Stufe 3]].
+- Ein gepachtetes Unternehmen kann den Skin nicht wechseln, und ein Skin mit Buff lässt sich bis zum Ende der Pacht nicht davon wegnehmen.""",
     ),
     "business-sale": dict(
         t="Ein Unternehmen verkaufen",

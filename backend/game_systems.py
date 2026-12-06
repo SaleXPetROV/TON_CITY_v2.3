@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 # ==================== USER RESOURCE-BUFF HELPER ====================
 
-def get_user_production_buff(user_doc: dict) -> float:
+def get_user_production_buff(user_doc: dict, business: Optional[dict] = None) -> float:
     """
     Returns the production multiplier from a user's currently active resource buffs
     (e.g. neuro_core +8% → 1.08). Multiple production_multiplier buffs stack.
@@ -36,8 +36,8 @@ def get_user_production_buff(user_doc: dict) -> float:
     """
     if not user_doc:
         return 1.0
-    from core.effects import resource_buffs                              # tier-3 + skin buffs
-    buffs = resource_buffs(user_doc)
+    from core.effects import resource_buffs                              # tier-3 + the skin standing on `business`
+    buffs = resource_buffs(user_doc, business)
     if not buffs:
         return alliance_effect(user_doc, "production_multiplier")
     now = datetime.now(timezone.utc)
