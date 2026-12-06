@@ -32,6 +32,10 @@ TURNSTILE_TIMEOUT = 6.0
 _turnstile_lock = asyncio.Lock()
 
 
+def turnstile_enabled() -> bool:
+    return bool(os.environ.get("TURNSTILE_SECRET_KEY", "").strip())
+
+
 def _is_valid_ip(ip: str) -> bool:
     try:
         ipaddress.ip_address(ip)
@@ -223,6 +227,27 @@ def _td_days(days: int):
     return timedelta(days=days)
 
 
+def _jsonify(doc):
+    if isinstance(doc, dict):
+        return {k: _jsonify(v) for k, v in doc.items()}
+    if isinstance(doc, list):
+        return [_jsonify(x) for x in doc]
+    if isinstance(doc, datetime):
+        return doc.isoformat()
+    return doc
+
+
+async def failed_challenges(db, limit: int = 100) -> list:
+    """The latest failed Turnstile challenges (bots), newest first."""
+    return _jsonify(await db.fingerprints.aggregate([
+        {"$match": {"turnstile.success": False}},
+        {"$sort": {"created_at": -1}},
+        {"$limit": limit},
+        {"$project": {"_id": {"$toString": "$_id"}, "event_type": 1, "ip": 1, "visitor_id": 1, "user_id": 1,
+                      "username": 1, "email": 1, "turnstile": 1, "created_at": 1}},
+    ]).to_list(limit))
+
+
 async def build_admin_report(db, limit: int = 100) -> dict:
     """Produce the aggregated report consumed by the admin panel."""
 
@@ -283,26 +308,6 @@ async def build_admin_report(db, limit: int = 100) -> dict:
         {"$limit": limit},
     ]
 
-    # --- 3. Failed Turnstile challenges (bots) ---
-    failed_challenges_pipeline = [
-        {"$match": {"turnstile.success": False}},
-        {"$sort": {"created_at": -1}},
-        {"$limit": limit},
-        {
-            "$project": {
-                "_id": {"$toString": "$_id"},
-                "event_type": 1,
-                "ip": 1,
-                "visitor_id": 1,
-                "user_id": 1,
-                "username": 1,
-                "email": 1,
-                "turnstile": 1,
-                "created_at": 1,
-            }
-        },
-    ]
-
     visitor_groups = await db.fingerprints.aggregate(visitor_pipeline).to_list(limit)
     for g_ in visitor_groups:
         if g_.get("last_ip"):
@@ -310,23 +315,14 @@ async def build_admin_report(db, limit: int = 100) -> dict:
     ip_groups = await db.fingerprints.aggregate(ip_pipeline).to_list(limit)
     for g_ in ip_groups:                                  # only the admin report decrypts the address
         g_["ip"] = _pii.dec(g_.pop("ip_enc", None))
-    failed_challenges = await db.fingerprints.aggregate(failed_challenges_pipeline).to_list(limit)
+    failed = await failed_challenges(db, limit)
 
     total_events = await db.fingerprints.count_documents({})
     turnstile_pass = await db.fingerprints.count_documents({"turnstile.success": True})
     turnstile_fail = await db.fingerprints.count_documents({"turnstile.success": False})
 
-    def _jsonify(doc):
-        if isinstance(doc, dict):
-            return {k: _jsonify(v) for k, v in doc.items()}
-        if isinstance(doc, list):
-            return [_jsonify(x) for x in doc]
-        if isinstance(doc, datetime):
-            return doc.isoformat()
-        return doc
-
     return {
-        "turnstile_enabled": bool(os.environ.get("TURNSTILE_SECRET_KEY", "").strip()),
+        "turnstile_enabled": turnstile_enabled(),
         "total_events": total_events,
         "turnstile_counters": {
             "passed": turnstile_pass,
@@ -334,10 +330,10 @@ async def build_admin_report(db, limit: int = 100) -> dict:
         },
         "visitor_groups": _jsonify(visitor_groups),
         "ip_groups": _jsonify(ip_groups),
-        "failed_challenges": _jsonify(failed_challenges),
+        "failed_challenges": failed,
         "totals": {
             "visitor_groups": len(visitor_groups),
             "ip_groups": len(ip_groups),
-            "failed_challenges": len(failed_challenges),
+            "failed_challenges": len(failed),
         },
     }

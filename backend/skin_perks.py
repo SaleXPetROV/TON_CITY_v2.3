@@ -45,6 +45,15 @@ MAX_PCT = 50.0
 ACCOUNT_TYPES = {"trade_fee_multiplier", "withdrawal_fee_multiplier"}   # no business of their own: the whole account
 
 
+PREVIEW_TYPES = ("gram_bank", "bank")      # a collection is shown by its Gram Bank (owner, 6 Dec 2026)
+
+
+def preview_rank(skin: Dict[str, Any]) -> tuple:
+    """Lower = better picture of a collection: the Gram Bank first, then «any level» (0) over a level-only one.
+    One rule for every screen that shows a collection by one picture (season prizes, the admin's collections)."""
+    return (0 if skin.get("business_type") in PREVIEW_TYPES else 1, 0 if int(skin.get("level") or 0) == 0 else 1)
+
+
 def perk_value(effect_type: str, pct: float) -> float:
     """The admin's percent as the effect value the game math uses (10 → 1.10 / 0.90 / 0.10)."""
     d = PERK_TYPES[effect_type][0]

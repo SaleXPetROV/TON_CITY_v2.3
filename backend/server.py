@@ -9452,7 +9452,7 @@ async def admin_multi_ip_block(data: dict, admin: User = Depends(get_admin_user)
         reason = str(data.get("reason") or "Мульти-аккаунт: несколько аккаунтов с одного IP").strip()[:300]
         r = await db.users.update_many({"id": {"$in": ids}, "is_admin": {"$ne": True}}, {"$set": {
             "is_blocked": True, "block_reason": reason, "blocked_at": now, "blocked_by": admin.email,
-            "block_source": "multi_device" if data.get("source") == "device" else "multi_ip"}})
+            "block_source": {"device": "multi_device", "group": "multi_account"}.get(data.get("source"), "multi_ip")}})
     try:
         await db.admin_audit_log.insert_one({"action": "multi_ip_unblock" if data.get("unblock") else "multi_ip_block",
                                              "admin": admin.email, "user_ids": ids, "at": now})
@@ -17839,6 +17839,8 @@ app.include_router(_tg_avatar_mod.create_avatars_router())  # /api/avatars/<file
 import alliances as _alliances_mod
 app.include_router(_alliances_mod.create_alliances_router(db, get_current_user, get_current_admin))  # /api/alliances
 app.include_router(reconciliation.create_reconciliation_router(db, get_current_admin))  # /api/admin/reconciliation
+import multi_accounts as _multi_accounts
+app.include_router(_multi_accounts.create_multi_accounts_router(db, get_current_admin))  # /api/admin/multi
 import withdraw_feed as _withdraw_feed
 app.include_router(_withdraw_feed.create_withdraw_feed_admin_router(db, get_current_admin))  # /api/admin/withdraw-feed
 app.include_router(boosters.create_boosters_router(db, get_current_user))  # /api/boosters

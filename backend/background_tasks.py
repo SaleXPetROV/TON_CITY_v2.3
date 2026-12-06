@@ -2874,7 +2874,7 @@ async def process_auto_withdrawals():
         # 1. Process instant withdrawals (process immediately)
         instant_pending = await db.transactions.find({
             "tx_type": "instant_withdrawal",
-            "status": "pending"
+            "status": "pending", "auto_hold": {"$exists": False}
         }, {"_id": 0}).to_list(50)
         
         logger.info(f"💸 Found {len(instant_pending)} instant withdrawals to process")
@@ -2886,7 +2886,7 @@ async def process_auto_withdrawals():
         standard_pending = await db.transactions.find({
             "tx_type": {"$in": ["withdrawal", None]},
             "type": "withdrawal",
-            "status": "pending",
+            "status": "pending", "auto_hold": {"$exists": False},
             "created_at": {"$lte": hours_24_ago.isoformat()}
         }, {"_id": 0}).to_list(50)
         
@@ -2898,12 +2898,18 @@ async def process_auto_withdrawals():
         # 3. Founder Pass investors: «instant» (auto_after = request time) and «within 12 h» (auto_after = +12 h)
         prio_pending = await db.transactions.find({
             "tx_type": "withdrawal",
-            "status": "pending",
+            "status": "pending", "auto_hold": {"$exists": False},
             "auto_after": {"$lte": now.isoformat()},
         }, {"_id": 0}).to_list(50)
         if prio_pending:
             logger.info(f"💸 Found {len(prio_pending)} investor-priority withdrawals due")
         for tx in prio_pending:
+            await process_single_withdrawal(db, tx, seed)
+
+        # 4. payouts held for a multi-account check (multi_accounts.py): asked again — the admin may have decided
+        #    (a request is held only when an automatic run found it due, so every held one is due)
+        held = await db.transactions.find({"status": "pending", "auto_hold": {"$exists": True}}, {"_id": 0}).to_list(50)
+        for tx in held:
             await process_single_withdrawal(db, tx, seed)
         
         # (shared client — no per-job close)

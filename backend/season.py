@@ -577,7 +577,7 @@ async def _tell_winners(db, s: Dict[str, Any], rows: List[Dict[str, Any]]) -> No
     except Exception as e:  # noqa: BLE001
         logger.warning(f"season notify: {e}")
         return
-    groups = await _skin_groups(db) if any(r.get("skin_group") for r in rows) else {}
+    groups = await _skin_groups(db, [r["skin_group"] for r in rows if r.get("skin_group")])
     for r in rows:
         try:
             u = await db.users.find_one({"id": r["user_id"]}, {"_id": 0, "id": 1, "language": 1})
@@ -599,21 +599,31 @@ async def _tell_winners(db, s: Dict[str, Any], rows: List[Dict[str, Any]]) -> No
 
 
 # ───────────────────────────── the player's view ─────────────────────────────
-async def _skin_groups(db) -> Dict[str, Dict[str, Any]]:
+async def _skin_groups(db, keys: Optional[List[str]] = None) -> Dict[str, Dict[str, Any]]:
+    """The skin collections (only `keys`, when given), each with its best picture (skin_perks.preview_rank)."""
     import skin_perks
+    q: Dict[str, Any] = {"is_standard": {"$ne": True}}
+    if keys is not None:
+        if not keys:
+            return {}
+        q["group_key"] = {"$in": keys}
     perks = await skin_perks.get_perks(db)
     out: Dict[str, Dict[str, Any]] = {}
-    async for x in db.business_skins.find({"is_standard": {"$ne": True}}, {"_id": 0, "group_key": 1, "group_name": 1, "image": 1, "level": 1}):
-        g = out.setdefault(x["group_key"], {"group_key": x["group_key"], "group_name": x.get("group_name") or x["group_key"],
-                                            "image": None, "perk": perks.get(x["group_key"])})
-        if x.get("image") and (g["image"] is None or int(x.get("level") or 0) == 0):
-            g["image"] = x["image"]
+    best: Dict[str, tuple] = {}
+    async for x in db.business_skins.find(q, {"_id": 0, "group_key": 1, "group_name": 1, "image": 1, "level": 1,
+                                              "business_type": 1}):
+        k = x["group_key"]
+        g = out.setdefault(k, {"group_key": k, "group_name": x.get("group_name") or k, "image": None,
+                               "perk": perks.get(k)})
+        rank = skin_perks.preview_rank(x)
+        if x.get("image") and rank < best.get(k, (2, 2)):
+            g["image"], best[k] = x["image"], rank
     return out
 
 
 async def public_view(db, s: Dict[str, Any], uid: Optional[str]) -> Dict[str, Any]:
     pool = pool_ton(s)
-    groups = await _skin_groups(db)
+    groups = await _skin_groups(db, [t["skin_group"] for t in s.get("rewards") or [] if t.get("skin_group")])
     rewards = []
     for t in s.get("rewards") or []:
         g = groups.get(t.get("skin_group") or "")

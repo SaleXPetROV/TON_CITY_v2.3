@@ -448,3 +448,20 @@ def test_building_city_pass_premium_and_an_alliance_give_no_points_but_fill_the_
         assert abs(s["revenue_real_ton"] - 3.0) < 1e-9                                 # the pool still grows
         assert not {"business_build", "city_pass_premium", "alliance_create"} & set(s["sources"])
     run(go())
+
+
+def test_a_prize_collection_is_shown_by_its_gram_bank():
+    async def go():
+        db = mongomock_motor.AsyncMongoMockClient()["season_preview"]
+        await db.business_skins.insert_many([
+            {"group_key": "ny", "group_name": "NEW YEAR", "business_type": "helios", "level": 0, "image": "/helios.webp"},
+            {"group_key": "ny", "group_name": "NEW YEAR", "business_type": "gram_bank", "level": 2, "image": "/bank2.webp"},
+            {"group_key": "ny", "group_name": "NEW YEAR", "business_type": "gram_bank", "level": 0, "image": "/bank.webp"},
+            {"group_key": "ny", "group_name": "NEW YEAR", "business_type": "dex", "level": 0, "image": "/dex.webp"},
+            {"group_key": "old", "group_name": "Old", "business_type": "dex", "level": 3, "image": "/dex3.webp"},
+            {"group_key": "old", "group_name": "Old", "business_type": "casino", "level": 0, "image": "/casino.webp"},
+        ])
+        g = await se._skin_groups(db)
+        assert g["ny"]["image"] == "/bank.webp"            # the Gram Bank of the collection, «any level» first
+        assert g["old"]["image"] == "/casino.webp"         # no bank in it: a picture for any level
+    asyncio.run(go())

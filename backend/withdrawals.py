@@ -99,13 +99,32 @@ async def approve(db, tx_id: str, seed: Optional[str] = None, auto: bool = False
     from core.helpers import find_user
     from ton_integration import ton_client
 
+    # 0. an automatic payout of an account in a high-risk multi-account group waits for the admin (multi_accounts.py)
+    #    (checked again on every run: once the admin marked the group «не мульти» or hid the mark, it is paid)
+    if auto:
+        pend = await db.transactions.find_one({"id": tx_id, "status": "pending"}, {"_id": 0})
+        hold = None
+        if pend:
+            try:
+                import multi_accounts
+                hold = await multi_accounts.hold_for(db, pend.get("user_id"))
+            except Exception as e:                        # the check never stops the payouts by itself
+                logger.warning(f"multi-account check for {tx_id} failed: {e}")
+        if hold:
+            if not pend.get("auto_hold"):                 # held now: the note on the admin's card, once
+                await db.transactions.update_one({"id": tx_id, "status": "pending"}, {"$set": {"auto_hold": hold}})
+                logger.warning(f"withdrawal {tx_id}: automatic payout held — multi-account group {hold['group']}")
+                await update_admin_card(db, {**pend, "auto_hold": hold})
+            raise WithdrawalError(409, "Автовыплата на паузе: мульти-аккаунт, решает админ")
+
     # 1. atomic lock: only one approval can ever run for a request
     started = datetime.now(timezone.utc).isoformat()
     tx = await db.transactions.find_one_and_update(       # returns the document as it was (still «pending»)
         {"id": tx_id, "status": "pending"},
-        {"$set": {"status": "processing", "processing_started": started}})
+        {"$set": {"status": "processing", "processing_started": started}, "$unset": {"auto_hold": ""}})
     if tx:                                                # (no projection: FerretDB has no findAndModify «fields»)
         tx.pop("_id", None)
+        tx.pop("auto_hold", None)                         # a hold that no longer applies (or the admin pays it)
         tx.update({"status": "processing", "processing_started": started})
     if not tx:
         existing = await db.transactions.find_one({"id": tx_id}, {"_id": 0, "status": 1})
@@ -300,6 +319,10 @@ def admin_card_text(tx: Dict[str, Any], address: str = "") -> str:
         lines += ["", f"Сеть GRAM отказала: {str(tx['error'])[:200]}", "↩️ Средства возвращены на баланс игрока."]
     if tx.get("status") == "needs_review":
         lines += ["", "Выплата могла уйти — проверьте в «Сверке», повторно не одобряйте."]
+    hold = tx.get("auto_hold")
+    if hold and tx.get("status") == "pending":
+        lines += ["", f"🕵️ <b>Автовыплата на паузе:</b> мульти-аккаунт — {int(hold.get('accounts') or 0)} связанных акк. "
+                      f"({', '.join(hold.get('signals') or [])}). Админка → Мульти-аккаунты; одобрите или отклоните вручную."]
     return "\n".join(lines)
 
 

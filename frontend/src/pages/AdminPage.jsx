@@ -54,7 +54,7 @@ import { MAX_PRICE_VALUE, clampPriceValue } from '@/lib/priceLimits';
 import { formatErrorDetail, getApiErrorMessage } from '@/lib/apiErrors';
 import { SECTIONS as PREFETCH_SECTIONS, prefetchAdminSections } from '@/lib/adminPrefetch';
 import { tonviewerTxUrl } from '@/lib/txHash';
-import MultiIpPanel from '@/components/admin/MultiIpPanel';
+import MultiAccountsPanel from '@/components/admin/MultiAccountsPanel';
 
 // ── Admin panel loading progress ────────────────────────────────────────────
 // The admin dashboard pulls a lot of data on mount. Instead of a blank/black
@@ -62,7 +62,7 @@ import MultiIpPanel from '@/components/admin/MultiIpPanel';
 // dataset and the overall % complete. Keys must match the steps in loadData().
 const LOADER_STEP_KEYS = [
   'stats', 'users', 'transactions', 'promos', 'announcements', 'treasury',
-  'credits', 'creditSettings', 'tax', 'wallets', 'multiAccounts', 'collateral',
+  'credits', 'creditSettings', 'tax', 'wallets', 'collateral',
   'seized', 'schedule', 'walletSettings',
   // …and the data of every other section (lib/adminPrefetch.js), so a section opens with its data already there
   ...PREFETCH_SECTIONS.map(([k]) => k),
@@ -71,23 +71,23 @@ const PREFETCH_LABELS = Object.fromEntries(PREFETCH_SECTIONS.map(([k, label]) =>
 
 const LOADER_I18N = {
   en: { title: 'Loading admin panel', subtitle: 'Preparing your data — this takes a few seconds', ready: 'complete', loadedOf: 'Loaded {done} of {total}',
-    steps: { stats: 'Statistics', users: 'Users', transactions: 'Transactions', promos: 'Promo codes', announcements: 'Announcements', treasury: 'Treasury', credits: 'Credits', creditSettings: 'Credit settings', tax: 'Taxes', wallets: 'Wallets', multiAccounts: 'Multi-accounts', collateral: 'Collateral', seized: 'Seized assets', schedule: 'Trading schedule', walletSettings: 'Wallet settings' } },
+    steps: { stats: 'Statistics', users: 'Users', transactions: 'Transactions', promos: 'Promo codes', announcements: 'Announcements', treasury: 'Treasury', credits: 'Credits', creditSettings: 'Credit settings', tax: 'Taxes', wallets: 'Wallets', collateral: 'Collateral', seized: 'Seized assets', schedule: 'Trading schedule', walletSettings: 'Wallet settings' } },
   ru: { title: 'Загрузка панели администратора', subtitle: 'Готовим данные — это займёт несколько секунд', ready: 'готово', loadedOf: 'Загружено {done} из {total}',
-    steps: { stats: 'Статистика', users: 'Пользователи', transactions: 'Транзакции', promos: 'Промокоды', announcements: 'Объявления', treasury: 'Казна', credits: 'Кредиты', creditSettings: 'Настройки кредитов', tax: 'Налоги', wallets: 'Кошельки', multiAccounts: 'Мультиаккаунты', collateral: 'Залоги', seized: 'Изъятые активы', schedule: 'Расписание торгов', walletSettings: 'Настройки кошелька' } },
+    steps: { stats: 'Статистика', users: 'Пользователи', transactions: 'Транзакции', promos: 'Промокоды', announcements: 'Объявления', treasury: 'Казна', credits: 'Кредиты', creditSettings: 'Настройки кредитов', tax: 'Налоги', wallets: 'Кошельки', collateral: 'Залоги', seized: 'Изъятые активы', schedule: 'Расписание торгов', walletSettings: 'Настройки кошелька' } },
   es: { title: 'Cargando el panel de administración', subtitle: 'Preparando tus datos: tardará unos segundos', ready: 'completado', loadedOf: 'Cargado {done} de {total}',
-    steps: { stats: 'Estadísticas', users: 'Usuarios', transactions: 'Transacciones', promos: 'Códigos promo', announcements: 'Anuncios', treasury: 'Tesorería', credits: 'Créditos', creditSettings: 'Ajustes de crédito', tax: 'Impuestos', wallets: 'Billeteras', multiAccounts: 'Multicuentas', collateral: 'Garantías', seized: 'Activos incautados', schedule: 'Horario de trading', walletSettings: 'Ajustes de billetera' } },
+    steps: { stats: 'Estadísticas', users: 'Usuarios', transactions: 'Transacciones', promos: 'Códigos promo', announcements: 'Anuncios', treasury: 'Tesorería', credits: 'Créditos', creditSettings: 'Ajustes de crédito', tax: 'Impuestos', wallets: 'Billeteras', collateral: 'Garantías', seized: 'Activos incautados', schedule: 'Horario de trading', walletSettings: 'Ajustes de billetera' } },
   zh: { title: '正在加载管理面板', subtitle: '正在准备数据——需要几秒钟', ready: '完成', loadedOf: '已加载 {done} / {total}',
-    steps: { stats: '统计', users: '用户', transactions: '交易', promos: '促销码', announcements: '公告', treasury: '金库', credits: '信贷', creditSettings: '信贷设置', tax: '税收', wallets: '钱包', multiAccounts: '多账户', collateral: '抵押', seized: '已扣押资产', schedule: '交易时间', walletSettings: '钱包设置' } },
+    steps: { stats: '统计', users: '用户', transactions: '交易', promos: '促销码', announcements: '公告', treasury: '金库', credits: '信贷', creditSettings: '信贷设置', tax: '税收', wallets: '钱包', collateral: '抵押', seized: '已扣押资产', schedule: '交易时间', walletSettings: '钱包设置' } },
   fr: { title: "Chargement du panneau d'administration", subtitle: 'Préparation de vos données — cela prend quelques secondes', ready: 'terminé', loadedOf: 'Chargé {done} sur {total}',
-    steps: { stats: 'Statistiques', users: 'Utilisateurs', transactions: 'Transactions', promos: 'Codes promo', announcements: 'Annonces', treasury: 'Trésorerie', credits: 'Crédits', creditSettings: 'Paramètres de crédit', tax: 'Taxes', wallets: 'Portefeuilles', multiAccounts: 'Multicomptes', collateral: 'Garanties', seized: 'Actifs saisis', schedule: 'Horaires de trading', walletSettings: 'Paramètres du portefeuille' } },
+    steps: { stats: 'Statistiques', users: 'Utilisateurs', transactions: 'Transactions', promos: 'Codes promo', announcements: 'Annonces', treasury: 'Trésorerie', credits: 'Crédits', creditSettings: 'Paramètres de crédit', tax: 'Taxes', wallets: 'Portefeuilles', collateral: 'Garanties', seized: 'Actifs saisis', schedule: 'Horaires de trading', walletSettings: 'Paramètres du portefeuille' } },
   de: { title: 'Admin-Panel wird geladen', subtitle: 'Deine Daten werden vorbereitet — das dauert einige Sekunden', ready: 'geladen', loadedOf: '{done} von {total} geladen',
-    steps: { stats: 'Statistiken', users: 'Benutzer', transactions: 'Transaktionen', promos: 'Promo-Codes', announcements: 'Ankündigungen', treasury: 'Schatzkammer', credits: 'Kredite', creditSettings: 'Kredit-Einstellungen', tax: 'Steuern', wallets: 'Wallets', multiAccounts: 'Multi-Konten', collateral: 'Sicherheiten', seized: 'Beschlagnahmte Vermögenswerte', schedule: 'Handelsplan', walletSettings: 'Wallet-Einstellungen' } },
+    steps: { stats: 'Statistiken', users: 'Benutzer', transactions: 'Transaktionen', promos: 'Promo-Codes', announcements: 'Ankündigungen', treasury: 'Schatzkammer', credits: 'Kredite', creditSettings: 'Kredit-Einstellungen', tax: 'Steuern', wallets: 'Wallets', collateral: 'Sicherheiten', seized: 'Beschlagnahmte Vermögenswerte', schedule: 'Handelsplan', walletSettings: 'Wallet-Einstellungen' } },
   ja: { title: '管理パネルを読み込み中', subtitle: 'データを準備しています。数秒かかります', ready: '完了', loadedOf: '{total} 件中 {done} 件を読み込み',
-    steps: { stats: '統計', users: 'ユーザー', transactions: '取引', promos: 'プロモコード', announcements: 'お知らせ', treasury: '財務', credits: 'クレジット', creditSettings: 'クレジット設定', tax: '税金', wallets: 'ウォレット', multiAccounts: 'マルチアカウント', collateral: '担保', seized: '差し押さえ資産', schedule: '取引スケジュール', walletSettings: 'ウォレット設定' } },
+    steps: { stats: '統計', users: 'ユーザー', transactions: '取引', promos: 'プロモコード', announcements: 'お知らせ', treasury: '財務', credits: 'クレジット', creditSettings: 'クレジット設定', tax: '税金', wallets: 'ウォレット', collateral: '担保', seized: '差し押さえ資産', schedule: '取引スケジュール', walletSettings: 'ウォレット設定' } },
   ko: { title: '관리자 패널 로딩 중', subtitle: '데이터를 준비하는 중입니다. 몇 초 걸립니다', ready: '완료', loadedOf: '{total}개 중 {done}개 로드됨',
-    steps: { stats: '통계', users: '사용자', transactions: '거래', promos: '프로모 코드', announcements: '공지', treasury: '재무', credits: '대출', creditSettings: '대출 설정', tax: '세금', wallets: '지갑', multiAccounts: '멀티계정', collateral: '담보', seized: '압류 자산', schedule: '거래 일정', walletSettings: '지갑 설정' } },
+    steps: { stats: '통계', users: '사용자', transactions: '거래', promos: '프로모 코드', announcements: '공지', treasury: '재무', credits: '대출', creditSettings: '대출 설정', tax: '세금', wallets: '지갑', collateral: '담보', seized: '압류 자산', schedule: '거래 일정', walletSettings: '지갑 설정' } },
   id: { title: 'Memuat panel admin', subtitle: 'Menyiapkan data Anda — perlu beberapa detik', ready: 'selesai', loadedOf: 'Dimuat {done} dari {total}',
-    steps: { stats: 'Statistik', users: 'Pengguna', transactions: 'Transaksi', promos: 'Kode promo', announcements: 'Pengumuman', treasury: 'Perbendaharaan', credits: 'Kredit', creditSettings: 'Pengaturan kredit', tax: 'Pajak', wallets: 'Dompet', multiAccounts: 'Multi-akun', collateral: 'Agunan', seized: 'Aset disita', schedule: 'Jadwal perdagangan', walletSettings: 'Pengaturan dompet' } },
+    steps: { stats: 'Statistik', users: 'Pengguna', transactions: 'Transaksi', promos: 'Kode promo', announcements: 'Pengumuman', treasury: 'Perbendaharaan', credits: 'Kredit', creditSettings: 'Pengaturan kredit', tax: 'Pajak', wallets: 'Dompet', collateral: 'Agunan', seized: 'Aset disita', schedule: 'Jadwal perdagangan', walletSettings: 'Pengaturan dompet' } },
 };
 
 
@@ -287,34 +287,6 @@ export default function AdminPage({ user }) {
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 150);
   };
-  const [multiAccounts, setMultiAccounts] = useState(null);
-  const [maCleanupBusy, setMaCleanupBusy] = useState(false);
-
-  const reloadMultiAccounts = async () => {
-    try {
-      const token = localStorage.getItem('token') || localStorage.getItem('ton_city_token');
-      const headers = { Authorization: `Bearer ${token}` };
-      const r = await axios.get(`${API}/admin/multi-accounts`, { headers });
-      setMultiAccounts(r.data);
-    } catch (e) { /* silent */ }
-  };
-
-  const cleanupMultiAccounts = async (payload, confirmMsg) => {
-    if (confirmMsg && !window.confirm(confirmMsg)) return;
-    setMaCleanupBusy(true);
-    try {
-      const token = localStorage.getItem('token') || localStorage.getItem('ton_city_token');
-      const headers = { Authorization: `Bearer ${token}` };
-      const r = await axios.post(`${API}/admin/multi-accounts/cleanup`, payload, { headers });
-      toast.success(`Удалено: ${r.data.deleted}`);
-      await reloadMultiAccounts();
-    } catch (e) {
-      toast.error(getApiErrorMessage(e) || e.message || 'Ошибка очистки');
-    } finally {
-      setMaCleanupBusy(false);
-    }
-  };
-
   const [creditSettings, setCreditSettings] = useState({ government_interest_rate: 0.15 });
   const [govRate, setGovRate] = useState('15');
   
@@ -653,7 +625,6 @@ export default function AdminPage({ user }) {
       }),
       step('tax', () => axios.get(`${API}/admin/settings/tax`, { headers }), (r) => { if (r.data) setTaxSettings(r.data); }),
       step('wallets', () => axios.get(`${API}/admin/wallets`, { headers }), (r) => { if (r.data) setWalletConfigs(r.data.wallets || []); }),
-      step('multiAccounts', () => axios.get(`${API}/admin/multi-accounts`, { headers }), (r) => setMultiAccounts(r.data)),
       step('collateral', () => axios.get(`${API}/admin/credits/collateral`, { headers }), (r) => setCollateralList(r.data.collateral || [])),
       step('seized', () => axios.get(`${API}/admin/credits/seized`, { headers }), (r) => setSeizedList(r.data.seized || [])),
       step('schedule', () => axios.get(`${API}/trading-schedule`), (r) => {
@@ -3769,222 +3740,9 @@ export default function AdminPage({ user }) {
             <ContractDeployerPanel token={token} />
           </TabsContent>
 
-          {/* Multi-Accounts Detection Tab */}
+          {/* Multi-accounts: every signal in one section (backend/multi_accounts.py) */}
           <TabsContent value="multiaccounts">
-            <MultiIpPanel />
-            <MultiIpPanel kind="device" />
-            <Card className="bg-void border-red-500/30">
-              <CardContent className="p-6">
-                <div className="flex items-start justify-between gap-4 mb-4 flex-wrap">
-                  <div>
-                    <h3 className="text-xl font-bold text-white flex items-center gap-2">
-                      <AlertCircle className="w-5 h-5 text-red-400" />
-                      Обнаружение мульти-аккаунтов
-                    </h3>
-                    <p className="text-xs text-text-muted mt-1">
-                      FingerprintJS (локальный отпечаток устройства) + Cloudflare Turnstile (анти-бот).
-                      Авто-очистка событий старше <span className="text-cyber-cyan">30 дней</span> (MongoDB TTL).
-                    </p>
-                  </div>
-                  {multiAccounts && (
-                    <div className="flex items-center gap-2 text-xs flex-wrap">
-                      <span className={`px-2 py-1 rounded ${multiAccounts.turnstile_enabled ? 'bg-green-500/20 text-green-400' : 'bg-amber-500/20 text-amber-400'}`} data-testid="turnstile-status">
-                        Turnstile: {multiAccounts.turnstile_enabled ? 'enabled' : 'dry-run (no key)'}
-                      </span>
-                      <span className="px-2 py-1 rounded bg-cyber-cyan/20 text-cyber-cyan" data-testid="ma-total-events">
-                        Events: {multiAccounts.total_events || 0}
-                      </span>
-                      {multiAccounts.turnstile_counters && (
-                        <>
-                          <span className="px-2 py-1 rounded bg-green-500/10 text-green-400">
-                            ✓ {multiAccounts.turnstile_counters.passed || 0}
-                          </span>
-                          <span className="px-2 py-1 rounded bg-red-500/10 text-red-400">
-                            ✗ {multiAccounts.turnstile_counters.failed || 0}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Cleanup controls */}
-                <div className="flex items-center gap-2 flex-wrap mb-5 p-3 bg-white/[0.03] border border-white/10 rounded-lg">
-                  <span className="text-xs text-text-muted uppercase tracking-wide">Очистка:</span>
-                  <Button
-                    data-testid="ma-cleanup-old"
-                    variant="outline"
-                    size="sm"
-                    disabled={maCleanupBusy}
-                    onClick={() => cleanupMultiAccounts(
-                      { mode: 'older_than', older_than_days: 30 },
-                      'Удалить все события старше 30 дней?'
-                    )}
-                    className="border-white/10 text-white/80 hover:bg-white/5 text-xs"
-                  >
-                    Старше 30 дней
-                  </Button>
-                  <Button
-                    data-testid="ma-cleanup-7d"
-                    variant="outline"
-                    size="sm"
-                    disabled={maCleanupBusy}
-                    onClick={() => cleanupMultiAccounts(
-                      { mode: 'older_than', older_than_days: 7 },
-                      'Удалить все события старше 7 дней?'
-                    )}
-                    className="border-white/10 text-white/80 hover:bg-white/5 text-xs"
-                  >
-                    Старше 7 дней
-                  </Button>
-                  <Button
-                    data-testid="ma-cleanup-failed"
-                    variant="outline"
-                    size="sm"
-                    disabled={maCleanupBusy}
-                    onClick={() => cleanupMultiAccounts(
-                      { mode: 'failed_only' },
-                      'Удалить все провалы Turnstile?'
-                    )}
-                    className="border-red-500/30 text-red-400 hover:bg-red-500/10 text-xs"
-                  >
-                    Только провалы
-                  </Button>
-                  <Button
-                    data-testid="ma-cleanup-all"
-                    variant="outline"
-                    size="sm"
-                    disabled={maCleanupBusy}
-                    onClick={() => cleanupMultiAccounts(
-                      { mode: 'all' },
-                      '⚠️ Удалить ВСЕ события? Это сбросит все группы.'
-                    )}
-                    className="border-red-500/50 text-red-400 hover:bg-red-500/10 text-xs"
-                  >
-                    Всё
-                  </Button>
-                </div>
-
-                {multiAccounts ? (
-                  <div className="space-y-6">
-                    {/* Visitor (device fingerprint) groups */}
-                    <div>
-                      <h4 className="text-lg font-bold text-amber-400 mb-3" data-testid="ma-visitor-title">
-                        Устройства (одинаковый visitor_id) — {multiAccounts.totals?.visitor_groups || 0} групп
-                      </h4>
-                      {(multiAccounts.visitor_groups || []).length > 0 ? (
-                        <div className="space-y-3">
-                          {multiAccounts.visitor_groups.map((group, i) => (
-                            <div key={i} className="bg-red-500/10 border border-red-500/30 rounded-lg p-4" data-testid={`ma-visitor-group-${i}`}>
-                              <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
-                                <div className="text-red-400 font-mono text-xs break-all">visitor_id: {group.visitor_id}</div>
-                                <div className="flex items-center gap-2 text-[11px]">
-                                  <span className="text-text-muted">last IP: <span className="font-mono text-white">{group.last_ip || '—'}</span></span>
-                                  <span className="text-text-muted">{group.unique_users} акк.</span>
-                                  <span className="text-text-muted">{group.events_count} событий</span>
-                                </div>
-                              </div>
-                              <div className="space-y-1">
-                                {group.users.map((u, j) => (
-                                  <div key={j} className="flex items-center gap-2 text-sm flex-wrap">
-                                    <span className="text-white font-bold">{u.username || u.email}</span>
-                                    <span className="text-text-muted text-xs">{u.email}</span>
-                                    <span className="text-text-muted text-[10px]">id:{(u.user_id || '').slice(0, 8)}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="text-green-400 text-sm">Совпадений по устройствам не обнаружено</div>
-                      )}
-                    </div>
-
-                    {/* IP groups */}
-                    <div>
-                      <h4 className="text-lg font-bold text-amber-400 mb-3" data-testid="ma-ip-title">
-                        Совпадения по IP — {multiAccounts.totals?.ip_groups || 0} групп
-                      </h4>
-                      {(multiAccounts.ip_groups || []).length > 0 ? (
-                        <div className="space-y-3">
-                          {multiAccounts.ip_groups.map((group, i) => (
-                            <div key={i} className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-4" data-testid={`ma-ip-group-${i}`}>
-                              <div className="flex items-center justify-between flex-wrap gap-2 mb-2">
-                                <div className="text-amber-400 font-mono text-sm">IP: {group.ip}</div>
-                                <div className="flex items-center gap-2 text-[11px] flex-wrap">
-                                  <span className="text-text-muted">{group.unique_users} акк.</span>
-                                  <span className="text-text-muted">{group.unique_visitors} устр.</span>
-                                </div>
-                              </div>
-                              <div className="space-y-1">
-                                {group.users.map((u, j) => (
-                                  <div key={j} className="flex items-center gap-2 text-sm flex-wrap">
-                                    <span className="text-white font-bold">{u.username || u.email}</span>
-                                    <span className="text-text-muted text-xs">{u.email}</span>
-                                    <span className="text-text-muted text-[10px]">id:{(u.user_id || '').slice(0, 8)}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="text-green-400 text-sm">Совпадений по IP не обнаружено</div>
-                      )}
-                    </div>
-
-                    {/* Failed Turnstile challenges (bots) */}
-                    <div>
-                      <h4 className="text-lg font-bold text-red-400 mb-3" data-testid="ma-failed-title">
-                        Провалы Turnstile (боты) — {multiAccounts.totals?.failed_challenges || 0} событий
-                      </h4>
-                      {(multiAccounts.failed_challenges || []).length > 0 ? (
-                        <div className="space-y-2">
-                          {multiAccounts.failed_challenges.map((ev, i) => (
-                            <div key={ev._id || i} className="bg-white/5 border border-white/10 rounded-lg p-3 flex items-center justify-between flex-wrap gap-2" data-testid={`ma-failed-${i}`}>
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="px-1.5 py-0.5 rounded text-[10px] uppercase bg-red-500/20 text-red-400">bot</span>
-                                <span className="text-white text-sm">{ev.username || ev.email || (ev.user_id || '').slice(0, 8)}</span>
-                                <span className="text-text-muted text-[10px] uppercase">{ev.event_type}</span>
-                                <span className="text-text-muted text-xs font-mono">{ev.ip}</span>
-                              </div>
-                              <div className="flex items-center gap-2 text-[11px] flex-wrap">
-                                {(ev.turnstile?.error_codes || []).map((code, k) => (
-                                  <span key={k} className="px-1.5 py-0.5 bg-red-500/10 rounded text-red-400 font-mono">{code}</span>
-                                ))}
-                                {ev._id && (
-                                  <Button
-                                    data-testid={`ma-failed-delete-${i}`}
-                                    variant="ghost"
-                                    size="sm"
-                                    disabled={maCleanupBusy}
-                                    onClick={() => cleanupMultiAccounts(
-                                      { mode: 'by_ids', event_ids: [ev._id] },
-                                      null
-                                    )}
-                                    className="h-6 px-2 text-red-400 hover:text-red-300 hover:bg-red-500/10"
-                                    title="Удалить"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="text-green-400 text-sm">
-                          {multiAccounts.turnstile_enabled ? 'Подозрительных событий не обнаружено' : 'Turnstile отключён — добавьте TURNSTILE_SECRET_KEY'}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-text-muted text-center py-8">Загрузка данных...</div>
-                )}
-              </CardContent>
-            </Card>
+            <MultiAccountsPanel token={localStorage.getItem('token') || localStorage.getItem('ton_city_token')} />
           </TabsContent>
 
         </Tabs>

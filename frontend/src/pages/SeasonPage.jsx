@@ -13,6 +13,7 @@ import { ArrowLeft, X } from 'lucide-react';
 import Sidebar from '@/components/Sidebar';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { FirTree } from '@/components/SeasonButton';
+import TrimmedImg from '@/components/TrimmedImg';
 import { useLanguage } from '@/context/LanguageContext';
 import { useTranslation } from '@/lib/translations';
 import { fill } from '@/lib/translationsMore';
@@ -100,7 +101,7 @@ function SkinModal({ w, t, onClose }) {
         <button type="button" onClick={onClose} aria-label={t('sn_r_ok')} className="absolute right-4 top-4 text-[#D7F3FF]/70 hover:text-white"><X className="w-5 h-5" /></button>
         <div className="text-[12.5px] text-[#D7F3FF]/70">{placesText(w, t)}</div>
         <h3 id="sn-skin-title" className="mt-1 font-unbounded text-white text-[17px]">{fill(t('sn_skin'), { name: skin.name })}</h3>
-        {skin.image && <img src={imgUrl(skin.image)} alt={skin.name} className="mx-auto mt-3 w-56 h-56 object-contain drop-shadow-[0_0_28px_rgba(255,209,102,0.35)]" />}
+        {skin.image && <TrimmedImg src={imgUrl(skin.image)} alt={skin.name} className="mt-3 w-full h-52 drop-shadow-[0_0_28px_rgba(255,209,102,0.35)]" data-testid="season-skin-img" />}
         <div className="mt-3 rounded-xl border border-[#FFD166]/40 bg-[#FFD166]/[0.08] px-4 py-3" data-testid="season-skin-buff">
           <div className="text-[12px] text-[#FFD166]/80">{t('sn_skin_buff')}</div>
           <div className="mt-0.5 text-[15px] font-semibold text-[#FFD166]">{skin.perk ? perkText(skin.perk, t) : t('sn_skin_no_buff')}</div>
@@ -248,6 +249,18 @@ export default function SeasonPage({ user }) {
       .then((d) => { if (d?.referral_path) setRefLink(d.telegram_link || `${window.location.origin}${d.referral_path}`); }).catch(() => {});
   }, [s?.referral]);
 
+  // the first visit to a season: its rules open by themselves (once per season and player, on this device)
+  const userKey = user?.id || user?.email || user?.wallet_address || user?.username || 'anon';
+  useEffect(() => {
+    if (!sid || !s || (s.phase !== 'active' && s.phase !== 'upcoming')) return;
+    const key = `season_rules_seen:${sid}:${userKey}`;
+    try {
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, '1');
+    } catch (_) { return; }
+    setRules(true);
+  }, [sid, s?.phase, userKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const goBack = () => (location.key && location.key !== 'default' ? navigate(-1) : navigate('/my-businesses'));
   const me = data?.me;
   const rewardsByPlace = useMemo(() => {
@@ -343,8 +356,8 @@ export default function SeasonPage({ user }) {
                     <li key={w.from} className={`rounded-2xl border p-3 flex gap-3 items-center ${w.skin ? 'border-[#FFD166]/40 bg-[#FFD166]/[0.06]' : 'border-white/10 bg-white/[0.03]'}`}>
                       {w.skin?.image
                         ? <button type="button" onClick={() => setSkinOf(w)} aria-label={fill(t('sn_skin'), { name: w.skin.name })} data-testid={`season-skin-${w.from}`}
-                            className="shrink-0 rounded-xl p-0.5 hover:bg-[#FFD166]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD166]">
-                            <img src={imgUrl(w.skin.image)} alt="" className="w-12 h-12 object-contain" loading="lazy" /></button>
+                            className="shrink-0 rounded-xl p-1 bg-[#0A1230]/60 hover:bg-[#FFD166]/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FFD166]">
+                            <TrimmedImg src={imgUrl(w.skin.image)} alt="" className="w-24 h-20" loading="lazy" /></button>
                         : <span className="w-12 h-12 shrink-0 rounded-xl bg-[#0A1230] border border-white/10 flex items-center justify-center font-unbounded text-[#D7F3FF] text-sm">{w.from}</span>}
                       <div className="min-w-0 flex-1">
                         <div className="text-white text-[14px]">{placesText(w, t)}</div>

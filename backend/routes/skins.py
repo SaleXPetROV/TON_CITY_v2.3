@@ -286,6 +286,7 @@ def create_skins_admin_router(db, admin_dependency):
 
     @router.get("/groups")
     async def list_groups(admin=Depends(admin_dependency)):
+        import skin_perks
         await retire_old_standard(db)
         skins = await db.business_skins.find({}, {"_id": 0}).to_list(5000)
         groups = {}
@@ -293,19 +294,17 @@ def create_skins_admin_router(db, admin_dependency):
             g = groups.setdefault(s["group_key"], {
                 "group_key": s["group_key"], "group_name": s.get("group_name"),
                 "is_standard": s.get("is_standard", False), "count": 0,
-                "image": None,
+                "image": None, "rank": (2, 2),
                 "business_types": set()})
             g["count"] += 1
             g["business_types"].add(s.get("business_type"))
-            # Representative preview image: prefer the level-0 ("any") image,
-            # otherwise keep the first non-empty image we encounter.
-            img = s.get("image")
-            if img and (g["image"] is None or int(s.get("level", 0) or 0) == 0):
-                g["image"] = img
-        import skin_perks
+            rank = skin_perks.preview_rank(s)             # the same picture the season prizes show
+            if s.get("image") and rank < g["rank"]:
+                g["image"], g["rank"] = s["image"], rank
         perks = await skin_perks.get_perks(db)
         out = []
         for g in groups.values():
+            g.pop("rank")
             g["business_types"] = sorted(list(g["business_types"]))
             g["perk"] = perks.get(g["group_key"])
             out.append(g)
