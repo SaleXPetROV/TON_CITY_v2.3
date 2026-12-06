@@ -101,7 +101,11 @@ function SkinModal({ w, t, onClose }) {
         <button type="button" onClick={onClose} aria-label={t('sn_r_ok')} className="absolute right-4 top-4 text-[#D7F3FF]/70 hover:text-white"><X className="w-5 h-5" /></button>
         <div className="text-[12.5px] text-[#D7F3FF]/70">{placesText(w, t)}</div>
         <h3 id="sn-skin-title" className="mt-1 font-unbounded text-white text-[17px]">{fill(t('sn_skin'), { name: skin.name })}</h3>
-        {skin.image && <TrimmedImg src={imgUrl(skin.image)} alt={skin.name} className="mt-3 w-full h-52 drop-shadow-[0_0_28px_rgba(255,209,102,0.35)]" data-testid="season-skin-img" />}
+        {skin.image && (
+          <div className="sn-float mt-3">
+            <TrimmedImg src={imgUrl(skin.image)} alt={skin.name} className="w-full h-52 drop-shadow-[0_0_28px_rgba(255,209,102,0.35)]" data-testid="season-skin-img" />
+          </div>
+        )}
         <div className="mt-3 rounded-xl border border-[#FFD166]/40 bg-[#FFD166]/[0.08] px-4 py-3" data-testid="season-skin-buff">
           <div className="text-[12px] text-[#FFD166]/80">{t('sn_skin_buff')}</div>
           <div className="mt-0.5 text-[15px] font-semibold text-[#FFD166]">{skin.perk ? perkText(skin.perk, t) : t('sn_skin_no_buff')}</div>
@@ -144,8 +148,8 @@ function RulesModal({ s, t, lang, onClose }) {
           <h2 id="sn-rules-title" className="font-unbounded text-lg text-white">{t('sn_rules')}</h2>
           <button type="button" onClick={onClose} aria-label={t('sn_r_ok')} className="text-[#D7F3FF]/70 hover:text-white"><X className="w-5 h-5" /></button>
         </div>
-        <p>{fill(t('sn_r_dates'), { a: dt(s.starts_at), b: dt(s.ends_at) })}{s.auto_payout && ` ${t('sn_end_auto')}`}</p>
-        <p className="mt-2">{fill(t('sn_r_pool'), { p: Number(s.pool_pct) })}</p>
+        <p className="font-semibold text-white">{t('sn_r_live')}</p>
+        <p className="mt-2">{fill(t('sn_r_end'), { b: dt(s.ends_at) })}{s.auto_payout && ` ${t('sn_end_auto')}`}</p>
 
         <h3 className="font-unbounded text-[15px] text-white mt-5 mb-2">{t('sn_r_how')}</h3>
         <ul className="space-y-1.5">
@@ -277,6 +281,7 @@ export default function SeasonPage({ user }) {
 
   return (
     <div className="flex h-screen bg-void" data-testid="season-page">
+      <div className="sn-snowfall" aria-hidden="true" data-testid="season-snow" />
       <Sidebar user={user} />
       <div className="flex-1 overflow-hidden lg:ml-16">
         <ScrollArea className="h-full">
@@ -305,7 +310,6 @@ export default function SeasonPage({ user }) {
               <>
                 {/* the hero: the prize pool */}
                 <section className="sn-hero relative overflow-hidden rounded-3xl px-5 pt-6 pb-5 text-center" aria-live="polite">
-                  <div className="sn-snow" aria-hidden="true" />
                   <FirTree className="relative mx-auto w-9 h-9 mb-1" />
                   <div className="relative text-[13px] text-[#D7F3FF]/80">{t('sn_pool')}</div>
                   <div className="relative mt-1"><PoolNumber value={pool ?? s.pool_ton} lang={lang} /></div>
@@ -411,15 +415,21 @@ export default function SeasonPage({ user }) {
       <style>{`.sn-round{width:38px;height:38px;border-radius:9999px;display:flex;align-items:center;justify-content:center;color:#D7F3FF;background:#0d1838;border:1px solid rgba(215,243,255,.35)}
 .sn-round:hover{background:#14306b}.sn-round:focus-visible{outline:none;box-shadow:0 0 0 2px #5CE1FF}
 .sn-hero{background:radial-gradient(120% 90% at 50% 0%,#1d4a96 0%,#122a63 45%,#0A1230 100%);border:1px solid rgba(215,243,255,.35);box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 10px 40px rgba(10,18,48,.6)}
-.sn-snow{position:absolute;inset:0;pointer-events:none;opacity:.55;background-image:radial-gradient(2px 2px at 20px 30px,#fff 50%,transparent 51%),radial-gradient(1.5px 1.5px at 80px 70px,#fff 50%,transparent 51%),radial-gradient(2.5px 2.5px at 140px 20px,#fff 50%,transparent 51%),radial-gradient(1.5px 1.5px at 60px 110px,#fff 50%,transparent 51%),radial-gradient(2px 2px at 170px 90px,#fff 50%,transparent 51%);background-size:200px 140px;animation:snFall 9s linear infinite}
-@keyframes snFall{from{background-position:0 0}to{background-position:30px 140px}}
+.sn-snowfall{position:fixed;inset:0;z-index:90;pointer-events:none;overflow:hidden}
+.sn-snowfall::before,.sn-snowfall::after{content:"";position:absolute;left:0;right:0;bottom:0;will-change:transform}
+.sn-snowfall::before{top:-220px;opacity:.6;background-image:radial-gradient(1.5px 1.5px at 15px 25px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 70px 90px,#fff 50%,transparent 51%),radial-gradient(1.5px 1.5px at 120px 40px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 180px 130px,#fff 50%,transparent 51%),radial-gradient(1.2px 1.2px at 40px 160px,#fff 50%,transparent 51%),radial-gradient(1.5px 1.5px at 150px 200px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 100px 120px,#fff 50%,transparent 51%),radial-gradient(1.2px 1.2px at 205px 60px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 60px 215px,#fff 50%,transparent 51%);background-size:220px 220px;animation:snDrop1 14s linear infinite}
+.sn-snowfall::after{top:-340px;opacity:.75;background-image:radial-gradient(3px 3px at 30px 60px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2.5px 2.5px at 150px 20px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(3px 3px at 260px 140px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2.5px 2.5px at 90px 250px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(3px 3px at 300px 300px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2px 2px at 200px 220px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2px 2px at 330px 40px,rgba(255,255,255,.95) 45%,transparent 100%);background-size:340px 340px;animation:snDrop2 21s linear infinite}
+@keyframes snDrop1{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,220px,0)}}
+@keyframes snDrop2{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,340px,0)}}
+.sn-float{animation:snFloat 3.2s ease-in-out infinite alternate;will-change:transform}
+@keyframes snFloat{from{transform:translateY(4px)}to{transform:translateY(-8px)}}
 .sn-pool{display:inline-block;font-size:clamp(30px,9.5vw,46px);line-height:1.05;color:#fff;letter-spacing:-.01em;text-shadow:0 0 22px rgba(92,225,255,.45);transition:color .4s}
 .sn-pool-unit{font-size:.38em;color:#D7F3FF;letter-spacing:0;text-shadow:none}
 .sn-pool-flash{color:#FFD166;text-shadow:0 0 26px rgba(255,209,102,.7)}
 .sn-live{width:7px;height:7px;border-radius:9999px;background:#2BD98A;box-shadow:0 0 0 0 rgba(43,217,138,.6);animation:snPulse 2s ease-out infinite}
 @keyframes snPulse{to{box-shadow:0 0 0 7px rgba(43,217,138,0)}}
 .sn-sheet{background:linear-gradient(180deg,#14306b 0%,#0A1230 40%);border:1px solid rgba(215,243,255,.3)}
-@media (prefers-reduced-motion: reduce){.sn-snow,.sn-live{animation:none}.sn-pool{transition:none}}`}</style>
+@media (prefers-reduced-motion: reduce){.sn-snowfall::before,.sn-snowfall::after,.sn-float,.sn-live{animation:none}.sn-pool{transition:none}}`}</style>
     </div>
   );
 }
