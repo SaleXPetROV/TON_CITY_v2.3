@@ -22,6 +22,8 @@ from dotenv import load_dotenv as _load_dotenv
 _load_dotenv(_Path(__file__).parent / ".env")
 
 logger = logging.getLogger(__name__)
+
+
 # the shape of an account-link token (server.generate_telegram_link_token: 14 upper-case hex characters)
 LINK_TOKEN_RE = re.compile(r"[0-9A-F]{14}")
 
@@ -254,7 +256,7 @@ class TelegramBot:
     async def get_admin_telegram_id(self) -> Optional[str]:
         """Get admin telegram ID from database — always a clean string: a number saved as int (or with spaces) made
         every `chat_id == admin_id` check false, so the admin's buttons (Одобрить / Отклонить) silently did nothing."""
-        settings = await self.db.admin_settings.find_one({"type": "telegram_bot"}, {"_id": 0})
+        settings = await self.db.admin_settings.find_one({"type": "telegram_bot"}, {"_id": 0, "admin_telegram_id": 1})
         v = (settings or {}).get("admin_telegram_id")
         v = str(v).strip() if v is not None else ""
         return v or None
@@ -272,6 +274,21 @@ class TelegramBot:
         except Exception:
             return False
     
+    async def _answers_in(self, chat: Optional[Dict], text: str = "") -> bool:
+        """Whether the bot reacts to a message / button in this chat: a private chat — yes; the admin's own group
+        (admin_telegram_id set to a group id: withdrawal cards, 2FA codes) — yes, except commands addressed to another
+        bot (/start@OtherBot); any other group / supergroup / channel — never."""
+        if (chat or {}).get("type") == "private":            # groups, supergroups and channels are not
+            return True
+        admin_id = await self.get_admin_telegram_id()
+        if not admin_id or str((chat or {}).get("id", "")) != str(admin_id):
+            return False
+        cmd = text.split(maxsplit=1)[0] if text.startswith("/") else ""
+        if "@" in cmd:
+            from core.ref_links import bot_username
+            return cmd.split("@", 1)[1].lower() == (await bot_username(self.db)).lower()
+        return True
+
     # Telegram answered 429 «too many requests»: how many times, and until when every broadcast send should wait
     rate_limit_hits: int = 0
     pause_until: float = 0.0
@@ -789,12 +806,18 @@ class TelegramBot:
             logger.info(f"TG_WH id={_uid} msg={_has_msg} cb={_has_cb} txt={_log_txt!r} cb_data={_cb[:40]!r}")
 
             if not update.get("message"):
-                # Handle callback queries (button clicks)
-                if update.get("callback_query"):
-                    return await self.handle_callback_query(update["callback_query"])
+                # Handle callback queries (button clicks) — only under the bot's messages in a private chat
+                cq = update.get("callback_query")
+                if cq and await self._answers_in((cq.get("message") or {}).get("chat")):
+                    return await self.handle_callback_query(cq)
                 return {"ok": True}
-            
+
             message = update["message"]
+            # The bot talks to players only in private: in a group / supergroup / channel it never answers anything
+            # (owner, 6 Dec 2026 — it answered «/start@MissRose_bot», another bot's command, in the GRAM CITY chat).
+            # It still POSTS there itself (approved withdrawals, withdraw_feed.py). See _answers_in.
+            if not await self._answers_in(message.get("chat"), message.get("text") or ""):
+                return {"ok": True}
             chat_id = str(message.get("chat", {}).get("id", ""))
             text = message.get("text", "")
             _from = message.get("from", {}) or {}
@@ -986,6 +1009,35 @@ class TelegramBot:
         except Exception as e:
             logger.warning(f"is_subscribed error: {e} — failing OPEN")
             return None
+
+    async def get_user_bio(self, user_id) -> Dict[str, Any]:
+        """The profile bio («О себе») of a Telegram user via getChat: {"ok": True, "bio": "…"} or
+        {"ok": False, "error": "not_started" | "busy" | "unavailable"}. getChat answers only for users who started the bot
+        («chat not found» otherwise); a bio hidden by the user's privacy settings reads as empty."""
+        bot_token = await self.get_bot_token()
+        try:
+            uid = int(str(user_id))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "not_started"}
+        if not bot_token:
+            return {"ok": False, "error": "unavailable"}
+        try:
+            client = await self._get_session()
+            resp = await client.post(f"{TELEGRAM_API_BASE}/bot{bot_token}/getChat", json={"chat_id": uid},
+                                     timeout=aiohttp.ClientTimeout(total=8), proxy=_telegram_proxy())
+            data = await resp.json()
+        except Exception as e:
+            logger.warning(f"getChat (bio) error: {e}")
+            return {"ok": False, "error": "unavailable"}
+        if not data.get("ok"):
+            desc = str(data.get("description") or "").lower()
+            if "chat not found" in desc or "user not found" in desc or "blocked" in desc:
+                return {"ok": False, "error": "not_started"}
+            if data.get("error_code") == 429:                   # flood limit: not an outage, the check is not skipped
+                return {"ok": False, "error": "busy"}
+            logger.warning(f"getChat (bio) failed: {data.get('description')}")
+            return {"ok": False, "error": "unavailable"}
+        return {"ok": True, "bio": str((data.get("result") or {}).get("bio") or "")}
 
     async def get_chat_boosts(self, chat_id, user_id) -> dict:
         """Check whether `user_id` currently boosts `chat_id` via the official

@@ -115,6 +115,21 @@ function SkinModal({ w, t, onClose }) {
   );
 }
 
+/** When an invited friend counts for the season (the admin's conditions) — on the page and in the rules. */
+function FriendConditions({ r, t, lang, className = '' }) {
+  return (
+    <div className={className} data-testid="season-friend-conditions">
+      <p>{t('sn_r_friends')}</p>
+      <ul className="mt-1 space-y-1 list-disc pl-4">
+        <li>{t(r.joined_in_season ? 'sn_r_f_new' : 'sn_r_f_link')}</li>
+        <li>{t('sn_r_f_device')}</li>
+        {r.min_deposit_ton > 0 && <li>{fill(t('sn_r_f_dep'), { n: fmtCity(r.min_deposit_ton, lang) })}</li>}
+        {r.min_spend_ton > 0 && <li>{fill(t('sn_r_f_spend'), { n: fmtCity(r.min_spend_ton, lang) })}</li>}
+      </ul>
+    </div>
+  );
+}
+
 function RulesModal({ s, t, lang, onClose }) {
   const dt = (iso) => new Date(iso).toLocaleString(LOCALE[lang] || 'ru-RU', { timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const r = s.referral;
@@ -150,13 +165,7 @@ function RulesModal({ s, t, lang, onClose }) {
         {r && (
           <>
             <h3 className="font-unbounded text-[15px] text-white mt-5 mb-2">{t('sn_friends')}</h3>
-            <p>{t('sn_r_friends')}</p>
-            <ul className="mt-1 space-y-1 list-disc pl-4">
-              <li>{t(r.joined_in_season ? 'sn_r_f_new' : 'sn_r_f_link')}</li>
-              <li>{t('sn_r_f_device')}</li>
-              {r.min_deposit_ton > 0 && <li>{fill(t('sn_r_f_dep'), { n: fmtCity(r.min_deposit_ton, lang) })}</li>}
-              {r.min_spend_ton > 0 && <li>{fill(t('sn_r_f_spend'), { n: fmtCity(r.min_spend_ton, lang) })}</li>}
-            </ul>
+            <FriendConditions r={r} t={t} lang={lang} />
             <p className="mt-2">{fill(t('sn_r_f_reward'), { a: fmtPts(r.points_activation, lang), p: Number(r.share_pct) })}</p>
           </>
         )}
@@ -373,6 +382,7 @@ export default function SeasonPage({ user }) {
                   <section className="mt-6 rounded-2xl border border-[#2BD98A]/30 bg-[#2BD98A]/[0.06] p-4">
                     <h2 className="font-unbounded text-white text-[15px]">{t('sn_friends')}</h2>
                     <p className="mt-1.5 text-[13px] text-[#D7F3FF]/85">{fill(t('sn_friends_text'), { a: fmtPts(s.referral.points_activation, lang), p: Number(s.referral.share_pct) })}</p>
+                    <FriendConditions r={s.referral} t={t} lang={lang} className="mt-2 text-[12.5px] text-[#D7F3FF]/80" />
                     {me?.ref_friends > 0 && <p className="mt-1 text-[13px] text-[#2BD98A]">{fill(t('sn_friends_count'), { n: me.ref_friends })}</p>}
                     {refLink && <button type="button" onClick={copyLink} className="mt-3 w-full rounded-xl py-2.5 text-[14px] font-bold text-[#0A1230] bg-[#2BD98A] hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">{t('sn_copy_link')}</button>}
                   </section>

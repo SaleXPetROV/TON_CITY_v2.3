@@ -434,6 +434,7 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
         s="Die Belohnung wächst {{daily_days}} Tage in Folge.",
         b="""Komm jeden Tag — die Belohnung wächst: von {{daily_first}} bis {{daily_last}} $CITY am Tag {{daily_days}}.
 - Um sie abzuholen, erfülle ein Tagesziel.
+- Außerdem muss dein Empfehlungslink in der Bio deines Telegram-Profils stehen: Der Bot prüft sie beim Abholen. Den Link findest du auf der Karte des täglichen Logins.
 - Verpasst du einen Tag, beginnt die Serie neu. Ein Serienschild rettet einen verpassten Tag.
 - Belohnungen gehen aufs Bonuskonto.""",
         show=["Die Karte des täglichen Logins."],

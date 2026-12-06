@@ -191,6 +191,12 @@ async def approve(db, tx_id: str, seed: Optional[str] = None, auto: bool = False
             logger.warning(f"withdrawal_approved notify failed: {e}")
         tx.update({"status": "completed", "blockchain_hash": tx_hash})
         await update_admin_card(db, tx)
+        # the game chat: «Вывод одобрен», the name and the wallet half hidden (withdraw_feed.py), in the background
+        try:
+            from withdraw_feed import post_background
+            post_background(db, {**tx, "payout_address": dest})
+        except Exception as e:
+            logger.warning(f"withdraw feed hook failed: {e}")
         return {"status": "completed", "hash": tx_hash, "tx": tx}
     except WithdrawalError:
         raise

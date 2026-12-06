@@ -434,6 +434,7 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
         s="Hadiah naik {{daily_days}} hari berturut-turut.",
         b="""Masuk setiap hari — hadiah naik: dari {{daily_first}} sampai {{daily_last}} $CITY di hari ke-{{daily_days}}.
 - Untuk mengklaimnya, selesaikan satu target harian.
+- Tautan referral Anda juga harus ada di bio profil Telegram: bot memeriksanya saat Anda mengklaim. Tautannya ada di kartu login harian.
 - Terlewat sehari, rangkaian mulai dari awal. Perisai rangkaian menyelamatkan satu hari yang terlewat.
 - Hadiah masuk ke akun bonus.""",
         show=["Kartu login harian."],

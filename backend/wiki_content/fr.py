@@ -434,6 +434,7 @@ Sans le code ou la Passkey, le retrait ne passe pas.
         s="La récompense grandit {{daily_days}} jours de suite.",
         b="""Venez chaque jour : la récompense grandit, de {{daily_first}} à {{daily_last}} $CITY au jour {{daily_days}}.
 - Pour la récupérer, remplissez un objectif du jour.
+- Votre lien de parrainage doit aussi être dans la bio de votre profil Telegram : le bot la vérifie au moment de récupérer. Le lien est sur la carte de connexion quotidienne.
 - Un jour manqué et la série recommence. Un bouclier de série sauve un jour manqué.
 - Les récompenses vont au compte bonus.""",
         show=["La carte de connexion quotidienne."],

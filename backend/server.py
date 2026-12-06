@@ -17839,6 +17839,8 @@ app.include_router(_tg_avatar_mod.create_avatars_router())  # /api/avatars/<file
 import alliances as _alliances_mod
 app.include_router(_alliances_mod.create_alliances_router(db, get_current_user, get_current_admin))  # /api/alliances
 app.include_router(reconciliation.create_reconciliation_router(db, get_current_admin))  # /api/admin/reconciliation
+import withdraw_feed as _withdraw_feed
+app.include_router(_withdraw_feed.create_withdraw_feed_admin_router(db, get_current_admin))  # /api/admin/withdraw-feed
 app.include_router(boosters.create_boosters_router(db, get_current_user))  # /api/boosters
 app.include_router(city_pass.create_city_pass_router(db, get_current_user, get_current_admin))  # /api/pass
 import season as _season_mod  # «Сезоны»: the New Year season, its prize pool and standings

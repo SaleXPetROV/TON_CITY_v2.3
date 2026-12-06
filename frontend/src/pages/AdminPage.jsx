@@ -24,6 +24,7 @@ import CityPassPanel from '@/components/admin/CityPassPanel';
 import FounderPassPanel from '@/components/admin/FounderPassPanel';
 import ArcadePanel from '@/components/admin/ArcadePanel';
 import RentalPanel from '@/components/admin/RentalPanel';
+import WithdrawFeedSettings from '@/components/admin/WithdrawFeedSettings';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogDescription } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -2767,6 +2768,9 @@ export default function AdminPage({ user }) {
                     </p>
                   </div>
                   
+                  {/* Approved withdrawals → the game chat (backend/withdraw_feed.py) */}
+                  <WithdrawFeedSettings />
+
                   {/* Auto Webhook Setup */}
                   <div className="pt-2 border-t border-white/10">
                     <Button onClick={handleAutoSetupWebhook} className="w-full bg-gradient-to-r from-[#26A5E4] to-[#0088cc] text-white">

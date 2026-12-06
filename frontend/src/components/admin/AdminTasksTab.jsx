@@ -95,6 +95,7 @@ const emptyForm = {
 export default function AdminTasksTab() {
   const [tasks, setTasks] = useState([]);
   const [rewards, setRewards] = useState([]);
+  const [bioRequired, setBioRequired] = useState(true);   // the referral link in the Telegram bio
   const [skinGroups, setSkinGroups] = useState([]);
   const [loading, setLoading] = useState(true);
   const [savingDaily, setSavingDaily] = useState(false);
@@ -149,6 +150,7 @@ export default function AdminTasksTab() {
       ]);
       setTasks(tRes.data.tasks || []);
       setRewards(dRes.data.rewards || []);
+      setBioRequired(dRes.data.require_bio_link !== false);
       try {
         const gRes = await axios.get(`${API}/admin/skins/groups`, headers());
         setSkinGroups(gRes.data.groups || []);
@@ -166,7 +168,7 @@ export default function AdminTasksTab() {
     setSavingDaily(true);
     try {
       const clean = rewards.map(r => Math.max(0, parseInt(r) || 0));
-      await axios.put(`${API}/admin/tasks/daily-rewards`, { rewards: clean }, headers());
+      await axios.put(`${API}/admin/tasks/daily-rewards`, { rewards: clean, require_bio_link: bioRequired }, headers());
       toast.success('Награды ежедневного входа сохранены');
     } catch (e) {
       toast.error(e?.response?.data?.detail || 'Ошибка');
@@ -467,6 +469,11 @@ export default function AdminTasksTab() {
             </Button>
           </div>
           <p className="text-xs text-text-muted mb-3">Пользователь получает награду за каждый день входа без пропусков. Пропуск дня → возврат к Дню 1.</p>
+          <label className="flex items-start gap-2 mb-3 text-xs text-white cursor-pointer" data-testid="daily-bio-required">
+            <input type="checkbox" className="mt-0.5" checked={bioRequired} onChange={(e) => setBioRequired(e.target.checked)} />
+            <span>Награда только с реферальной ссылкой в описании профиля Telegram — бот проверяет «О себе» при получении.
+              <span className="block text-text-muted">Если Telegram не отвечает, награда не задерживается. Сохраняется кнопкой «Сохранить».</span></span>
+          </label>
           <div className="flex flex-wrap gap-2 items-end">
             {rewards.map((r, i) => (
               <div key={i} className="flex flex-col">

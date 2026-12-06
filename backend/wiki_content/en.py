@@ -434,6 +434,7 @@ Without the code or Passkey a withdrawal does not go through.
         s="The reward grows {{daily_days}} days in a row.",
         b="""Come every day — the reward grows: from {{daily_first}} to {{daily_last}} $CITY on day {{daily_days}}.
 - To claim it, complete one goal of the day.
+- Your referral link must also be in your Telegram profile bio: the bot checks it when you claim. The link for the bio is on the daily login card.
 - Miss a day and the streak starts over. A streak shield saves one missed day.
 - Rewards go to the bonus account.""",
         show=["The daily login card."],

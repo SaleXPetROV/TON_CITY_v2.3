@@ -12,6 +12,7 @@ Task action types:
 Rewards are paid in $CITY. $CITY == TON * 1000, and the game stores the
 balance as `balance_ton`, so reward_city is credited as balance_ton += reward/1000.
 """
+import asyncio
 import uuid
 import logging
 import re
@@ -418,6 +419,17 @@ def _clean_task(t: dict) -> dict:
     return t
 
 
+BIO_MAX = 70          # characters in a Telegram bio (without Premium)
+BIO_TTL, BIO_MIN_GAP = 60.0, 10.0   # a check is cached a minute; «Проверить» / the claim ask Telegram ≤ once in 10 s
+
+
+def bio_has_ref_link(bio: str, uid: str, places=("t.me/", "ref=")) -> bool:
+    """The player's referral link is in his Telegram bio: his id together with a link to the game — one of `places`
+    (t.me/<the game's bot>…, the site …?ref=), any case, with or without https://."""
+    b = (bio or "").lower()
+    return bool(uid) and uid.lower() in b and any(p.lower() in b for p in places if p)
+
+
 def _user_tg_id(user_doc: dict) -> Optional[str]:
     for k in ("telegram_id", "telegram_user_id", "telegram_chat_id"):
         v = user_doc.get(k)
@@ -511,6 +523,7 @@ class TaskCreate(BaseModel):
 
 class DailyRewardsUpdate(BaseModel):
     rewards: List[int]
+    require_bio_link: Optional[bool] = None       # the referral link in the Telegram bio (None = keep)
 
 
 class ReorderPayload(BaseModel):
@@ -658,6 +671,54 @@ def create_tasks_router(db, get_current_user, get_admin_user):
             return out
         except Exception:
             return src
+
+    # ── the daily reward needs the player's referral link in his Telegram bio (owner, 6 Dec 2026) ──
+    _bio_cache: Dict[str, tuple] = {}            # uid → (monotonic time, check) — the page is opened often
+
+    async def _bio_required() -> bool:
+        cfg = await db.tasks_config.find_one({"key": "daily_rewards"}, {"_id": 0, "require_bio_link": 1}) or {}
+        return cfg.get("require_bio_link", True) is not False
+
+    async def _bio_check(user_doc: dict, fresh: bool = False) -> dict:
+        """{required, ok, reason, text}: `text` is the link to put in the bio (without https:// — a bio holds 70
+        characters). reason: "" | no_telegram | not_started (never pressed Start in the bot) | missing | busy
+        (Telegram asked to slow down: try again) | unavailable (Telegram did not answer: the reward is not held back
+        for that)."""
+        import time as _time
+        uid = user_doc.get("id") or ""
+        now = _time.monotonic()
+        hit = _bio_cache.get(uid)                               # (cleared when the admin changes the rule)
+        if hit and now - hit[0] < (BIO_MIN_GAP if fresh else BIO_TTL):
+            return hit[1]
+        if not await _bio_required():
+            return {"required": False, "ok": True, "reason": "", "text": ""}
+        from core.ref_links import bot_username, referral_link
+        text = (await referral_link(db, uid)).split("://", 1)[-1]
+        bot_name = await bot_username(db)
+        if len(text) > BIO_MAX and bot_name:
+            text = f"t.me/{bot_name}?start={uid}"   # the shortest working form: /start <id> remembers the inviter
+        places = [text.split("?", 1)[0].rstrip("/")] + ([f"t.me/{bot_name}"] if bot_name else [])
+        out = {"required": True, "ok": False, "reason": "", "text": text}
+        tg = _user_tg_id(user_doc)
+        if not tg:
+            out["reason"] = "no_telegram"
+        else:
+            from telegram_bot import get_telegram_bot
+            bot = get_telegram_bot()
+            r = await bot.get_user_bio(tg) if bot else {"ok": False, "error": "unavailable"}
+            if r.get("ok"):
+                out["ok"] = bio_has_ref_link(r.get("bio"), uid, places)
+                out["reason"] = "" if out["ok"] else "missing"
+            else:
+                out["reason"] = r.get("error") or "unavailable"
+                out["ok"] = out["reason"] == "unavailable"           # fail open: Telegram down ≠ the player's fault
+        if len(_bio_cache) > 5000:                              # one entry per player: drop the expired ones,
+            for k in [k for k, v in _bio_cache.items() if now - v[0] >= BIO_TTL]:
+                _bio_cache.pop(k, None)
+            if len(_bio_cache) > 5000:                          # … or all, rather than scan again on every miss
+                _bio_cache.clear()
+        _bio_cache[uid] = (now, out)
+        return out
 
     def _missed_days(last_claim, today_iso: str) -> int:
         """Whole days skipped between the last claim and today (0 if consecutive)."""
@@ -1556,7 +1617,7 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         return {"success": True, "status": "completed", "reward_city": reward, "message": _msg(lang, "boost_success")}
 
     @user_router.get("/daily")
-    async def daily_state(current_user=Depends(get_current_user)):
+    async def daily_state(recheck: bool = False, current_user=Depends(get_current_user)):
         user_doc = await _full_user(current_user)
         rewards = await _get_daily_rewards()
         n = len(rewards)
@@ -1591,8 +1652,13 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         activity = _daily_activity(user_doc)
         activity = await _with_quest_gate(user_doc, activity)
         import ads as _ads
-        ad_gate = await _ads.daily_gate(db, user_doc.get("id"))
+        if claimed_today:
+            ad_gate, bio = await _ads.daily_gate(db, user_doc.get("id")), {"required": False, "ok": True}
+        else:                                                 # getChat may take a moment: alongside the ads check
+            ad_gate, bio = await asyncio.gather(_ads.daily_gate(db, user_doc.get("id")),
+                                                _bio_check(user_doc, fresh=recheck))
         return {
+            "bio": bio,                                       # the referral link in the Telegram bio
             "ads": ad_gate,                                   # rewarded ads before the bonus (Monetag)
             "rewards": rewards,
             "current_streak": cur,
@@ -1624,6 +1690,8 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         activity = await _with_quest_gate(user_doc, _daily_activity(user_doc))
         if not activity["activity_met"]:
             raise HTTPException(status_code=400, detail=await _goal_required_msg(lang))
+        if not (await _bio_check(user_doc, fresh=True))["ok"]:
+            raise HTTPException(status_code=400, detail="bio_link_required")   # the referral link in the bio first
         import ads as _ads
         if not (await _ads.daily_gate(db, uid))["ok"]:
             raise HTTPException(status_code=400, detail="ads_required")   # watch the ads first
@@ -1994,17 +2062,19 @@ def create_tasks_router(db, get_current_user, get_admin_user):
 
     @admin_router.get("/daily-rewards")
     async def admin_get_daily(admin=Depends(get_admin_user)):
-        return {"rewards": await _get_daily_rewards()}
+        return {"rewards": await _get_daily_rewards(), "require_bio_link": await _bio_required()}
 
     @admin_router.put("/daily-rewards")
     async def admin_set_daily(data: DailyRewardsUpdate, admin=Depends(get_admin_user)):
         rewards = [int(x) for x in data.rewards if int(x) >= 0]
         if not rewards:
             raise HTTPException(status_code=400, detail="rewards cannot be empty")
-        await db.tasks_config.update_one(
-            {"key": "daily_rewards"}, {"$set": {"key": "daily_rewards", "rewards": rewards}}, upsert=True
-        )
-        return {"status": "saved", "rewards": rewards}
+        upd = {"key": "daily_rewards", "rewards": rewards}
+        if data.require_bio_link is not None:
+            upd["require_bio_link"] = data.require_bio_link
+        await db.tasks_config.update_one({"key": "daily_rewards"}, {"$set": upd}, upsert=True)
+        _bio_cache.clear()
+        return {"status": "saved", "rewards": rewards, "require_bio_link": await _bio_required()}
 
     @admin_router.get("/{task_id}/ad-submissions")
     async def admin_ad_submissions(task_id: str, search: str = "", admin=Depends(get_admin_user)):

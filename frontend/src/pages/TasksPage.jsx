@@ -169,16 +169,19 @@ export default function TasksPage({ user, refreshBalance }) {
     c.scrollTo({ left, behavior: 'smooth' });
   }, [daily]);
 
-  const copyRefLink = async () => {
-    if (!refLink) return;
+  const copyText = async (text) => {
     try {
-      await navigator.clipboard.writeText(refLink);
+      await navigator.clipboard.writeText(text);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = refLink; document.body.appendChild(ta); ta.select();
+      ta.value = text; document.body.appendChild(ta); ta.select();
       try { document.execCommand('copy'); } catch {}
       document.body.removeChild(ta);
     }
+  };
+  const copyRefLink = async () => {
+    if (!refLink) return;
+    await copyText(refLink);
     setCopied(true);
     toast.success(t('taskCopied'));
     setTimeout(() => setCopied(false), 2000);
@@ -358,6 +361,23 @@ export default function TasksPage({ user, refreshBalance }) {
     return () => { alive = false; clearInterval(iv); };
   }, [adsOpen, adPending]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // the referral link for the Telegram bio: copy it, then «Проверить» asks the bot again (no cache)
+  const copyBioLink = async () => {
+    if (!daily?.bio?.text) return;
+    await copyText(daily.bio.text);
+    toast.success(t('ref_copied'));
+  };
+  const recheckBio = async () => {
+    setBusy((b) => ({ ...b, __bio: true }));
+    try {
+      const r = await axios.get(`${API}/tasks/daily?recheck=1`, authHeaders());
+      setDaily(r.data);
+      if (r.data?.bio?.ok) toast.success(t('bio_ok'));
+    } catch (_) { /* keep the old state */ } finally {
+      setBusy((b) => ({ ...b, __bio: false }));
+    }
+  };
+
   const claimDaily = async () => {
     setAdsOpen(false);
     setBusy(b => ({ ...b, __daily: true }));
@@ -368,6 +388,7 @@ export default function TasksPage({ user, refreshBalance }) {
       if (refreshBalance) refreshBalance();
     } catch (e) {
       if (e?.response?.data?.detail === 'ads_required') { await fetchTasks(); setAdsOpen(true); return; }
+      if (e?.response?.data?.detail === 'bio_link_required') { await fetchTasks(); toast.error(t('bio_missing')); return; }
       toast.error(e?.response?.data?.detail || 'Error');
     } finally {
       setBusy(b => ({ ...b, __daily: false }));
@@ -837,7 +858,7 @@ export default function TasksPage({ user, refreshBalance }) {
                       <Flame className="w-5 h-5 text-orange-400 flex-shrink-0" />
                       <span className="font-bold text-white uppercase text-xs sm:text-sm tracking-wide truncate">{t('tasksDailyTitle')}</span>
                     </div>
-                    <Button size="sm" disabled={daily.claimed_today || busy.__daily || !daily.activity_met} onClick={onDailyClaim}
+                    <Button size="sm" disabled={daily.claimed_today || busy.__daily || !daily.activity_met || (daily.bio?.required && !daily.bio.ok)} onClick={onDailyClaim}
                       className="bg-yellow-500 text-black hover:bg-yellow-400 font-bold disabled:opacity-50 flex-shrink-0 h-8 px-3 text-xs sm:text-sm" data-testid="daily-claim-btn">
                       {daily.claimed_today ? t('tasksDailyClaimed') : t('tasksDailyClaim')}
                     </Button>
@@ -854,6 +875,28 @@ export default function TasksPage({ user, refreshBalance }) {
                       {t('dailyGoalRequirement')}
                     </div>
                   )}
+                  {/* Daily reward requirement: the referral link in the Telegram bio (checked by the bot) */}
+                  {!daily.claimed_today && daily.bio?.required && (daily.bio.ok ? (
+                    <div className="mb-3 text-[11px] flex items-center gap-1 text-emerald-400" data-testid="daily-bio-ok">
+                      <CheckCircle2 className="w-3 h-3" />{t('bio_ok')}
+                    </div>
+                  ) : (
+                    <div className="mb-3 rounded-lg border border-yellow-500/30 bg-black/20 p-2.5 space-y-2" data-testid="daily-bio-requirement">
+                      <div className="text-[11px] text-yellow-300">{t('bio_req')}</div>
+                      <div className="flex items-center gap-1.5">
+                        <code className="flex-1 min-w-0 truncate rounded bg-white/5 px-2 py-1.5 text-[11px] text-white" data-testid="daily-bio-text">{daily.bio.text}</code>
+                        <Button size="sm" variant="outline" className="h-7 px-2 text-[11px]" onClick={copyBioLink} aria-label={t('ref_copy')} data-testid="daily-bio-copy">
+                          <Copy className="w-3.5 h-3.5" />
+                        </Button>
+                        <Button size="sm" className="h-7 px-2.5 text-[11px] bg-yellow-500 text-black hover:bg-yellow-400 font-bold" disabled={busy.__bio} onClick={recheckBio} data-testid="daily-bio-check">
+                          {t('bio_check')}
+                        </Button>
+                      </div>
+                      {daily.bio.reason && daily.bio.reason !== 'unavailable' && (
+                        <div className="text-[11px] text-text-muted" data-testid="daily-bio-reason">{t(`bio_${daily.bio.reason}`)}</div>
+                      )}
+                    </div>
+                  ))}
                   <div ref={daysRef} className="flex gap-1.5 overflow-x-auto scrollbar-hide -mx-1 px-1 snap-x" data-testid="daily-days-strip">
                     {rewards.map((amt, i) => {
                       const dayNum = i + 1;

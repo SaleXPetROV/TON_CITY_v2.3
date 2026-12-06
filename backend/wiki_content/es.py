@@ -434,6 +434,7 @@ Sin el código o la Passkey, el retiro no se hace.
         s="La recompensa crece {{daily_days}} días seguidos.",
         b="""Entra cada día y la recompensa crece: de {{daily_first}} a {{daily_last}} $CITY el día {{daily_days}}.
 - Para reclamarla, cumple un objetivo del día.
+- También necesitas tu enlace de referido en la descripción de tu perfil de Telegram: el bot lo comprueba al reclamar. El enlace está en la tarjeta de entrada diaria.
 - Si faltas un día, la racha empieza de nuevo. Un escudo de racha salva un día perdido.
 - Las recompensas van a la cuenta bonus.""",
         show=["La tarjeta de entrada diaria."],
