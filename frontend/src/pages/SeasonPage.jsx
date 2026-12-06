@@ -164,7 +164,6 @@ function RulesModal({ s, t, lang, onClose }) {
           <li>{t('sn_r_real')}</li>
           <li>{t('sn_r_city')}</li>
           <li>{t('sn_r_linked')}</li>
-          {s.pair_cap_ton > 0 && <li>{fill(t('sn_r_pair'), { n: fmtCity(s.pair_cap_ton, lang) })}</li>}
         </ul>
 
         {r && (

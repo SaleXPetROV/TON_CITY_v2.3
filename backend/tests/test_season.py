@@ -210,18 +210,17 @@ def test_public_view_shows_my_place_prize_and_distance_to_the_prize_zone():
     run(go())
 
 
-def test_deals_with_one_player_count_up_to_the_pair_cap_and_a_sale_is_not_spending():
+def test_deals_with_one_player_count_without_a_limit_and_a_sale_is_not_spending():
     async def go():
-        db = await _db({"pair_cap_ton": 1.0})
-        await se.on_market(db, "p1", "a", "b", 0.8, 0.8)                    # 0.8 of 1.0
-        await se.on_market(db, "p2", "b", "a", 0.5, 0.5)                    # back the other way: only 0.2 left
+        db = await _db({"pair_cap_ton": 1.0})                                # an old season's cap is ignored
+        await se.on_market(db, "p1", "a", "b", 0.8, 0.8)
+        await se.on_market(db, "p2", "b", "a", 0.5, 0.5)                    # back the other way: counts
         await se.on_market(db, "p2", "b", "a", 0.5, 0.5)                    # the same deal twice: not again
-        await se.on_market(db, "p3", "a", "b", 1.0, 1.0)                    # the cap is used up
-        await se.on_market(db, "p4", "a", "c", 0.5, 0.5)                    # another player: counts
+        await se.on_market(db, "p3", "a", "b", 1.0, 1.0)                    # past the old cap: still counts
         a, b = await row(db, "a"), await row(db, "b")
-        assert a["by_source"] == {"market_buy": 130, "market_sell": 20}
-        assert b["by_source"] == {"market_sell": 80, "market_buy": 20}
-        assert abs(b["spent_real_ton"] - 0.2) < 1e-9                         # what b got for sales is not spending
+        assert a["by_source"] == {"market_buy": 180, "market_sell": 50}
+        assert b["by_source"] == {"market_sell": 180, "market_buy": 50}
+        assert abs(b["spent_real_ton"] - 0.5) < 1e-9                         # what b got for sales is not spending
     run(go())
 
 

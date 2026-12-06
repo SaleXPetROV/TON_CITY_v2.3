@@ -6,7 +6,7 @@ REAL part of the money a player spends or receives (what was paid with the bonus
     • market_buy  — buying resources on the market (from players and from the City), the real part of the price;
     • market_sell — selling resources to PLAYERS (the real part the buyer paid; selling to the City gives nothing —
                     the City pays with real money, the project loses on it); deals between accounts of one device
-                    give nothing to either side;
+                    give nothing to either side; deals between two players count without a limit (owner, 6 Dec 2026);
     • repair, business_upgrade, land, delivery_speedup, arcade_record — the real part of what was paid (from the
       platform ledger, ledger.record → on_ledger). Building a business, City Pass Premium and creating an alliance
       give no points (owner, 6 Dec 2026) — their charges still go to the pool like every other charge.
@@ -35,7 +35,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from core.bg import spawn_bg
@@ -49,7 +48,7 @@ def _city(ton: float) -> str:
     """A GRAM amount as the player reads it, in $CITY (1 GRAM = 1000): 1089.6, 1234000 — never 1.234e+06."""
     return f"{round(float(ton) * 1000, 2):.2f}".rstrip("0").rstrip(".")
 
-SEASONS, POINTS, EVENTS, PAIRS = "seasons", "season_points", "season_events", "season_pairs"
+SEASONS, POINTS, EVENTS = "seasons", "season_points", "season_events"
 
 # source → (Russian label for the admin, what is counted)
 SOURCES: Dict[str, Dict[str, Any]] = {
@@ -102,7 +101,7 @@ def new_year_template(now: Optional[datetime] = None) -> Dict[str, Any]:
         "referral": {"on": True, "points_activation": 300.0, "share_pct": 50.0, "joined_in_season": True,
                      "min_deposit_ton": 1.0, "min_spend_ton": 0.3},
         "rewards": [{"from": a, "to": b, "pct_each": p, "skin_group": ""} for a, b, p in tiers],
-        "min_points": 100.0, "cap_to_spend": True, "pair_cap_ton": 20.0,
+        "min_points": 100.0, "cap_to_spend": True,
         "auto_payout": True,
     }
 
@@ -173,7 +172,6 @@ async def clean_config(db, body: Dict[str, Any], base: Dict[str, Any]) -> Dict[s
     out["rewards"] = tiers
     out["min_points"] = _num(c.get("min_points") or 0, 0, 1e9, "Минимум очков для приза")
     out["cap_to_spend"] = bool(c.get("cap_to_spend"))
-    out["pair_cap_ton"] = _num(c.get("pair_cap_ton") or 0, 0, 1_000_000, "Сделки с одним игроком, GRAM за сезон")
     out["auto_payout"] = c.get("auto_payout") is not False
     return out
 
@@ -304,37 +302,10 @@ async def on_market(db, tx_id: str, buyer_ref: Any, seller_ref: Any, total_cost:
     b, sl = await _user(db, buyer_ref), await _user(db, seller_ref)
     if b and sl and (b["id"] == sl["id"] or await _linked(db, b["id"], sl["id"])):
         return
-    if b and sl:
-        real = await _pair_part(db, s, b["id"], sl["id"], real, tx_id)
-        if real <= 0:
-            return
     if b:
         await add_points(db, b["id"], "market_buy", real, f"tx:{tx_id}:buy", s)
     if sl:
         await add_points(db, sl["id"], "market_sell", real, f"tx:{tx_id}:sell", s)
-
-
-async def _pair_part(db, s: Dict[str, Any], a: str, b: str, real: float, tx_id: str) -> float:
-    """Deals between the same two players count up to pair_cap_ton GRAM a season (both directions together), so two
-    friends can't trade the same goods back and forth for points. 0 = no cap."""
-    cap = float(s.get("pair_cap_ton") or 0)
-    if cap <= 0:
-        return real
-    if not await _claim(db, f"{s['id']}:pair:{tx_id}", s["id"]):         # the same deal twice: counted once
-        return 0.0
-    key = f"{s['id']}:{min(a, b)}:{max(a, b)}"
-    for _ in range(2):
-        try:
-            doc = await db[PAIRS].find_one_and_update({"_id": key}, {"$inc": {"ton": round(real, 9)},
-                                                                     "$setOnInsert": {"season_id": s["id"]}},
-                                                      upsert=True, return_document=ReturnDocument.AFTER)
-            break
-        except DuplicateKeyError:
-            continue
-    else:
-        return 0.0
-    before = float((doc or {}).get("ton") or 0) - real
-    return round(max(0.0, min(real, cap - before)), 9)
 
 
 async def on_ledger(db, entry: Dict[str, Any]) -> None:
@@ -654,7 +625,7 @@ async def public_view(db, s: Dict[str, Any], uid: Optional[str]) -> Dict[str, An
                    "sources": [{"key": k, "rate": v["rate"], "dir": SOURCES[k]["dir"]}
                                for k, v in (s.get("sources") or {}).items() if k in SOURCES and v.get("on") and v.get("rate")],
                    "referral": s.get("referral") if (s.get("referral") or {}).get("on") else None,
-                   "rewards": rewards, "min_points": s.get("min_points") or 0, "cap_to_spend": bool(s.get("cap_to_spend")), "pair_cap_ton": float(s.get("pair_cap_ton") or 0), "auto_payout": s.get("auto_payout") is not False,
+                   "rewards": rewards, "min_points": s.get("min_points") or 0, "cap_to_spend": bool(s.get("cap_to_spend")), "auto_payout": s.get("auto_payout") is not False,
                    "last_place": last_place(s)},
         "top": [{"place": r["place"], "name": r["name"], "points": round(float(r.get("points") or 0), 2), "me": r["user_id"] == uid}
                 for r in top],

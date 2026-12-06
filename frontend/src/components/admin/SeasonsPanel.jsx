@@ -35,7 +35,7 @@ function Num({ label, value, onChange, step = 'any', hint, tid, w = '' }) {
   );
 }
 
-const CONFIG_KEYS = ['name', 'theme', 'starts_at', 'ends_at', 'pool_pct', 'seed_ton', 'sources', 'referral', 'rewards', 'min_points', 'cap_to_spend', 'pair_cap_ton', 'auto_payout'];
+const CONFIG_KEYS = ['name', 'theme', 'starts_at', 'ends_at', 'pool_pct', 'seed_ton', 'sources', 'referral', 'rewards', 'min_points', 'cap_to_spend', 'auto_payout'];
 const toForm = (s) => ({ ...JSON.parse(JSON.stringify(Object.fromEntries(CONFIG_KEYS.map((k) => [k, s[k]])))), starts_at: toMsk(s.starts_at), ends_at: toMsk(s.ends_at, true) });
 
 export default function SeasonsPanel({ token }) {
@@ -187,13 +187,11 @@ export default function SeasonsPanel({ token }) {
                 </span>
               </label>
 
-              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="grid sm:grid-cols-3 gap-3">
                 <Num label="Доля фонда от всех сборов проекта, %" value={form.pool_pct} onChange={(v) => set(['pool_pct'], v)} tid="season-pool-pct"
                   hint="Все поступления реальными деньгами за время сезона (налоги, ремонт, постройки, участки…), кроме Founder Pass" />
                 <Num label="Стартовый фонд от проекта, GRAM" value={form.seed_ton} onChange={(v) => set(['seed_ton'], v)} />
                 <Num label="Минимум очков для приза" value={form.min_points} onChange={(v) => set(['min_points'], v)} />
-                <Num label="Сделки с одним игроком засчитываются до, GRAM за сезон" value={form.pair_cap_ton} onChange={(v) => set(['pair_cap_ton'], v)} tid="season-pair-cap"
-                  hint="Защита от накрутки: двое не смогут гонять один товар туда-обратно ради очков. 0 — без лимита" />
               </div>
               <label className="flex items-center gap-2 text-sm text-white"><Switch checked={!!form.cap_to_spend} onCheckedChange={(v) => set(['cap_to_spend'], v)} />
                 Денежный приз не больше реальных денег, которые игрок потратил за сезон</label>
