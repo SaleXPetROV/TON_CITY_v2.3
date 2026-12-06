@@ -21,17 +21,31 @@ export function FirTree({ className = '' }) {
   );
 }
 
+let briefAt = 0;
+let briefReq = null;
+
+/** The season to show (GET /api/season/brief) or null. One request serves every user on the page (the button in
+ *  both layouts, the snow); asked again after a minute. */
+export function useSeasonBrief() {
+  const [season, setSeason] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    if (!briefReq || Date.now() - briefAt > 60000) {
+      briefAt = Date.now();
+      briefReq = fetch(`${BACKEND_URL}/api/season/brief`).then((r) => (r.ok ? r.json() : null))
+        .then((d) => d?.season || null).catch(() => { briefAt = 0; return null; });
+    }
+    briefReq.then((s) => { if (alive) setSeason(s); });
+    return () => { alive = false; };
+  }, []);
+  return season;
+}
+
 export default function SeasonButton() {
   const navigate = useNavigate();
   const { language: lang } = useLanguage();
   const { t } = useTranslation(lang);
-  const [season, setSeason] = useState(null);
-  useEffect(() => {
-    let alive = true;
-    fetch(`${BACKEND_URL}/api/season/brief`).then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (alive) setSeason(d?.season || null); }).catch(() => {});
-    return () => { alive = false; };
-  }, []);
+  const season = useSeasonBrief();
   if (!season) return null;
   return (
     <button type="button" onClick={() => navigate('/season')} data-testid="biz-side-season"

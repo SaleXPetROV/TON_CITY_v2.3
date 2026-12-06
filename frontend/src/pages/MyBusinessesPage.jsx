@@ -18,7 +18,8 @@ import ShiftButton from '@/components/ShiftButton';
 import PaybackButton, { UpgradePaybackLine } from '@/components/payback/Payback';
 import FitText from '@/components/ui/FitText';
 import EventBanner from '@/components/EventBanner';
-import SeasonButton from '@/components/SeasonButton';
+import SeasonButton, { useSeasonBrief } from '@/components/SeasonButton';
+import Snowfall from '@/components/Snowfall';
 import { buffTimeLeft } from '@/components/BusinessBuffs';
 // icons of the tier-3 buffs (same as backend/routes/buffs.py RESOURCE_BUFFS) — used when the stored buff has none
 const BUFF_ICON = { neuro_core: '🔮', gold_bill: '📜', license_token: '🎫', luck_chip: '🎲', war_protocol: '⚔️', bio_module: '🧬', gateway_code: '🔑' };
@@ -216,6 +217,7 @@ const SUPPLY_LABEL = { ru: 'Контракты на сырьё', en: 'Raw materi
 export default function MyBusinessesPage({ user, refreshBalance, updateBalance }) {
   const navigate = useNavigate();
   const { count: chatUnread } = useChatUnreadCount(user);
+  const season = useSeasonBrief();                       // the New Year season → snow over the page
   
   // Get language from context
   const { language: lang } = useLanguage();
@@ -1226,6 +1228,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
 
   return (
     <div className="flex h-[100dvh] bg-void">
+      {season?.theme === 'new_year' && <Snowfall testId="biz-snow" />}
       <Sidebar user={user} />
       
       <div className="flex-1 overflow-hidden lg:ml-16 flex flex-col justify-between pb-[calc(68px+env(safe-area-inset-bottom,0px))] lg:pb-0">

@@ -2,7 +2,7 @@
  * SeasonPage — the season (backend/season.py), first of all the New Year one.
  * The prize pool is the hero: it is pushed live over the shared socket ({type: "season_pool"}) and grows on screen
  * (a slow poll stays as a safety net). Below: the countdown, my place and prize, the prizes by places (money to the
- * bonus balance + a skin with its buff), the standings, invited friends. «!» opens the rules — built from what the
+ * main balance + a skin with its buff), the standings, invited friends. «!» opens the rules — built from what the
  * admin chose (which actions count and how many points per 1000 $CITY, the friend conditions, the prizes).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -19,6 +19,7 @@ import { useTranslation } from '@/lib/translations';
 import { fill } from '@/lib/translationsMore';
 import { ACCOUNT_PERKS, perkText } from '@/lib/skins';
 import { subscribeUserSocket } from '@/lib/userSocket';
+import Snowfall from '@/components/Snowfall';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const API = `${BACKEND_URL}/api`;
@@ -185,9 +186,8 @@ function RulesModal({ s, t, lang, onClose }) {
           ))}
         </ul>
         <ul className="mt-3 space-y-1 text-[#D7F3FF]/80 list-disc pl-4">
-          <li>{t('sn_bonus_note')}</li>
+          <li>{t('sn_money_note')}</li>
           {s.min_points > 0 && <li>{fill(t('sn_r_min'), { n: fmtPts(s.min_points, lang) })}</li>}
-          {s.cap_to_spend && <li>{t('sn_r_cap')}</li>}
           {s.rewards.some((w) => w.skin) && <li>{t('sn_skin_any')}</li>}
           <li>{t(s.auto_payout ? 'sn_r_fair_auto' : 'sn_r_fair')}</li>
         </ul>
@@ -280,7 +280,7 @@ export default function SeasonPage({ user }) {
 
   return (
     <div className="flex h-screen bg-void" data-testid="season-page">
-      <div className="sn-snowfall" aria-hidden="true" data-testid="season-snow" />
+      <Snowfall testId="season-snow" />
       <Sidebar user={user} />
       <div className="flex-1 overflow-hidden lg:ml-16">
         <ScrollArea className="h-full">
@@ -338,11 +338,11 @@ export default function SeasonPage({ user }) {
                         <div className="mt-0.5 text-right text-[13px] text-[#5CE1FF] tabular-nums">{fmtPts(me.points, lang)} {t('sn_points')}</div>
                         {!me.points && <p className="mt-2 text-[13px] text-[#D7F3FF]/80">{t('sn_no_points')}</p>}
                         {me.paid_prize && (
-                          <p className="mt-2 text-[13px] text-[#FFD166]" data-testid="season-my-paid-prize">{fill(t('sn_got_prize'), { n: me.paid_prize.place })}{me.paid_prize.bonus_ton > 0 && ` — +${city(me.paid_prize.bonus_ton, lang)}`}
+                          <p className="mt-2 text-[13px] text-[#FFD166]" data-testid="season-my-paid-prize">{fill(t('sn_got_prize'), { n: me.paid_prize.place })}{me.paid_prize.prize_ton > 0 && ` — +${city(me.paid_prize.prize_ton, lang)}`}
                             {me.paid_prize.skin_group && rewardsByPlace[me.paid_prize.place]?.skin && ` + ${fill(t('sn_skin'), { name: rewardsByPlace[me.paid_prize.place].skin.name })}`}</p>
                         )}
-                        {!me.paid_prize && me.prize?.eligible && (me.prize.bonus_ton > 0 || me.prize.skin_group) && (
-                          <p className="mt-2 text-[13px] text-[#FFD166]">{t('sn_my_prize')}: {me.prize.bonus_ton > 0 && city(me.prize.bonus_ton, lang)}
+                        {!me.paid_prize && me.prize?.eligible && (me.prize.prize_ton > 0 || me.prize.skin_group) && (
+                          <p className="mt-2 text-[13px] text-[#FFD166]">{t('sn_my_prize')}: {me.prize.prize_ton > 0 && city(me.prize.prize_ton, lang)}
                             {rewardsByPlace[me.place]?.skin && ` + ${fill(t('sn_skin'), { name: rewardsByPlace[me.place].skin.name })}`}</p>
                         )}
                         {me.place && me.prize && !me.prize.eligible && s.min_points > 0 && <p className="mt-2 text-[13px] text-[#D7F3FF]/80">{fill(t('sn_need_min'), { n: fmtPts(s.min_points, lang) })}</p>}
@@ -370,7 +370,7 @@ export default function SeasonPage({ user }) {
                     </li>
                   ))}
                 </ul>
-                <p className="mt-2 text-[12px] text-[#D7F3FF]/60">{t('sn_bonus_note')}{s.rewards.some((w) => w.skin) && ` ${t('sn_skin_any')}`}</p>
+                <p className="mt-2 text-[12px] text-[#D7F3FF]/60">{t('sn_money_note')}{s.rewards.some((w) => w.skin) && ` ${t('sn_skin_any')}`}</p>
 
                 {/* standings */}
                 <h2 className="font-unbounded text-white text-[15px] mt-6 mb-2">{t('sn_standings')}</h2>
@@ -414,12 +414,6 @@ export default function SeasonPage({ user }) {
       <style>{`.sn-round{width:38px;height:38px;border-radius:9999px;display:flex;align-items:center;justify-content:center;color:#D7F3FF;background:#0d1838;border:1px solid rgba(215,243,255,.35)}
 .sn-round:hover{background:#14306b}.sn-round:focus-visible{outline:none;box-shadow:0 0 0 2px #5CE1FF}
 .sn-hero{background:radial-gradient(120% 90% at 50% 0%,#1d4a96 0%,#122a63 45%,#0A1230 100%);border:1px solid rgba(215,243,255,.35);box-shadow:inset 0 1px 0 rgba(255,255,255,.18),0 10px 40px rgba(10,18,48,.6)}
-.sn-snowfall{position:fixed;inset:0;z-index:90;pointer-events:none;overflow:hidden}
-.sn-snowfall::before,.sn-snowfall::after{content:"";position:absolute;left:0;right:0;bottom:0;will-change:transform}
-.sn-snowfall::before{top:-220px;opacity:.6;background-image:radial-gradient(1.5px 1.5px at 15px 25px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 70px 90px,#fff 50%,transparent 51%),radial-gradient(1.5px 1.5px at 120px 40px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 180px 130px,#fff 50%,transparent 51%),radial-gradient(1.2px 1.2px at 40px 160px,#fff 50%,transparent 51%),radial-gradient(1.5px 1.5px at 150px 200px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 100px 120px,#fff 50%,transparent 51%),radial-gradient(1.2px 1.2px at 205px 60px,#fff 50%,transparent 51%),radial-gradient(1px 1px at 60px 215px,#fff 50%,transparent 51%);background-size:220px 220px;animation:snDrop1 14s linear infinite}
-.sn-snowfall::after{top:-340px;opacity:.75;background-image:radial-gradient(3px 3px at 30px 60px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2.5px 2.5px at 150px 20px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(3px 3px at 260px 140px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2.5px 2.5px at 90px 250px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(3px 3px at 300px 300px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2px 2px at 200px 220px,rgba(255,255,255,.95) 45%,transparent 100%),radial-gradient(2px 2px at 330px 40px,rgba(255,255,255,.95) 45%,transparent 100%);background-size:340px 340px;animation:snDrop2 21s linear infinite}
-@keyframes snDrop1{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,220px,0)}}
-@keyframes snDrop2{from{transform:translate3d(0,0,0)}to{transform:translate3d(0,340px,0)}}
 .sn-float{animation:snFloat 3.2s ease-in-out infinite alternate;will-change:transform}
 @keyframes snFloat{from{transform:translateY(4px)}to{transform:translateY(-8px)}}
 .sn-pool{display:inline-block;font-size:clamp(30px,9.5vw,46px);line-height:1.05;color:#fff;letter-spacing:-.01em;text-shadow:0 0 22px rgba(92,225,255,.45);transition:color .4s}
@@ -428,7 +422,7 @@ export default function SeasonPage({ user }) {
 .sn-live{width:7px;height:7px;border-radius:9999px;background:#2BD98A;box-shadow:0 0 0 0 rgba(43,217,138,.6);animation:snPulse 2s ease-out infinite}
 @keyframes snPulse{to{box-shadow:0 0 0 7px rgba(43,217,138,0)}}
 .sn-sheet{background:linear-gradient(180deg,#14306b 0%,#0A1230 40%);border:1px solid rgba(215,243,255,.3)}
-@media (prefers-reduced-motion: reduce){.sn-snowfall::before,.sn-snowfall::after,.sn-float,.sn-live{animation:none}.sn-pool{transition:none}}`}</style>
+@media (prefers-reduced-motion: reduce){.sn-float,.sn-live{animation:none}.sn-pool{transition:none}}`}</style>
     </div>
   );
 }

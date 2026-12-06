@@ -16,9 +16,9 @@ and is pushed live to every open app (run_pool_live → {"type": "season_pool"} 
 Invited friends: the inviter gets points for a friend only once the friend met the admin's conditions (registered
 during the season, another device, deposited ≥ X GRAM in the season, spent ≥ Y GRAM real money in the season) —
 then `points_activation` at once and `share_pct` % of the friend's points (the friend keeps his own).
-Prizes: tiers of places → % of the pool per place (to the BONUS balance) and a skin (skin_perks.grant: the skin
-belongs to the player, its buff works on all his businesses). A place needs `min_points`; with `cap_to_spend` a prize
-is never more than the real money the player spent in the season. The admin watches the standings during the
+Prizes: tiers of places → % of the pool per place (to the MAIN, real balance — owner, 6 Dec 2026; a ledger
+«season_prize» expense) and a skin (skin_perks.grant: the skin belongs to the player). A place needs `min_points`;
+the prize is the place's whole share, never cut to what the player spent (owner, 6 Dec 2026). The admin watches the standings during the
 season (can exclude a player). The switch «Сезон включён» turns counting and the season page on and off.
 At the end time (`ends_at`, to the second) run_auto_finish counts the results and gives the prizes by itself
 (`auto_payout`, on by default) and every winner gets a notification in his language; without it the admin
@@ -101,7 +101,7 @@ def new_year_template(now: Optional[datetime] = None) -> Dict[str, Any]:
         "referral": {"on": True, "points_activation": 300.0, "share_pct": 50.0, "joined_in_season": True,
                      "min_deposit_ton": 1.0, "min_spend_ton": 0.3},
         "rewards": [{"from": a, "to": b, "pct_each": p, "skin_group": ""} for a, b, p in tiers],
-        "min_points": 100.0, "cap_to_spend": True,
+        "min_points": 100.0,
         "auto_payout": True,
     }
 
@@ -171,7 +171,6 @@ async def clean_config(db, body: Dict[str, Any], base: Dict[str, Any]) -> Dict[s
         raise HTTPException(status_code=400, detail=f"Награды за все места — {total:g}% фонда, больше 100%")
     out["rewards"] = tiers
     out["min_points"] = _num(c.get("min_points") or 0, 0, 1e9, "Минимум очков для приза")
-    out["cap_to_spend"] = bool(c.get("cap_to_spend"))
     out["auto_payout"] = c.get("auto_payout") is not False
     return out
 
@@ -464,13 +463,10 @@ def last_place(s: Dict[str, Any]) -> int:
 def prize_for(s: Dict[str, Any], place: int, row: Optional[Dict[str, Any]], pool: float) -> Dict[str, Any]:
     t = tier_of(s, place)
     if not t:
-        return {"bonus_ton": 0.0, "skin_group": "", "eligible": False}
+        return {"prize_ton": 0.0, "skin_group": "", "eligible": False}
     ok = bool(row) and float(row.get("points") or 0) >= float(s.get("min_points") or 0)
     ton = round(pool * t["pct_each"] / 100.0, 6)
-    if ok and s.get("cap_to_spend"):
-        ton = min(ton, round(float(row.get("spent_real_ton") or 0), 6))
-    return {"bonus_ton": ton if ok else 0.0, "share_ton": round(pool * t["pct_each"] / 100.0, 6),
-            "skin_group": t.get("skin_group") or "", "eligible": ok}
+    return {"prize_ton": ton if ok else 0.0, "share_ton": ton, "skin_group": t.get("skin_group") or "", "eligible": ok}
 
 
 async def payout_preview(db, s: Dict[str, Any]) -> Dict[str, Any]:
@@ -479,14 +475,14 @@ async def payout_preview(db, s: Dict[str, Any]) -> Dict[str, Any]:
     out, total = [], 0.0
     for r in rows:
         p = prize_for(s, r["place"], r, pool)
-        total += p["bonus_ton"]
+        total += p["prize_ton"]
         out.append({"place": r["place"], "user_id": r["user_id"], "name": r["name"], "points": r.get("points", 0),
                     "spent_real_ton": round(float(r.get("spent_real_ton") or 0), 6), **p})
-    return {"pool_ton": pool, "rows": out, "total_bonus_ton": round(total, 6), "kept_ton": round(max(0.0, pool - total), 6)}
+    return {"pool_ton": pool, "rows": out, "total_prize_ton": round(total, 6), "kept_ton": round(max(0.0, pool - total), 6)}
 
 
 async def pay(db, sid: str, admin_id: str = "") -> Dict[str, Any]:
-    """Prizes of an ended season: the bonus balance and the skins (each place exactly once)."""
+    """Prizes of an ended season: money to the main (real) balance and the skins (each place exactly once)."""
     s = await db[SEASONS].find_one({"id": sid}, {"_id": 0})
     if not s or phase(s) != "ended":
         raise HTTPException(status_code=400, detail="Выплатить можно только после окончания сезона")
@@ -505,6 +501,7 @@ async def pay(db, sid: str, admin_id: str = "") -> Dict[str, Any]:
 
 
 async def _pay_all(db, s: Dict[str, Any], admin_id: str) -> Dict[str, Any]:
+    import ledger
     import skin_perks
     sid = s["id"]
     s["revenue_real_ton"] = await recount_revenue(db, s)
@@ -515,25 +512,29 @@ async def _pay_all(db, s: Dict[str, Any], admin_id: str) -> Dict[str, Any]:
         if not r["eligible"]:
             continue
         uid = r["user_id"]
-        if r["bonus_ton"] > 0:
-            await db.users.update_one({"id": uid, "bonus_balance": None}, {"$set": {"bonus_balance": 0.0}})
-            await db.users.update_one({"id": uid, "season_prizes": {"$ne": sid}},
-                                            {"$inc": {"bonus_balance": r["bonus_ton"]}, "$addToSet": {"season_prizes": sid}})
-            paid += r["bonus_ton"]                       # credited now or by the payout this one resumes
+        if r["prize_ton"] > 0:
+            ton = r["prize_ton"]
+            await db.users.update_one({"id": uid, "balance_ton": None}, {"$set": {"balance_ton": 0.0}})
+            credited = (await db.users.update_one({"id": uid, "season_prizes": {"$ne": sid}},
+                                                  {"$inc": {"balance_ton": ton, "total_income": ton},
+                                                   "$addToSet": {"season_prizes": sid}})).modified_count
+            if credited:                                 # the project pays it out of its real money
+                await ledger.record(db, "season_prize", ton, user_id=uid, ref=f"{sid}:{uid}", note=s.get("name") or "")
+            paid += ton                                  # credited now or by the payout this one resumes
             try:                                         # its history line, once (a resumed payout adds a missing one)
                 await db.transactions.update_one({"id": f"season_prize:{sid}:{uid}"}, {"$setOnInsert": {
                     "id": f"season_prize:{sid}:{uid}", "tx_type": "season_prize", "type": "season_prize", "user_id": uid,
-                    "amount": r["bonus_ton"], "amount_ton": r["bonus_ton"], "balance": "bonus", "season_id": sid,
-                    "place": r["place"], "description": f"{s.get('name')}: {r['place']} место, +{_city(r['bonus_ton'])} $CITY (bonus)",
+                    "amount": r["prize_ton"], "amount_ton": r["prize_ton"], "balance": "real", "season_id": sid,
+                    "place": r["place"], "description": f"{s.get('name')}: {r['place']} место, +{_city(r['prize_ton'])} $CITY",
                     "status": "completed", "created_at": now, "completed_at": now}}, upsert=True)
             except Exception as e:  # noqa: BLE001 — the prize is credited; only its history line is missing
                 logger.error(f"season prize history {sid}/{uid}: {e}")
         if r["skin_group"] and await skin_perks.grant(db, uid, r["skin_group"]):     # idempotent ($addToSet)
             skins += 1
         await db[POINTS].update_one({"season_id": sid, "user_id": uid},
-                                    {"$set": {"prize": {"place": r["place"], "bonus_ton": r["bonus_ton"],
+                                    {"$set": {"prize": {"place": r["place"], "prize_ton": r["prize_ton"],
                                                         "skin_group": r["skin_group"], "at": now}}})
-    report = {"pool_ton": prev["pool_ton"], "paid_bonus_ton": round(paid, 6), "skins_given": skins,
+    report = {"pool_ton": prev["pool_ton"], "paid_ton": round(paid, 6), "skins_given": skins,
               "winners": sum(1 for r in prev["rows"] if r["eligible"]), "by": admin_id, "at": now}
     await db[SEASONS].update_one({"id": sid}, {"$set": {"status": "paid", "paid_at": now, "payout": report}})
     await _tell_winners(db, s, [r for r in prev["rows"] if r["eligible"]])
@@ -556,8 +557,8 @@ async def _tell_winners(db, s: Dict[str, Any], rows: List[Dict[str, Any]]) -> No
                 continue
             lang = user_lang(u)
             parts = []
-            if r["bonus_ton"] > 0:
-                parts.append(label("season_bonus", lang).replace("{n}", _city(r["bonus_ton"])))
+            if r["prize_ton"] > 0:
+                parts.append(label("season_money", lang).replace("{n}", _city(r["prize_ton"])))
             if r.get("skin_group"):
                 name = (groups.get(r["skin_group"]) or {}).get("group_name") or r["skin_group"]
                 parts.append(label("season_skin", lang).replace("{name}", html.escape(name, quote=False)))
@@ -625,7 +626,7 @@ async def public_view(db, s: Dict[str, Any], uid: Optional[str]) -> Dict[str, An
                    "sources": [{"key": k, "rate": v["rate"], "dir": SOURCES[k]["dir"]}
                                for k, v in (s.get("sources") or {}).items() if k in SOURCES and v.get("on") and v.get("rate")],
                    "referral": s.get("referral") if (s.get("referral") or {}).get("on") else None,
-                   "rewards": rewards, "min_points": s.get("min_points") or 0, "cap_to_spend": bool(s.get("cap_to_spend")), "auto_payout": s.get("auto_payout") is not False,
+                   "rewards": rewards, "min_points": s.get("min_points") or 0, "auto_payout": s.get("auto_payout") is not False,
                    "last_place": last_place(s)},
         "top": [{"place": r["place"], "name": r["name"], "points": round(float(r.get("points") or 0), 2), "me": r["user_id"] == uid}
                 for r in top],

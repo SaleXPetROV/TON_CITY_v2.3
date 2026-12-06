@@ -35,7 +35,7 @@ function Num({ label, value, onChange, step = 'any', hint, tid, w = '' }) {
   );
 }
 
-const CONFIG_KEYS = ['name', 'theme', 'starts_at', 'ends_at', 'pool_pct', 'seed_ton', 'sources', 'referral', 'rewards', 'min_points', 'cap_to_spend', 'auto_payout'];
+const CONFIG_KEYS = ['name', 'theme', 'starts_at', 'ends_at', 'pool_pct', 'seed_ton', 'sources', 'referral', 'rewards', 'min_points', 'auto_payout'];
 const toForm = (s) => ({ ...JSON.parse(JSON.stringify(Object.fromEntries(CONFIG_KEYS.map((k) => [k, s[k]])))), starts_at: toMsk(s.starts_at), ends_at: toMsk(s.ends_at, true) });
 
 export default function SeasonsPanel({ token }) {
@@ -106,7 +106,7 @@ export default function SeasonsPanel({ token }) {
   };
   const loadPreview = async () => { const r = await act(() => axios.get(`${API}/${sel.id}/payout-preview`, h)); if (r) setPreview(r.data); };
   const pay = async () => {
-    const r = await call('payout', 'Призы выданы', 'Выплатить призы? Это делается один раз: деньги уйдут на бонусные балансы, скины — победителям.');
+    const r = await call('payout', 'Призы выданы', 'Выплатить призы? Это делается один раз: деньги уйдут на основные балансы, скины — победителям.');
     if (r) { setPreview(null); loadStandings(); }
   };
 
@@ -181,7 +181,7 @@ export default function SeasonsPanel({ token }) {
                   Подвести итоги и выдать награды автоматически в момент окончания
                   <span className="block text-[11px] text-text-muted">
                     {form.auto_payout !== false
-                      ? `Ровно ${mskText(sel.ends_at)} МСК сервер посчитает места, начислит выбранные награды (бонусный баланс и скины) и пришлёт победителям уведомление.`
+                      ? `Ровно ${mskText(sel.ends_at)} МСК сервер посчитает места, начислит выбранные награды (основной баланс и скины) и пришлёт победителям уведомление.`
                       : 'Выключено: после окончания нужно открыть «Выплата призов» и нажать «Выплатить».'}
                   </span>
                 </span>
@@ -193,8 +193,6 @@ export default function SeasonsPanel({ token }) {
                 <Num label="Стартовый фонд от проекта, GRAM" value={form.seed_ton} onChange={(v) => set(['seed_ton'], v)} />
                 <Num label="Минимум очков для приза" value={form.min_points} onChange={(v) => set(['min_points'], v)} />
               </div>
-              <label className="flex items-center gap-2 text-sm text-white"><Switch checked={!!form.cap_to_spend} onCheckedChange={(v) => set(['cap_to_spend'], v)} />
-                Денежный приз не больше реальных денег, которые игрок потратил за сезон</label>
 
               <div>
                 <div className="text-white font-semibold text-sm mb-1">За что начисляются очки</div>
@@ -237,7 +235,7 @@ export default function SeasonsPanel({ token }) {
 
               <div>
                 <div className="text-white font-semibold text-sm mb-1">Награды</div>
-                <div className="text-[11px] text-text-muted mb-2">% фонда — каждому месту диапазона, деньги идут на бонусный баланс. Скин привязывается к игроку, его бафф (задаётся в «Скины») действует на все бизнесы игрока.</div>
+                <div className="text-[11px] text-text-muted mb-2">% фонда — каждому месту диапазона, деньги идут на основной баланс (их можно вывести). Скин привязывается к игроку, его бафф (задаётся в «Скины») действует на все бизнесы игрока.</div>
                 <div className="space-y-2">
                   {form.rewards.map((w, i) => (
                     <div key={i} className="flex flex-wrap items-end gap-2 rounded-lg border border-white/10 p-2">
@@ -287,7 +285,7 @@ export default function SeasonsPanel({ token }) {
                         <td className="p-1.5 text-right">{fmt(r.spent_real_ton)}</td>
                         <td className="p-1.5 text-text-muted">{Object.entries(r.by_source || {}).map(([k, v]) => `${catalog.sources.find((x) => x.key === k)?.ru || (k === 'referral' ? 'Друзья' : k)}: ${fmt(v, 0)}`).join('; ')}</td>
                         <td className="p-1.5 text-text-muted">{r.ref?.referrer ? REF_RU[r.ref.state] || r.ref.state : ''}{r.ref_friends ? ` · привёл: ${r.ref_friends}` : ''}</td>
-                        <td className="p-1.5 text-emerald-300 whitespace-nowrap" data-testid={r.prize ? 'season-prize-row' : undefined}>{r.prize ? <>{r.prize.bonus_ton > 0 && `+${fmt(r.prize.bonus_ton)} GRAM`}{r.prize.skin_group && <span className="block text-[#FFD166]">скин «{groupName(r.prize.skin_group)?.group_name || r.prize.skin_group}»</span>}</> : ''}</td>
+                        <td className="p-1.5 text-emerald-300 whitespace-nowrap" data-testid={r.prize ? 'season-prize-row' : undefined}>{r.prize ? <>{r.prize.prize_ton > 0 && `+${fmt(r.prize.prize_ton)} GRAM`}{r.prize.skin_group && <span className="block text-[#FFD166]">скин «{groupName(r.prize.skin_group)?.group_name || r.prize.skin_group}»</span>}</> : ''}</td>
                         <td className="p-1.5">{!locked && <Button size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => disq(r.user_id, !r.disq)}>{r.disq ? 'Вернуть' : 'Исключить'}</Button>}</td>
                       </tr>
                     ))}
@@ -310,13 +308,13 @@ export default function SeasonsPanel({ token }) {
                 </div>
                 {preview && (
                   <div className="text-sm">
-                    <div className="text-white">Фонд {fmt(preview.pool_ton)} GRAM · на бонусные балансы {fmt(preview.total_bonus_ton)} GRAM · остаётся проекту {fmt(preview.kept_ton)} GRAM</div>
+                    <div className="text-white">Фонд {fmt(preview.pool_ton)} GRAM · на основные балансы {fmt(preview.total_prize_ton)} GRAM · остаётся проекту {fmt(preview.kept_ton)} GRAM</div>
                     <table className="w-full text-xs mt-2">
                       <thead className="text-text-muted"><tr><th className="text-left p-1">#</th><th className="text-left p-1">Игрок</th><th className="text-right p-1">Очки</th><th className="text-right p-1">Приз, GRAM</th><th className="text-left p-1">Скин</th></tr></thead>
                       <tbody>{preview.rows.map((r) => (
                         <tr key={r.user_id} className={`border-t border-white/5 ${r.eligible ? '' : 'opacity-50'}`}>
                           <td className="p-1">{r.place}</td><td className="p-1 text-white">{r.name}</td><td className="p-1 text-right">{fmt(r.points, 2)}</td>
-                          <td className="p-1 text-right">{r.eligible ? fmt(r.bonus_ton) : 'мало очков'}{r.eligible && r.bonus_ton < r.share_ton && <span className="text-text-muted"> (огр. тратами)</span>}</td>
+                          <td className="p-1 text-right">{r.eligible ? fmt(r.prize_ton) : 'мало очков'}</td>
                           <td className="p-1">{r.eligible && r.skin_group ? groupName(r.skin_group)?.group_name || r.skin_group : ''}</td>
                         </tr>))}</tbody>
                     </table>
@@ -329,7 +327,7 @@ export default function SeasonsPanel({ token }) {
             <Card className="glass-panel border-violet-400/30" data-testid="season-payout-report">
               <CardContent className="pt-5 text-sm text-violet-200 space-y-1">
                 <div className="text-white font-semibold">Итоги подведены {sel.payout.by === 'auto' ? 'автоматически' : 'вручную'} — {mskText(sel.payout.at)} МСК</div>
-                <div>Фонд {fmt(sel.payout.pool_ton)} GRAM · на бонусные балансы {fmt(sel.payout.paid_bonus_ton)} GRAM · скинов выдано: {sel.payout.skins_given} · победителей: {sel.payout.winners}</div>
+                <div>Фонд {fmt(sel.payout.pool_ton)} GRAM · на основные балансы {fmt(sel.payout.paid_ton)} GRAM · скинов выдано: {sel.payout.skins_given} · победителей: {sel.payout.winners}</div>
                 <div className="text-[11px] text-text-muted">Награда каждого — в таблице, колонка «Награда». Победители получили уведомление.</div>
               </CardContent>
             </Card>

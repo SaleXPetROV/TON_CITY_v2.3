@@ -1,5 +1,5 @@
 """Seasons (backend/season.py): points only for real money on what the project earns, the pool from all charges,
-invited friends with conditions, prizes to the bonus balance and skins.
+invited friends with conditions, prizes to the main balance and skins.
 
     cd backend && python -m pytest tests/test_season.py -q
 """
@@ -153,9 +153,9 @@ def test_an_old_friend_or_one_device_brings_nothing():
     run(go())
 
 
-def test_payout_by_places_with_minimum_cap_skin_and_exclusion():
+def test_payout_by_places_to_the_main_balance_with_minimum_skin_and_exclusion():
     async def go():
-        db = await _db({"seed_ton": 10.0, "min_points": 50, "cap_to_spend": True,
+        db = await _db({"seed_ton": 10.0, "min_points": 50, "cap_to_spend": True,      # an old season's cap: ignored
                         "rewards": [{"from": 1, "to": 1, "pct_each": 40, "skin_group": "winter"},
                                     {"from": 2, "to": 3, "pct_each": 10, "skin_group": ""}]},
                        users=("a", "b", "c", "d"), skins=("winter",))
@@ -169,8 +169,12 @@ def test_payout_by_places_with_minimum_cap_skin_and_exclusion():
         # charges 5.9 GRAM → pool 10 + 1.18; d is excluded: a 1st, b 2nd, c 3rd (30 points < 50: no prize)
         pool = 10 + 0.2 * 5.9
         a, b, c = [await db.users.find_one({"id": u}) for u in "abc"]
-        assert abs(a["bonus_balance"] - min(pool * 0.4, 3.0)) < 1e-6                     # capped to what a spent
-        assert abs(b["bonus_balance"] - 0.6) < 1e-6 and c["bonus_balance"] == 0          # b capped, c under the minimum
+        assert abs(a["balance_ton"] - pool * 0.4) < 1e-6 and a["bonus_balance"] == 0     # the whole share, withdrawable
+        assert abs(b["balance_ton"] - pool * 0.1) < 1e-6                                  # more than b spent: not cut
+        assert c["balance_ton"] == 0                                                      # c under the minimum
+        assert abs(a["total_income"] - pool * 0.4) < 1e-6
+        out = await db.platform_ledger.find({"kind": "season_prize"}).to_list(10)
+        assert len(out) == 2 and {e["dir"] for e in out} == {"out"}                       # the project's expense
         assert "winter" in a["available_skins"] and a["skin_perks"]["winter"]["effect_value"] == 1.1
         assert abs(rep["pool_ton"] - pool) < 1e-6
         assert rep["winners"] == 2 and (await db.seasons.find_one({"id": "s1"}))["status"] == "paid"
@@ -277,8 +281,8 @@ def test_a_payout_cut_off_by_an_error_can_be_finished_without_paying_twice():
         rep = await se.pay(db, "s1", "admin")
         prize = round(0.2 * 6.0 * 0.1, 6)
         for u in "abc":
-            assert abs((await db.users.find_one({"id": u}))["bonus_balance"] - prize) < 1e-9     # each exactly once
-        assert rep["paid_bonus_ton"] == round(3 * prize, 6)                     # the whole payout (a was credited the first time)
+            assert abs((await db.users.find_one({"id": u}))["balance_ton"] - prize) < 1e-9       # each exactly once
+        assert rep["paid_ton"] == round(3 * prize, 6)                     # the whole payout (a was credited the first time)
         assert await db.transactions.count_documents({"tx_type": "season_prize"}) == 3
     run(go())
 
@@ -293,7 +297,7 @@ def test_equal_points_take_the_place_the_payout_gives():
         s = await db.seasons.find_one({"id": "s1"}, {"_id": 0})
         va, vb = await se.public_view(db, s, "a"), await se.public_view(db, s, "b")
         assert va["me"]["place"] == 1 and va["me"]["prize"]["eligible"]
-        assert vb["me"]["place"] == 2 and not vb["me"]["prize"]["eligible"] and vb["me"]["prize"]["bonus_ton"] == 0
+        assert vb["me"]["place"] == 2 and not vb["me"]["prize"]["eligible"] and vb["me"]["prize"]["prize_ton"] == 0
     run(go())
 
 
@@ -329,7 +333,7 @@ def test_at_the_end_time_the_season_counts_results_and_gives_the_prizes_by_itsel
         assert (to := datetime.fromisoformat(s["paid_at"])) >= end and (to - end).total_seconds() < 1.5   # right at the end
         pool = 10 + 0.2 * 3.0
         a, b = [await db.users.find_one({"id": u}) for u in "ab"]
-        assert abs(a["bonus_balance"] - round(pool * 0.3, 6)) < 1e-9 and abs(b["bonus_balance"] - round(pool * 0.1, 6)) < 1e-9
+        assert abs(a["balance_ton"] - round(pool * 0.3, 6)) < 1e-9 and abs(b["balance_ton"] - round(pool * 0.1, 6)) < 1e-9
         assert "winter" in a["available_skins"] and a["skin_perks"]["winter"]["effect_value"] == 1.1
         assert {"type": "season_finished", "season_id": "s1"} in sent
         assert await se.finish_due(db) == []                                              # never twice
@@ -410,7 +414,7 @@ def test_a_crash_right_after_the_money_is_credited_does_not_pay_twice():
         await se.pay(db, "s1", "auto")
         prize = round(0.2 * 5.0 * 0.1, 6)
         for u in "ab":
-            assert abs((await db.users.find_one({"id": u}))["bonus_balance"] - prize) < 1e-9     # exactly once each
+            assert abs((await db.users.find_one({"id": u}))["balance_ton"] - prize) < 1e-9       # exactly once each
         assert await db.transactions.count_documents({"tx_type": "season_prize"}) == 2
     run(go())
 
