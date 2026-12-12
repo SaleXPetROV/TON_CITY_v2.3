@@ -404,6 +404,17 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
     setSaleOpen(true);
     fetchLandListingsRef.current?.().then(() => setSaleItems(engineRef.current?.saleList?.() || []));
   };
+  // «Бизнесы» → «Открыть бизнес» → «Из списка» opens the map with ?sale=1: the list comes up once the map is loaded
+  const wantSale = useRef(new URLSearchParams(window.location.search).get('sale') === '1');
+  useEffect(() => {
+    if (!wantSale.current || isLoading) return undefined;
+    const id = setTimeout(() => {
+      wantSale.current = false;
+      navigate('/ton-island', { replace: true });           // «Назад» / a reload does not open it again
+      openSaleSheet();
+    }, 400);
+    return () => clearTimeout(id);
+  }, [isLoading]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickSale = (c) => {
     setSaleOpen(false);
     engineRef.current?.focusCell?.(c);

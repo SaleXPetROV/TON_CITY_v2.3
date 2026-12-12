@@ -109,12 +109,24 @@ async def contracts_of(db, business_id: str) -> List[Dict[str, Any]]:
 
 # ───────────────────────── counting / rules shared with other code ─────────────────────────
 async def count_user_businesses(db, user_ids: List[str]) -> int:
-    """Owned + rented (business.owner) + rented out (business.rental_owner)."""
+    """Owned + rented (business.owner) + rented out (business.rental_owner); the tutorial sandbox is not counted."""
     ids = [i for i in user_ids if i]
     if not ids:
         return 0
-    return await db.businesses.count_documents({"is_trial": {"$ne": True},
+    return await db.businesses.count_documents({"is_trial": {"$ne": True}, "tutorial": {"$ne": True},
                                                 "$or": [{"owner": {"$in": ids}}, {"rental_owner": {"$in": ids}}]})
+
+
+async def count_user_lots(db, user_ids: List[str]) -> int:
+    """What the per-player limit counts on the city map: the businesses above or the player's lots on the CURRENT
+    map, whichever is more (a bought empty lot holds a place too). Plot records of the old map, archived by the
+    move to the new city map (island_id «ton_island_legacy», archived), are history, not lots: counting them
+    told players with 2 businesses that they had reached the limit of 3."""
+    ids = [i for i in user_ids if i]
+    if not ids:
+        return 0
+    lots = await db.plots.count_documents({"island_id": "ton_island", "archived": {"$ne": True}, "owner": {"$in": ids}})
+    return max(lots, await count_user_businesses(db, ids))
 
 
 async def max_businesses(db) -> int:

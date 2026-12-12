@@ -46,6 +46,9 @@ tenders_router = APIRouter(prefix="/tenders", tags=["tenders"])
 
 CITY_PER_TON = 1000.0
 PENDING_TIMEOUT_HOURS = 24
+# A tender stays on «Контракты» this long, then it is taken off (status EXPIRED, tender_reminders tells the buyer).
+# Contracts already made on it keep working; offers already sent can still be answered (owner, 12 Dec 2026).
+TENDER_TTL_HOURS = 72
 PENALTY_TO_PARTNER_FRACTION = 0.5  # other 50% is burned to treasury
 
 # Escrow model:
@@ -338,6 +341,7 @@ async def create_tender(data: TenderCreate, current_user: User = Depends(get_cur
         "status": "OPEN",
         "created_at": _now().isoformat(),
         "updated_at": _now().isoformat(),
+        "expires_at": (_now() + timedelta(hours=TENDER_TTL_HOURS)).isoformat(),
     }
     await db.tenders.insert_one(tender.copy())
     tender.pop("_id", None)
@@ -358,9 +362,25 @@ async def list_open_tenders(
     items = await (
         db.tenders.find(q, {"_id": 0}).sort("created_at", -1).limit(300).to_list(300)
     )
-    # a tender whose daily need is already covered by contracts is not on offer, even if its status lagged behind
-    items = [t for t in items if _tender_left(t) > 1e-9][:200]
+    # a tender whose daily need is already covered by contracts is not on offer, even if its status lagged behind;
+    # one past its time is off too, even before the periodic pass marks it EXPIRED
+    now_iso = _now().isoformat()
+    for t in items:
+        t["expires_at"] = tender_expires_at(t)
+    items = [t for t in items if _tender_left(t) > 1e-9 and t["expires_at"] > now_iso][:200]
     return {"tenders": items, "count": len(items)}
+
+
+def tender_expires_at(t: dict) -> str:
+    """When the tender leaves «Контракты»: its own `expires_at`, or created_at + TENDER_TTL_HOURS for older ones."""
+    if t.get("expires_at"):
+        return t["expires_at"]
+    try:
+        made = datetime.fromisoformat(str(t.get("created_at")).replace("Z", "+00:00"))
+        made = made if made.tzinfo else made.replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        made = _now()
+    return (made + timedelta(hours=TENDER_TTL_HOURS)).astimezone(timezone.utc).isoformat()
 
 
 def _tender_left(t: dict) -> float:
@@ -421,6 +441,7 @@ async def my_purchases(current_user: User = Depends(get_current_user)):
             c["seller_stock_days"] = round(stock / c["daily_amount"], 1) if c["daily_amount"] > 0 else 0
         t["contracts"] = contracts
         t["proposals_count"] = sum(1 for c in contracts if c.get("status") == "PROPOSED")
+        t["expires_at"] = tender_expires_at(t)
     return {"tenders": tenders}
 
 
@@ -569,7 +590,7 @@ async def submit_offer(
     tender = await db.tenders.find_one({"id": tender_id}, {"_id": 0})
     if not tender:
         raise HTTPException(status_code=404, detail="Tender not found")
-    if tender["status"] != "OPEN":
+    if tender["status"] != "OPEN" or tender_expires_at(tender) <= _now().isoformat():
         raise HTTPException(status_code=400, detail="Tender is not open")
     if tender["buyer_id"] == current_user.id:
         raise HTTPException(status_code=400, detail="Нельзя предлагать на собственный тендер")
@@ -880,7 +901,8 @@ async def accept_offer(contract_id: str, current_user: User = Depends(get_curren
     )
     tender = await db.tenders.find_one({"id": contract["tender_id"]}, {"_id": 0})
     if tender and tender["current_filled_amount"] + 1e-9 >= tender["total_amount_needed"]:
-        await db.tenders.update_one({"id": tender["id"]}, {"$set": {"status": "FILLED"}})
+        # only an open tender becomes FILLED: an EXPIRED one never comes back to «Контракты»
+        await db.tenders.update_one({"id": tender["id"], "status": "OPEN"}, {"$set": {"status": "FILLED"}})
 
     await _emit_ws(contract["seller_id"], {
         "type": "tender_contract_accepted",

@@ -23,6 +23,18 @@ from business_config import BUSINESSES, PATRON_BONUSES, TIER_TAXES, RESOURCE_WEI
 from ton_island import generate_ton_island_map, ZONES
 from game_systems import get_production, get_consumption_breakdown, get_storage_capacity
 
+LIMIT_TEXT = {   # the per-player business limit (owned + rented + rented out + empty lots)
+    "ru": "У вас уже {n} из {m} бизнесов (считаются свои, арендованные, сданные в аренду и пустые участки). Продайте один, чтобы купить новый.",
+    "en": "You already have {n} of {m} businesses (your own, rented, rented out and empty lots count). Sell one to buy a new one.",
+    "es": "Ya tienes {n} de {m} negocios (cuentan los propios, alquilados, cedidos en alquiler y los terrenos vacíos). Vende uno para comprar otro.",
+    "zh": "您已拥有 {n}/{m} 个企业（自有、租入、租出的企业及空地都计入）。出售一个才能购买新的。",
+    "fr": "Vous avez déjà {n} entreprises sur {m} (les vôtres, louées, mises en location et les terrains vides comptent). Vendez-en une pour en acheter une nouvelle.",
+    "de": "Sie haben bereits {n} von {m} Unternehmen (eigene, gemietete, vermietete und leere Grundstücke zählen). Verkaufen Sie eines, um ein neues zu kaufen.",
+    "ja": "すでにビジネスが {n}/{m} 件あります（所有・賃借・賃貸中のビジネスと空き区画を数えます）。新しく買うには1つ売却してください。",
+    "ko": "이미 사업체 {n}/{m}개를 보유 중입니다(소유·임차·임대 중인 사업체와 빈 부지 포함). 새로 사려면 하나를 판매하세요.",
+    "id": "Anda sudah punya {n} dari {m} bisnis (milik sendiri, disewa, disewakan, dan lahan kosong dihitung). Jual satu untuk membeli yang baru.",
+}
+
 logger = logging.getLogger(__name__)
 
 
@@ -380,15 +392,13 @@ def create_ton_island_router(db):
             # legacy debris docs with owner:null don't inflate the count.
             user_id = user.get("id", str(user.get("_id")))
             owner_candidates = [v for v in (user_id, current_user.wallet_address, current_user.email) if v]
-            current_plots = await db.plots.count_documents({
-                "$or": [{"owner": v} for v in owner_candidates],
-            }) if owner_candidates else 0
-            # businesses per player: admin setting (owned + rented + rented out), default 3
+            # businesses per player: admin setting (owned + rented + rented out + empty lots), default 3
             import rental as _rental
             max_plots = await _rental.max_businesses(db)
-            current_plots = max(current_plots, await _rental.count_user_businesses(db, owner_candidates))
+            current_plots = await _rental.count_user_lots(db, owner_candidates)
             if current_plots >= max_plots:
-                raise HTTPException(status_code=400, detail="max_plots_reached")
+                from core.notif_i18n import user_lang as _ul
+                raise HTTPException(status_code=400, detail=LIMIT_TEXT.get(_ul(user), LIMIT_TEXT["en"]).format(n=current_plots, m=max_plots))
 
         # Business limits (max 3 total, max 1 Tier-3) for non-admin buyers when cell has pre-business
         pre_business_check = cell.get("pre_business")

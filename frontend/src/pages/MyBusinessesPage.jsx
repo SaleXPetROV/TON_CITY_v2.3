@@ -9,7 +9,7 @@ import {
   Play, Pause, Check, X, AlertCircle, Shield, Heart,
   Crown, Users, Warehouse, Clock, Loader2, Tag,
   FileText, HandshakeIcon, ChevronDown, Scroll, Target, ChevronLeft,
-  Info, ArrowUpFromLine, Store, MessageCircle, BarChart3, Truck
+  Info, ArrowUpFromLine, Store, MessageCircle, BarChart3, Truck, List, Map as MapIcon
 } from 'lucide-react';
 import { useChatUnreadCount } from '@/components/NotificationCenter';
 import PageHeader from '@/components/PageHeader';
@@ -218,6 +218,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
   const navigate = useNavigate();
   const { count: chatUnread } = useChatUnreadCount(user);
   const season = useSeasonBrief();                       // the New Year season → snow over the page
+  const [pickWhere, setPickWhere] = useState(false);     // «Открыть бизнес»: from the list or on the map
   
   // Get language from context
   const { language: lang } = useLanguage();
@@ -1292,7 +1293,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                   <div className="biz-open-glow rounded-3xl">
                     <button
                       type="button"
-                      onClick={() => navigate('/maps')}
+                      onClick={() => setPickWhere(true)}
                       data-testid="acquire-business-btn"
                       className="w-[min(58vw,190px)] rounded-3xl bg-gradient-to-br from-cyber-cyan/20 to-neon-purple/20 border border-cyber-cyan/50 flex flex-col items-center justify-center gap-2.5 py-6 px-4 text-white hover:brightness-125 active:scale-95 transition-all"
                     >
@@ -1778,6 +1779,28 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
       </div>
 
       {/* Upgrade Modal */}
+      <Dialog open={pickWhere} onOpenChange={setPickWhere}>
+        <DialogContent className="bg-[#0d1526] border-cyber-cyan/30 rounded-2xl sm:max-w-sm" data-testid="pick-where-modal">
+          <DialogHeader>
+            <DialogTitle className="text-white text-lg font-black">{t('ob_title')}</DialogTitle>
+          </DialogHeader>
+          <div className="grid gap-2.5">
+            {[['list', List, () => navigate('/ton-island?sale=1'), 'border-emerald-400/40 hover:bg-emerald-500/10', 'text-emerald-300'],
+              ['map', MapIcon, () => navigate('/maps'), 'border-cyber-cyan/40 hover:bg-cyber-cyan/10', 'text-cyber-cyan']].map(([k, Icon, go, box, ico]) => (
+              <button key={k} type="button" onClick={() => { setPickWhere(false); go(); }} data-testid={`pick-where-${k}`}
+                className={`w-full flex items-center gap-3 rounded-xl border bg-white/[0.03] p-3.5 text-left active:scale-[0.99] transition ${box}`}>
+                <span className={`w-11 h-11 shrink-0 rounded-lg bg-black/40 flex items-center justify-center ${ico}`}><Icon className="w-6 h-6" /></span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-white font-bold">{t(`ob_${k}`)}</span>
+                  <span className="block text-[12px] text-white/60 leading-snug">{t(`ob_${k}_hint`)}</span>
+                </span>
+                <ChevronRight className="w-5 h-5 text-white/40 shrink-0" />
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={showUpgradeModal} onOpenChange={setShowUpgradeModal}>
         <DialogContent className="bg-void border-white/10">
           <DialogHeader>

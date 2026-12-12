@@ -7,6 +7,8 @@ offers could hang forever. Now (every 30 min, leader scheduler):
   • reminder  — the side that has to answer gets ONE grouped message (Telegram + in-app, in the language chosen in
                 the project) once something waits longer than `first_after_h` (2 h), then at most every `repeat_h`
                 (12 h) while anything still waits. Button «Open offers» → the right tab of «Trading → Contracts».
+  • tenders   — a tender is on «Контракты» for 3 days (routes.tenders.TENDER_TTL_HOURS), then it is taken off
+                (status EXPIRED) and the buyer is told; its contracts keep working (owner, 12 Dec 2026).
   • expiry    — after `expire_h` (72 h) an unanswered offer is closed (status EXPIRED) and a change request
                 is closed (pending_amendment.status = EXPIRED); the author is told. No money moves: nothing is frozen
                 while an offer is PROPOSED, and a change request moves escrow only when accepted.
@@ -76,6 +78,22 @@ T: Dict[str, Dict[str, str]] = {
     "exp_title": {"ru": "⌛ Предложение закрыто", "en": "⌛ Offer closed", "es": "⌛ Oferta cerrada", "zh": "⌛ 提议已关闭",
                   "fr": "⌛ Offre fermée", "de": "⌛ Angebot geschlossen", "ja": "⌛ 提案が終了しました", "ko": "⌛ 제안이 종료되었습니다",
                   "id": "⌛ Penawaran ditutup"},
+    "tender_off_title": {
+        "ru": "📋 Тендер снят с публикации", "en": "📋 Your tender was taken off the list",
+        "es": "📋 Tu licitación se retiró de la lista", "zh": "📋 您的招标已下架",
+        "fr": "📋 Votre appel d’offres a été retiré de la liste", "de": "📋 Deine Ausschreibung wurde von der Liste genommen",
+        "ja": "📋 入札の掲載が終了しました", "ko": "📋 입찰이 목록에서 내려갔습니다",
+        "id": "📋 Tender Anda diturunkan dari daftar"},
+    "tender_off": {
+        "ru": "Тендер «{res}» ({amount} ед./сутки) провисел {d} дня и убран со страницы «Контракты». Заключённые по нему контракты продолжают работать, на присланные предложения ещё можно ответить. Нужно больше — создайте новый тендер.",
+        "en": "Your tender «{res}» ({amount} units/day) was listed for {d} days and is now off the «Contracts» page. Contracts made on it keep working, and you can still answer offers already sent. Need more — create a new tender.",
+        "es": "Tu licitación «{res}» ({amount} ud./día) estuvo publicada {d} días y se retiró de «Contratos». Los contratos ya firmados siguen funcionando y aún puedes responder a las ofertas recibidas. ¿Necesitas más? Crea una nueva.",
+        "zh": "您的招标「{res}」（每天 {amount} 单位）已发布 {d} 天，现已从「合约」页面下架。已签订的合约继续执行，已收到的提议仍可回复。如需更多，请创建新的招标。",
+        "fr": "Votre appel d’offres «{res}» ({amount} u./jour) est resté {d} jours en ligne et a été retiré de la page «Contrats». Les contrats conclus continuent, et vous pouvez encore répondre aux offres reçues. Besoin de plus ? Créez-en un nouveau.",
+        "de": "Deine Ausschreibung «{res}» ({amount} Einh./Tag) war {d} Tage gelistet und ist jetzt nicht mehr auf «Verträge». Geschlossene Verträge laufen weiter, auf erhaltene Angebote kannst du noch antworten. Mehr nötig? Erstelle eine neue.",
+        "ja": "入札「{res}」（1日 {amount} 単位）は {d} 日間掲載され、「契約」ページから外されました。締結済みの契約は継続し、届いた提案にはまだ回答できます。追加が必要なら新しい入札を作成してください。",
+        "ko": "입찰 「{res}」(하루 {amount}개)이 {d}일 동안 게시된 후 「계약」 페이지에서 내려갔습니다. 체결된 계약은 계속 진행되며, 받은 제안에는 아직 답할 수 있습니다. 더 필요하면 새 입찰을 만드세요.",
+        "id": "Tender «{res}» ({amount} unit/hari) sudah tayang {d} hari dan kini diturunkan dari halaman «Kontrak». Kontrak yang sudah dibuat tetap berjalan, dan penawaran yang masuk masih bisa dijawab. Butuh lagi? Buat tender baru."},
     "exp_offer": {
         "ru": "@{who} не ответил на ваше предложение «{res}» ({amount} ед./сутки на {price} $CITY в сутки) за {h} ч — оно закрыто. Можете отправить новое этому или другому покупателю.",
         "en": "@{who} did not answer your offer «{res}» ({amount} units/day for {price} $CITY/day) within {h} h — it is closed. You can send a new one to this or another buyer.",
@@ -397,14 +415,47 @@ async def _remind(db, cfg: Dict[str, Any], now: datetime) -> int:
     return sent
 
 
+async def _expire_tenders(db, now: datetime) -> int:
+    """A tender is on «Контракты» for TENDER_TTL_HOURS (3 days), then it is taken off — whether anyone answered or
+    not — and the buyer is told. Contracts made on it keep working, offers already sent can still be answered."""
+    from routes.tenders import TENDER_TTL_HOURS, tender_expires_at
+    now_iso = now.isoformat()
+    old = (now - timedelta(hours=TENDER_TTL_HOURS)).isoformat()
+    n = 0
+    q = {"status": {"$in": ["OPEN", "FILLED"]}, "$or": [{"expires_at": {"$lte": now_iso}},
+                                                       {"expires_at": {"$exists": False}, "created_at": {"$lte": old}}]}
+    async for t in db.tenders.find(q, {"_id": 0}).limit(500):
+        if tender_expires_at(t) > now_iso:
+            continue
+        r = await db.tenders.update_one({"id": t["id"], "status": t.get("status")},
+                                        {"$set": {"status": "EXPIRED", "expired_at": now_iso, "updated_at": now_iso}})
+        if not getattr(r, "modified_count", 0):
+            continue
+        n += 1
+        buyer = await db.users.find_one({"id": t.get("buyer_id")}, {"_id": 0})
+        if not buyer:
+            continue
+        try:
+            lang = await _lang(db, buyer)
+            res = await _res_name(db, t.get("resource_type") or "", lang)
+            body = _t("tender_off", lang, res=res, amount=int(float(t.get("total_amount_needed") or 0)),
+                      d=int(round(TENDER_TTL_HOURS / 24)))
+            await _send(db, buyer, _t("tender_off_title", lang), body, "tender_expired", "purchases",
+                        payload={"tender_id": t["id"], "kind": "tender_expired"})
+        except Exception as e:  # noqa: BLE001 — the tender is off the page; only the message is missing
+            logger.warning(f"tender expiry notify {t.get('id')}: {e}")
+    return n
+
+
 async def run(db) -> Dict[str, Any]:
+    now = _now()
+    tenders = await _expire_tenders(db, now)                    # always, the reminders switch does not stop it
     cfg = await get_settings(db)
     if not cfg.get("enabled", True):
-        return {"skipped": "disabled"}
-    now = _now()
+        return {"skipped": "disabled", "tenders": tenders}
     expired = await _expire(db, cfg, now)
     reminded = await _remind(db, cfg, now)
-    return {"expired": expired, "reminded": reminded}
+    return {"expired": expired, "reminded": reminded, "tenders": tenders}
 
 
 def create_admin_router(db, get_current_admin):

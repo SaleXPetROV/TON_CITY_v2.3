@@ -248,9 +248,9 @@ def test_covered_tenders_are_not_on_the_exchange(monkeypatch):
         db, T, _ = await world(monkeypatch)
         await db.tenders.insert_many([
             {"id": "open", "status": "OPEN", "buyer_id": "buyer", "resource_type": "energy", "total_amount_needed": 30.0,
-             "current_filled_amount": 10.0, "created_at": "2026-11-15T10:00:00+00:00"},
+             "current_filled_amount": 10.0, "created_at": ago(2)},
             {"id": "lag", "status": "OPEN", "buyer_id": "buyer", "resource_type": "energy", "total_amount_needed": 30.0,
-             "current_filled_amount": 30.0, "created_at": "2026-11-15T11:00:00+00:00"},
+             "current_filled_amount": 30.0, "created_at": ago(1)},
         ])
         r = await T.list_open_tenders(current_user=U("seller", "Anna"))
         assert [t["id"] for t in r["tenders"]] == ["open"]
@@ -260,4 +260,62 @@ def test_covered_tenders_are_not_on_the_exchange(monkeypatch):
         await T.refresh_tender_status("lag")
         assert (await db.tenders.find_one({"id": "lag"}))["status"] == "OPEN"
         assert await T.fix_overfilled_tenders(db) == 0
+    run(go())
+
+
+def tender(id, created, status="OPEN", **kw):
+    return {"id": id, "status": status, "buyer_id": "buyer", "buyer_username": "Boris", "resource_type": "energy",
+            "tier": 1, "total_amount_needed": 100.0, "current_filled_amount": 0.0, "max_price_per_unit": 0.3,
+            "payment_hour": 12, "created_at": created, **kw}
+
+
+def test_a_tender_leaves_contracts_after_3_days_its_contracts_keep_working_and_the_buyer_is_told(monkeypatch):
+    """Owner, 12 Dec 2026: a tender is on «Контракты» for 3 days, answered or not; then it is taken off and the
+    buyer is told. What was agreed on it keeps working; an offer already sent can still be accepted."""
+    async def go():
+        db, T, sent = await world(monkeypatch)
+        await db.tenders.insert_many([tender("old", ago(73)), tender("young", ago(70)),
+                                      tender("filled", ago(80), status="FILLED", current_filled_amount=100.0)])
+        await db.tender_contracts.insert_many([offer("live", seller="seller2", status="ACTIVE", tender_id="old"),
+                                               offer("waiting", created=ago(1), tender_id="old")])
+        # off the list at once (before the periodic pass), with the time left on the young one
+        r = await T.list_open_tenders(current_user=U("seller", "Anna"))
+        assert [t["id"] for t in r["tenders"]] == ["young"]
+        left = datetime.fromisoformat(r["tenders"][0]["expires_at"]) - datetime.now(timezone.utc)
+        assert timedelta(hours=1.9) < left < timedelta(hours=2.1)
+        async def has_business(*a, **k):
+            return True
+        import core.helpers
+        monkeypatch.setattr(core.helpers, "user_has_active_business", has_business)
+        with pytest.raises(Exception) as e:                                   # no new offers on it
+            await T.submit_offer("old", T.OfferCreate(daily_amount=10, price_per_unit=0.2), current_user=U("seller", "Anna"))
+        assert e.value.detail == "Tender is not open"
+        out = await tr.run(db)
+        assert out["tenders"] == 2                                            # old + the filled one
+        assert {t["id"]: t["status"] for t in await db.tenders.find({}, {"_id": 0}).to_list(9)} == \
+            {"old": "EXPIRED", "young": "OPEN", "filled": "EXPIRED"}
+        assert (await db.tender_contracts.find_one({"id": "live"}))["status"] == "ACTIVE"
+        msg = [x for x in sent if x.get("type_key") == "tender_expired"]
+        assert len(msg) == 2 and {x["to"] for x in msg} == {"buyer"}
+        assert "3 дня" in msg[0]["message"] and "контракты продолжают работать" in msg[0]["message"]
+        assert await tr.run(db) and not [x for x in sent if x.get("type_key") == "tender_expired"][2:]   # told once
+        # the buyer still sees it with its contracts; a new tender fits (an EXPIRED one takes no place of the 5)
+        mine = {t["id"]: t for t in (await T.my_purchases(current_user=U("buyer", "Boris")))["tenders"]}
+        assert mine["old"]["status"] == "EXPIRED" and {c["id"] for c in mine["old"]["contracts"]} == {"live", "waiting"}
+        n = await db.tenders.count_documents({"buyer_id": "buyer", "status": {"$in": ["OPEN", "FILLED"]}})
+        assert n == 1
+    run(go())
+
+
+def test_a_tender_made_now_gets_its_3_day_end(monkeypatch):
+    async def go():
+        db, T, _ = await world(monkeypatch)
+        async def has_business(*a, **k):
+            return True
+        import core.helpers
+        monkeypatch.setattr(core.helpers, "user_has_active_business", has_business)
+        t = await T.create_tender(T.TenderCreate(resource_type="energy", total_amount_needed=100, max_price_per_unit=0.3,
+                                                 payment_hour=12), current_user=U("buyer", "Boris"))
+        left = datetime.fromisoformat(t["expires_at"]) - datetime.now(timezone.utc)
+        assert timedelta(hours=71.9) < left <= timedelta(hours=72)
     run(go())

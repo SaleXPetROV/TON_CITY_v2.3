@@ -60,6 +60,35 @@ function OfferCountdown({ c, tt }) {
   return <>{tt('offerWaitsLeft').replace('{t}', parts.join(sep)).replace(/\.\.$/, '.')}</>;
 }
 
+/** The bottom line of a tender: «Уберётся со страницы «Контракты» через 2 д 5 ч» (backend expires_at, 3 days after
+ *  it was made), «Снят со страницы…» once it is off (its contracts keep working). */
+function TenderTimeLeft({ tender, tt }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const iv = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(iv); }, []);
+  const end = tender.expires_at ? Date.parse(tender.expires_at) : NaN;
+  const off = tender.status === 'EXPIRED';
+  if (!off && !Number.isFinite(end)) return null;
+  let text;
+  const mins = Math.ceil((end - now) / 60000);
+  if (off) text = tt('tenderOff');
+  else if (mins <= 0) text = tt('tenderLeftSoon');
+  else {
+    const d = Math.floor(mins / 1440); const h = Math.floor((mins % 1440) / 60); const m = mins % 60;
+    const sep = /[\u3040-\u30ff\u4e00-\u9fff]/.test(tt('durHours')) ? '' : ' ';
+    const parts = [];
+    if (d > 0) parts.push(tt('durDays').replace('{n}', d));
+    if (h > 0) parts.push(tt('durHours').replace('{n}', h));
+    if (d === 0 && (m > 0 || h === 0)) parts.push(tt('durMinutes').replace('{n}', m));
+    text = tt('tenderLeft').replace('{t}', parts.join(sep));
+  }
+  return (
+    <div className={`flex items-center gap-1.5 pt-1.5 border-t border-white/5 text-[11px] ${off ? 'text-zinc-500' : mins < 360 ? 'text-amber-300' : 'text-zinc-400'}`}
+      data-testid={`tender-time-${tender.id}`}>
+      <Clock className="w-3 h-3 shrink-0" />{text}
+    </div>
+  );
+}
+
 const LIVE_STATUSES = ['PROPOSED', 'ACTIVE', 'PENDING_FUNDS', 'PENDING_RESOURCES', 'PENDING_STORAGE'];
 
 const statusBadge = (s, tt = (x) => x) => ({
@@ -194,6 +223,7 @@ export default function TenderContractsTab({ user, token, resourceCatalog }) {
   const [loading, setLoading] = useState(false);
   const [exchange, setExchange] = useState([]);
   const [purchases, setPurchases] = useState([]);
+  const liveTenders = purchases.filter((p) => p.status === 'OPEN' || p.status === 'FILLED').length;   // an EXPIRED one takes no place of the 5
   const [supplies, setSupplies] = useState([]);
   // Set of resource_types the user produces (any business, any level). Used to
   // filter the marketplace so sellers only see tenders they can fulfil.
@@ -341,7 +371,7 @@ export default function TenderContractsTab({ user, token, resourceCatalog }) {
       toast.error(tt('fillAllFields'));
       return;
     }
-    if (purchases.length >= MAX_TENDERS) {
+    if (liveTenders >= MAX_TENDERS) {
       toast.error(tt('tendersLimitMsg').replace('{n}', MAX_TENDERS));
       return;
     }
@@ -566,6 +596,7 @@ export default function TenderContractsTab({ user, token, resourceCatalog }) {
             {tt('cantBidNoBusiness') || 'Чтобы откликнуться на тендер, купите свой первый бизнес.'}
           </div>
         )}
+        <TenderTimeLeft tender={tender} tt={tt} />
       </div>
     );
   };
@@ -739,6 +770,7 @@ export default function TenderContractsTab({ user, token, resourceCatalog }) {
           <div className="h-full bg-gradient-to-r from-purple-500 to-cyan-400" style={{ width: `${pct}%` }} />
         </div>
         <div className="text-[11px] text-zinc-400">{tt('filledLabel')} {Math.round(pct)}% ({tender.current_filled_amount}/{tender.total_amount_needed})</div>
+        <TenderTimeLeft tender={tender} tt={tt} />
       </button>
     );
   };
@@ -828,12 +860,12 @@ export default function TenderContractsTab({ user, token, resourceCatalog }) {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <div className="text-[11px] text-zinc-400">
-                  {purchases.length} / {MAX_TENDERS} {tt('tendersWord')}
+                  {liveTenders} / {MAX_TENDERS} {tt('tendersWord')}
                 </div>
                 {hasRealBusiness && (
                   <Button
-                    onClick={() => purchases.length >= MAX_TENDERS ? toast.error(tt('tendersLimitMsg').replace('{n}', MAX_TENDERS)) : setShowCreate(true)}
-                    className={`h-8 text-xs ${purchases.length >= MAX_TENDERS ? 'bg-zinc-700 cursor-not-allowed' : 'bg-purple-600 hover:bg-purple-500'}`}
+                    onClick={() => liveTenders >= MAX_TENDERS ? toast.error(tt('tendersLimitMsg').replace('{n}', MAX_TENDERS)) : setShowCreate(true)}
+                    className={`h-8 text-xs ${liveTenders >= MAX_TENDERS ? 'bg-zinc-700 cursor-not-allowed' : 'bg-purple-600 hover:bg-purple-500'}`}
                     data-testid="tenders-create-btn"
                   >
                     + {tt('newTenderBtn')}
