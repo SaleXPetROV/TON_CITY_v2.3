@@ -162,3 +162,71 @@ async def seed(db) -> int:
     if n:
         await _index.bump(db)
     return n
+
+
+# ───────────── recipe versions → stored answers (M12/M14) ─────────────
+# Business/resource answers quote the recipe tables. A published or rolled-back recipe version must reach
+# db.willy_answers once, whichever worker installs it first. `willy_meta` keeps the recipe version the stored answers
+# were built from ({_id: "recipes", version}) and a short lease ({_id: "seed_lock"}) so two workers never seed at once.
+LEASE_SECONDS = 120
+
+
+async def _lease(db):
+    from datetime import timedelta
+    from pymongo.errors import DuplicateKeyError
+    now = datetime.now(timezone.utc)
+    token = str(uuid.uuid4())
+    try:
+        # matched (free or expired) or inserted: the lease is ours; a live lease makes the upsert collide
+        await db.willy_meta.update_one(
+            {"_id": "seed_lock", "$or": [{"until": None}, {"until": {"$lt": now}}]},
+            {"$set": {"until": now + timedelta(seconds=LEASE_SECONDS), "token": token}}, upsert=True)
+    except DuplicateKeyError:
+        return None                                   # another worker is seeding
+    return token
+
+
+async def _release(db, token):
+    await db.willy_meta.update_one({"_id": "seed_lock", "token": token}, {"$set": {"until": None}})
+
+
+async def recipes_version(db):
+    row = await db.willy_meta.find_one({"_id": "recipes"}, {"version": 1})
+    return None if row is None else row.get("version")
+
+
+async def refresh(db, recipe_version=None, *, wait: float = 0.0, only_if_behind: bool = False):
+    """seed() under the lease; records the recipe version the answers now quote. None = another worker holds it."""
+    import asyncio
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait
+    token = await _lease(db)
+    while token is None and loop.time() < deadline:
+        await asyncio.sleep(0.2)
+        token = await _lease(db)
+    if token is None:
+        return None
+    try:
+        if recipe_version is not None and only_if_behind:
+            done = await recipes_version(db)
+            if done is not None and done >= recipe_version:
+                return 0                              # the previous holder already seeded this version
+        n = await seed(db)
+        if recipe_version is not None:
+            await db.willy_meta.update_one({"_id": "recipes"}, {"$max": {"version": int(recipe_version)}}, upsert=True)
+        return n
+    finally:
+        await _release(db, token)
+
+
+async def sync_recipes(db, version, *, wait: float = 0.0, require_seeded: bool = False) -> bool:
+    """Bring the stored answers to recipe `version`. `require_seeded`: a worker that merely noticed a new version
+    leaves a never-seeded base to the start-up seed. True when the answers quote `version` (or newer)."""
+    if version is None:
+        return False
+    done = await recipes_version(db)
+    if done is not None and done >= version:
+        return True
+    if require_seeded and done is None:
+        return False
+    return await refresh(db, version, wait=wait, only_if_behind=True) is not None

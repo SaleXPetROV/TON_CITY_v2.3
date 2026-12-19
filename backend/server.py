@@ -2080,6 +2080,14 @@ async def _get_my_businesses_full_impl(current_user: User):
 
     result = []
     total_hourly = 0
+    # M11: stacked multipliers after the server caps, the same rule as the tick
+    from core import production as _production
+    try:
+        import blackout as _bk_fx
+        _fx_cfg = _production.effect_configuration(await _bk_fx.district_multipliers(db))
+    except Exception as _fe:
+        logger.debug(f"production effects: {_fe}")
+        _fx_cfg = None
     
     for biz in businesses:
         try:
@@ -2125,6 +2133,9 @@ async def _get_my_businesses_full_impl(current_user: User):
             biz_level = biz.get("level", 1)
             effective_user_buff = user_buff_mult * prod_mult_from_buff * _sp.skin_mult(ui["user"], biz, "production_multiplier")
             biz_cons_mult = user_cons_mult * _sp.skin_mult(ui["user"], biz, "consumption_multiplier")
+            if _fx_cfg and _fx_cfg["enforce_caps"]:      # M11: the preview obeys the tick's caps
+                effective_user_buff = min(effective_user_buff, float(_production.MAX_OUTPUT))
+                biz_cons_mult = max(biz_cons_mult, float(_production.MIN_INPUT) / (cons_mult_from_buff or 1.0))
             production = BusinessEconomics.calculate_effective_production(biz, patron_bonus, effective_user_buff)
             production["base_production"] = get_production(biz_type, biz_level)
             # Show buffed consumption breakdown (patron × user resource buff, e.g. lean_production × bio_module)
@@ -2274,6 +2285,9 @@ async def _get_my_businesses_full_impl(current_user: User):
                     "base_cost_ton": config.get("base_cost_ton"),
                 },
                 "production": production,
+                "production_effects": (_production.preview(ui["user"], biz, biz_buff, cfg=_fx_cfg)
+                                       if _fx_cfg and biz.get("level") != 0 and not biz.get("is_zero_business")
+                                       else biz.get("production_effects")),
                 "pending_income": 0,
                 "patron": patron_info,
                 "patron_buff": biz.get("patron_buff"),
@@ -16526,8 +16540,13 @@ async def _willy_seed_on_start():
 
 async def _willy_seed_bg():
     try:
-        from willy.seed import seed as _willy_seed
-        n = await _willy_seed(db)
+        from willy.seed import refresh as _willy_refresh
+        # under the cross-worker lease; remembers the recipe version the answers quote (M12/M14)
+        _rv = recipe_versions._loaded[1] if recipe_versions._loaded and recipe_versions._loaded[0] == db.name else None
+        n = await _willy_refresh(db, _rv, wait=180)
+        if n is None:
+            logger.info("🤖 Willy GRAM: another worker is seeding the answers")
+            n = 0
         if n:
             logger.info(f"🤖 Willy GRAM: {n} answer(s) seeded/refreshed")
         from willy import index as _wi
