@@ -104,3 +104,4 @@ art/raw/
 # Public configuration templates contain no credentials.
 !/.env.example
 !/backend/.env.example
+backend/uploads/
