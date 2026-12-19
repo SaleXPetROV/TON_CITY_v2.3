@@ -296,9 +296,11 @@ def plan_business(b, user, fields, contract_buff, capacity, listed, run, cfg, st
     if capped != legacy:
         stats["cap_differences"] += 1
     out, cost, chance = capped if cfg["enforce_caps"] else legacy
+    # Realised multipliers of this minute (after the critical / free-cycle
+    # rolls) plus the stack, the caps and which of them cut it (M11).
+    applied = {"output": float(out), "inputs": float(cost), "critical_chance": float(chance)}
     fields["production_effects"] = {
-        "output": float(out), "inputs": float(cost), "critical_chance": float(chance),
-        "wear": float(effects.wear), "next_expiry": effects.expires_at, "caps_applied": cfg["enforce_caps"],
+        **applied, **p.summary(effects, cfg["enforce_caps"]), "period_id": period,
     }
     durability = p.calculate_effective_wear(b, effects, cfg, now)
     elapsed = p.micros_elapsed(b, now)
@@ -348,6 +350,8 @@ def plan_business(b, user, fields, contract_buff, capacity, listed, run, cfg, st
         "economy_config_version": cfg["version"], "inputs_micro": cycle.consumed,
         "outputs_micro": {key: cycle.produced}, "production_carry": cycle.carry,
         "created_at": now.isoformat(), "partial": cycle.partial,
+        "effects": {**applied, "limited": fields["production_effects"]["limited"],
+                    "caps_applied": cfg["enforce_caps"]},
     }
 
 
