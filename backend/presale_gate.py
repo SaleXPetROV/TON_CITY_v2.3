@@ -76,7 +76,8 @@ async def _count_free_plots(db, map_id: str = "ton_island") -> int:
     for p in plots:
         xy = (p.get("x"), p.get("y"))
         c = cells.get(xy)
-        if xy in sold or (cells and not c):
+        from zero_business import is_trial_type
+        if xy in sold or not c or not is_trial_type(c.get("pre_business")):
             continue
         if c is not None:
             if c.get("is_empty") or not c.get("pre_business"):

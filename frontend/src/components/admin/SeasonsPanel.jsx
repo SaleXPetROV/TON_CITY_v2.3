@@ -102,9 +102,14 @@ export default function SeasonsPanel({ token }) {
   };
   const disq = async (uid, v) => {
     const r = await act(() => axios.post(`${API}/${sel.id}/disqualify`, { user_id: uid, disq: v }, h), v ? 'Игрок исключён' : 'Игрок возвращён');
-    if (r) loadStandings();
+    if (r) { setPreview(null); loadStandings(); }
   };
   const loadPreview = async () => { const r = await act(() => axios.get(`${API}/${sel.id}/payout-preview`, h)); if (r) setPreview(r.data); };
+  const approveReview = async () => {
+    if (!window.confirm('Проверили состав участников, очки и призы? После подтверждения возможна автоматическая выплата.')) return;
+    const r = await act(() => axios.post(`${API}/${sel.id}/review`, { review_id: preview.review_id }, h), 'Список подтверждён');
+    setPreview(r?.data || null);
+  };
   const pay = async () => {
     const r = await call('payout', 'Призы выданы', 'Выплатить призы? Это делается один раз: деньги уйдут на основные балансы, скины — победителям.');
     if (r) { setPreview(null); loadStandings(); }
@@ -178,11 +183,11 @@ export default function SeasonsPanel({ token }) {
               <label className="flex items-start gap-2 text-sm text-white rounded-lg border border-sky-400/25 bg-sky-500/5 px-3 py-2.5">
                 <Switch className="mt-0.5" checked={form.auto_payout !== false} onCheckedChange={(v) => set(['auto_payout'], v)} data-testid="season-auto" />
                 <span>
-                  Подвести итоги и выдать награды автоматически в момент окончания
+                  Выдать награды автоматически после ручной проверки
                   <span className="block text-[11px] text-text-muted">
                     {form.auto_payout !== false
-                      ? `Ровно ${mskText(sel.ends_at)} МСК сервер посчитает места, начислит выбранные награды (основной баланс и скины) и пришлёт победителям уведомление.`
-                      : 'Выключено: после окончания нужно открыть «Выплата призов» и нажать «Выплатить».'}
+                      ? 'После проверки списка администратором сервер выдаст награды и уведомит победителей.'
+                      : 'После проверки списка администратор запускает выплату вручную.'}
                   </span>
                 </span>
               </label>
@@ -296,32 +301,7 @@ export default function SeasonsPanel({ token }) {
           )}
 
           {sel.phase === 'ended' && (
-            <Card className="glass-panel border-amber-400/30">
-              <CardHeader><CardTitle className="text-white text-base">Выплата призов</CardTitle></CardHeader>
-              <CardContent className="space-y-3">
-                <p className="text-sm text-text-muted">{sel.auto_payout !== false
-                  ? 'Итоги подводятся автоматически в момент окончания — обычно в течение нескольких секунд. Если этого не произошло, нажмите «Выплатить» вручную.'
-                  : 'Автовыдача выключена. Проверьте таблицу, исключите накрутку и нажмите «Выплатить».'} Предпросмотр пересчитывает фонд по журналу доходов — ровно та сумма, с которой пойдёт выплата.</p>
-                <div className="flex gap-2">
-                  <Button variant="outline" onClick={loadPreview} disabled={busy}>Предпросмотр</Button>
-                  <Button onClick={pay} disabled={busy || !preview} data-testid="season-pay">Выплатить</Button>
-                </div>
-                {preview && (
-                  <div className="text-sm">
-                    <div className="text-white">Фонд {fmt(preview.pool_ton)} GRAM · на основные балансы {fmt(preview.total_prize_ton)} GRAM · остаётся проекту {fmt(preview.kept_ton)} GRAM</div>
-                    <table className="w-full text-xs mt-2">
-                      <thead className="text-text-muted"><tr><th className="text-left p-1">#</th><th className="text-left p-1">Игрок</th><th className="text-right p-1">Очки</th><th className="text-right p-1">Приз, GRAM</th><th className="text-left p-1">Скин</th></tr></thead>
-                      <tbody>{preview.rows.map((r) => (
-                        <tr key={r.user_id} className={`border-t border-white/5 ${r.eligible ? '' : 'opacity-50'}`}>
-                          <td className="p-1">{r.place}</td><td className="p-1 text-white">{r.name}</td><td className="p-1 text-right">{fmt(r.points, 2)}</td>
-                          <td className="p-1 text-right">{r.eligible ? fmt(r.prize_ton) : 'мало очков'}</td>
-                          <td className="p-1">{r.eligible && r.skin_group ? groupName(r.skin_group)?.group_name || r.skin_group : ''}</td>
-                        </tr>))}</tbody>
-                    </table>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+            <PayoutReview {...{ preview, busy, loadPreview, approveReview, pay, groupName }} />
           )}
           {sel.payout && (
             <Card className="glass-panel border-violet-400/30" data-testid="season-payout-report">
@@ -335,5 +315,37 @@ export default function SeasonsPanel({ token }) {
         </>
       )}
     </div>
+  );
+}
+
+export function PayoutReview({ preview, busy, loadPreview, approveReview, pay, groupName }) {
+  return (
+    <Card className="glass-panel border-amber-400/30">
+      <CardHeader><CardTitle className="text-white text-base">Выплата призов</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-text-muted">Проверьте первые 60 мест и всех получателей призов. Если состав, очки или суммы изменятся, потребуется новая проверка.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={loadPreview} disabled={busy}>Предпросмотр</Button>
+          {preview && !preview.approved && <Button onClick={approveReview} disabled={busy} data-testid="season-review">Подтвердить список</Button>}
+          <Button onClick={pay} disabled={busy || !preview?.approved} data-testid="season-pay">Выплатить</Button>
+        </div>
+        {preview && (
+          <div className="text-sm">
+            <div className="mb-2 text-sky-200" role="status">{preview.approved ? 'Список подтверждён' : 'Ожидает проверки'} · {preview.rows.length} в списке</div>
+            <div className="mb-2 text-xs text-text-muted">Исключено сделок за циклы {preview.market_audit?.cycle || 0} · связи {preview.market_audit?.linked || 0} · цену {preview.market_audit?.price || 0} · отмены {preview.market_audit?.cancelled || 0}</div>
+            <div className="text-white">Фонд {fmt(preview.pool_ton)} GRAM · на основные балансы {fmt(preview.total_prize_ton)} GRAM · остаётся проекту {fmt(preview.kept_ton)} GRAM</div>
+            <div className="overflow-x-auto"><table className="w-full text-xs mt-2">
+              <thead className="text-text-muted"><tr><th className="text-left p-1">#</th><th className="text-left p-1">Игрок</th><th className="text-right p-1">Очки</th><th className="text-right p-1">Приз, GRAM</th><th className="text-left p-1">Скин</th></tr></thead>
+              <tbody>{preview.rows.map((r) => (
+                <tr key={r.user_id} className={`border-t border-white/5 ${r.eligible ? '' : 'opacity-50'}`}>
+                  <td className="p-1">{r.place}</td><td className="p-1 text-white">{r.name}</td><td className="p-1 text-right">{fmt(r.points, 2)}</td>
+                  <td className="p-1 text-right">{r.eligible ? fmt(r.prize_ton) : 'без приза'}</td>
+                  <td className="p-1">{r.eligible && r.skin_group ? groupName(r.skin_group)?.group_name || r.skin_group : ''}</td>
+                </tr>))}</tbody>
+            </table></div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

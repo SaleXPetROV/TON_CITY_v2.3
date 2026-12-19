@@ -1,38 +1,12 @@
-# GRAM City (TON_CITY v2.3)
+# GRAM CITY · TON_CITY_v2.3 · этап 3
 
-Экономическая стратегия на TON: веб и Telegram WebApp. Бэкенд — FastAPI + MongoDB, фронтенд — React (CRA/craco).
+Исходный проект FastAPI, MongoDB, React и Telegram WebApp. [План](plan.md) · [Реестр 53 пунктов](docs/economy_rework/AUDIT_TRACKER.md) · [Изменённые и новые файлы](docs/economy_rework/FILES.md) · [Проверки](docs/economy_rework/TEST_REPORT.md).
 
-## Запуск одной командой (Docker)
+## Изолированный запуск
 
-```bash
-cp .env.example .env                    # публичный адрес, порт, путь админки
-cp backend/.env.example backend/.env    # секреты (openssl rand -hex 32), TON, Telegram
-docker compose up -d --build
-```
+Транзакционные операции и минутное производство требуют MongoDB replica set. Для нового стенда используйте [инструкцию запуска](docs/economy_rework/DEPLOYMENT_GUIDE.md). Существующие базы сначала проверяйте на копии по [инструкции миграции](docs/economy_rework/MIGRATION_GUIDE.md). Базовый docker-compose.yml без дополнительной конфигурации запускает standalone.
 
-- Сайт: `http://localhost:8080` (или ваш `PUBLIC_URL`), API: `/api/`.
-- Внутри: MongoDB 7 (данные в томе `mongo_data`), бэкенд, nginx с фронтендом, который проксирует `/api` и WebSocket на бэкенд.
-- Переводы: `docker compose --profile translate up -d` поднимет LibreTranslate; укажите `LIBRETRANSLATE_URL=http://libretranslate:5000` в `backend/.env`, затем один раз `cd frontend && LIBRETRANSLATE_URL=http://localhost:5000 npm run i18n:autofill`.
-- С `ENV=production` сервер **не запустится** без сильных `ADMIN_SECRET` / `JWT_SECRET_KEY`.
-
-Тестовые пользователи (только для разработки):
-```bash
-docker compose exec -e SEED_ADMIN_PASSWORD=... -e SEED_USER_PASSWORD=... backend python create_test_users.py
-```
-
-## Запуск без Docker
-
-```bash
-# MongoDB 7 должна быть запущена локально
-cd backend && pip install -r requirements.txt && uvicorn server:app --port 8001
-cd frontend && npm install --legacy-peer-deps && npm start      # REACT_APP_BACKEND_URL=http://localhost:8001
-```
-
-## Тесты
-
-```bash
-cd backend && pip install mongomock-motor pytest && python -m pytest tests/test_*.py -q -p no:cacheprovider
-```
+Для тестов нужны Python 3.12, backend/requirements-test.txt и локальный тестовый узел. Полный каталог tests содержит и старые проверки, обращающиеся к внешним системам. Безопасная локальная выборка и команды приведены в отчёте. Настройки интерфейса задаются при сборке.
 
 ## Что где
 - Описание всех доработок: `CHANGES_QUESTS.md`

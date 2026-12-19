@@ -71,14 +71,6 @@ export const purchasePlot = async (x, y) => {
   return response.data;
 };
 
-export const confirmPlotPurchase = async (transactionId, blockchainHash = null) => {
-  const response = await api.post('/plots/confirm-purchase', {
-    transaction_id: transactionId,
-    blockchain_hash: blockchainHash,
-  });
-  return response.data;
-};
-
 // Businesses
 export const getBusinessTypes = async () => {
   const response = await api.get('/businesses/types');
@@ -94,14 +86,6 @@ export const buildBusiness = async (plotId, businessType) => {
   const response = await api.post('/businesses/build', {
     plot_id: plotId,
     business_type: businessType,
-  });
-  return response.data;
-};
-
-export const confirmBusinessBuild = async (transactionId, blockchainHash = null) => {
-  const response = await api.post('/businesses/confirm-build', {
-    transaction_id: transactionId,
-    blockchain_hash: blockchainHash,
   });
   return response.data;
 };
@@ -183,17 +167,6 @@ export const getTonTransactionHistory = async (address, limit = 10) => {
   return response.data;
 };
 
-// Income Collection
-export const collectAllIncome = async () => {
-  const response = await api.post('/income/collect-all');
-  return response.data;
-};
-
-export const getPendingIncome = async () => {
-  const response = await api.get('/income/pending');
-  return response.data;
-};
-
 // Economy V2.0
 export const getEconomyConfig = async () => {
   const response = await api.get('/economy/config');
@@ -217,11 +190,6 @@ export const getEconomySnapshots = async (limit = 24) => {
 
 export const getMyResources = async () => {
   const response = await api.get('/economy/my-resources');
-  return response.data;
-};
-
-export const tradeResource = async (resource, amount, pricePerUnit, action) => {
-  const response = await api.post(`/economy/trade?resource=${resource}&amount=${amount}&price_per_unit=${pricePerUnit}&action=${action}`);
   return response.data;
 };
 

@@ -86,8 +86,17 @@ async def _credit(db, partner_id: str, amount: float, kind: str, user_id: str = 
         import ledger as _ledger
         await _ledger.record(db, "partner_commission", amount, user_id=user_id, ref=partner_id, note=f"B2B {kind}")
     except Exception:
-        pass
+        from core import atomic
+        if atomic.active():
+            raise
     return amount
+
+
+def _is_partner(user, partner):
+    tid = partner.get("telegram_user_id")
+    name = _clean_username(partner.get("username") or "").casefold()
+    return (bool(tid) and any(str(user.get(k)) == str(tid) for k in ("telegram_user_id", "telegram_chat_id", "telegram_id"))
+            or bool(name) and any(_clean_username(user.get(k) or "").casefold() == name for k in ("username", "telegram_username")))
 
 
 async def credit_land_sale(db, buyer_user_id: str, sale_amount: float) -> float:
@@ -96,39 +105,49 @@ async def credit_land_sale(db, buyer_user_id: str, sale_amount: float) -> float:
     try:
         if not buyer_user_id or not sale_amount or sale_amount <= 0:
             return 0.0
-        user = await db.users.find_one({"id": buyer_user_id}, {"_id": 0, "b2b_partner_id": 1})
+        user = await db.users.find_one({"id": buyer_user_id})
         pid = (user or {}).get("b2b_partner_id")
         if not pid:
             return 0.0
-        partner = await db.b2b_partners.find_one({"id": pid}, {"_id": 0, "sales_percent": 1})
-        if not partner:
+        partner = await db.b2b_partners.find_one({"id": pid})
+        if not partner or _is_partner(user, partner):
             return 0.0
         pct = float(partner.get("sales_percent") or 0)
         if pct <= 0:
             return 0.0
-        return await _credit(db, pid, sale_amount * pct / 100.0, "land_sale", buyer_user_id)
+        return await _credit(db, pid, min(sale_amount, sale_amount * pct / 100.0), "land_sale", buyer_user_id)
     except Exception as e:
+        from core import atomic
+        if atomic.active():
+            raise
         logger.warning(f"credit_land_sale failed: {e}")
         return 0.0
 
 
-async def credit_yield(db, ref_user_id: str, profit_amount: float) -> float:
+async def credit_yield(db, ref_user_id: str, profit_amount: float, fee_limit: float, buyer_id: str) -> float:
     """Credit the referral's B2B partner `yield_percent` of a profit event."""
     try:
         if not ref_user_id or not profit_amount or profit_amount <= 0:
             return 0.0
-        user = await db.users.find_one({"id": ref_user_id}, {"_id": 0, "b2b_partner_id": 1})
+        user = await db.users.find_one({"id": ref_user_id})
         pid = (user or {}).get("b2b_partner_id")
         if not pid:
             return 0.0
-        partner = await db.b2b_partners.find_one({"id": pid}, {"_id": 0, "yield_percent": 1})
-        if not partner:
+        partner = await db.b2b_partners.find_one({"id": pid})
+        if not partner or _is_partner(user, partner):
             return 0.0
         pct = float(partner.get("yield_percent") or 0)
         if pct <= 0:
             return 0.0
-        return await _credit(db, pid, profit_amount * pct / 100.0, "yield", ref_user_id)
+        from core.referral_qualification import relationship
+        buyer = await db.users.find_one({"id": buyer_id})
+        if not buyer or _is_partner(buyer, partner) or await relationship(db, user, buyer):
+            return 0.0
+        return await _credit(db, pid, min(fee_limit, profit_amount * pct / 100.0), "yield", ref_user_id)
     except Exception as e:
+        from core import atomic
+        if atomic.active():
+            raise
         logger.warning(f"credit_yield failed: {e}")
         return 0.0
 

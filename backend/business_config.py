@@ -197,7 +197,7 @@ BUSINESS_LEVELS = {
     },
     "repair_shop": {
         "production": {1: 28, 2: 39, 3: 55, 4: 77, 5: 109, 6: 154, 7: 217, 8: 306, 9: 431, 10: 608},
-        "consumption": {1: {"scrap": 288, "chips": 9}, 2: {"scrap": 360, "chips": 11}, 3: {"scrap": 450, "chips": 14}, 4: {"scrap": 563, "chips": 18}, 5: {"scrap": 710, "chips": 23}, 6: {"scrap": 895, "chips": 29}, 7: {"scrap": 1200, "chips": 36}, 8: {"scrap": 1430, "chips": 45}, 9: {"scrap": 1810, "chips": 57}, 10: {"scrap": 2280, "chips": 72}},
+        "consumption": {1: {"scrap": 288, "profit_ton": 9}, 2: {"scrap": 360, "profit_ton": 11}, 3: {"scrap": 450, "profit_ton": 14}, 4: {"scrap": 563, "profit_ton": 18}, 5: {"scrap": 710, "profit_ton": 23}, 6: {"scrap": 895, "profit_ton": 29}, 7: {"scrap": 1200, "profit_ton": 36}, 8: {"scrap": 1430, "profit_ton": 45}, 9: {"scrap": 1810, "profit_ton": 57}, 10: {"scrap": 2280, "profit_ton": 72}},
         "storage": {1: 760, 2: 1000, 3: 1350, 4: 1810, 5: 2460, 6: 3350, 7: 4640, 8: 6250, 9: 8560, 10: 11760},
     },
 
@@ -225,7 +225,7 @@ BUSINESS_LEVELS = {
     },
     "arena": {
         "production": {1: 4, 2: 5, 3: 7, 4: 10, 5: 14, 6: 20, 7: 28, 8: 40, 9: 57, 10: 82},
-        "consumption": {1: {"scrap": 244, "vr_experience": 33}, 2: {"scrap": 342, "vr_experience": 46}, 3: {"scrap": 620, "vr_experience": 70}, 4: {"scrap": 900, "vr_experience": 100}, 5: {"scrap": 1300, "vr_experience": 145}, 6: {"scrap": 1890, "vr_experience": 220}, 7: {"scrap": 2740, "vr_experience": 304}, 8: {"scrap": 4000, "vr_experience": 450}, 9: {"scrap": 5800, "vr_experience": 653}, 10: {"scrap": 8410, "vr_experience": 947}},
+        "consumption": {1: {"scrap": 244, "profit_ton": 33}, 2: {"scrap": 342, "profit_ton": 46}, 3: {"scrap": 620, "profit_ton": 70}, 4: {"scrap": 900, "profit_ton": 100}, 5: {"scrap": 1300, "profit_ton": 145}, 6: {"scrap": 1890, "profit_ton": 220}, 7: {"scrap": 2740, "profit_ton": 304}, 8: {"scrap": 4000, "profit_ton": 450}, 9: {"scrap": 5800, "profit_ton": 653}, 10: {"scrap": 8410, "profit_ton": 947}},
         "storage": {1: 650, 2: 880, 3: 1390, 4: 2000, 5: 2870, 6: 4190, 7: 5940, 8: 8650, 9: 12490, 10: 18070},
     },
     "incubator": {
@@ -248,7 +248,6 @@ BUSINESSES = {
         "name": {"en": "Helios Solar", "ru": "Солнечная станция"},
         "tier": 1,
         "produces": "energy",
-        "consumes": {},  # No consumption, only TON maintenance
         "base_cost_ton": 5,
         "upgrade_requires": "quartz",
         "daily_wear_range": (0.02, 0.03),  # 2-3% daily
@@ -259,7 +258,6 @@ BUSINESSES = {
         "name": {"en": "Nano DC", "ru": "Дата-центр"},
         "tier": 1,
         "produces": "cu",
-        "consumes": {"energy": 1.0},  # 100% consumption goes to energy
         "base_cost_ton": 8,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.03, 0.04),
@@ -270,7 +268,6 @@ BUSINESSES = {
         "name": {"en": "Quartz Mine", "ru": "Шахта Кварца"},
         "tier": 1,
         "produces": "quartz",
-        "consumes": {"energy": 1.0},
         "base_cost_ton": 6,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.04, 0.05),
@@ -281,7 +278,6 @@ BUSINESSES = {
         "name": {"en": "Signal Tower", "ru": "Вышка Трафика"},
         "tier": 1,
         "produces": "traffic",
-        "consumes": {"energy": 1.0},
         "base_cost_ton": 4,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.02, 0.03),
@@ -292,7 +288,6 @@ BUSINESSES = {
         "name": {"en": "Cooler", "ru": "Хладокомбинат"},
         "tier": 1,
         "produces": "cooling",
-        "consumes": {"energy": 1.0},
         "base_cost_ton": 5,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.02, 0.04),
@@ -303,7 +298,6 @@ BUSINESSES = {
         "name": {"en": "Bio Farm", "ru": "Био-ферма"},
         "tier": 1,
         "produces": "biomass",
-        "consumes": {"energy": 1.0},
         "base_cost_ton": 4,
         "upgrade_requires": "quartz",
         "daily_wear_range": (0.03, 0.04),
@@ -314,7 +308,6 @@ BUSINESSES = {
         "name": {"en": "Scrap Yard", "ru": "Свалка"},
         "tier": 1,
         "produces": "scrap",
-        "consumes": {"energy": 1.0},
         "base_cost_ton": 3,
         "upgrade_requires": None,
         "daily_wear_range": (0.02, 0.03),
@@ -327,7 +320,6 @@ BUSINESSES = {
         "name": {"en": "Chips Factory", "ru": "Завод Микросхем"},
         "tier": 2,
         "produces": "chips",
-        "consumes": {"quartz": 0.5, "cooling": 0.5},  # Split 50/50
         "base_cost_ton": 15,
         "upgrade_requires": "neurocode",
         "daily_wear_range": (0.04, 0.05),
@@ -338,7 +330,6 @@ BUSINESSES = {
         "name": {"en": "NFT Studio", "ru": "NFT-Студия"},
         "tier": 2,
         "produces": "nft",
-        "consumes": {"cu": 0.5, "traffic": 0.5},
         "base_cost_ton": 20,
         "upgrade_requires": "neurocode",
         "daily_wear_range": (0.03, 0.04),
@@ -349,7 +340,6 @@ BUSINESSES = {
         "name": {"en": "AI Lab", "ru": "Лаборатория ИИ"},
         "tier": 2,
         "produces": "neurocode",
-        "consumes": {"cu": 0.5, "energy": 0.5},
         "base_cost_ton": 25,
         "upgrade_requires": "nft",
         "daily_wear_range": (0.04, 0.06),
@@ -360,7 +350,6 @@ BUSINESSES = {
         "name": {"en": "Logistics Hub", "ru": "Логистический Ангар"},
         "tier": 2,
         "produces": "logistics",
-        "consumes": {"traffic": 0.5, "energy": 0.5},
         "base_cost_ton": 12,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.02, 0.04),
@@ -370,19 +359,17 @@ BUSINESSES = {
     "cyber_cafe": {
         "name": {"en": "Cyber Cafe", "ru": "Кибер-кафе"},
         "tier": 2,
-        "produces": "profit_ton",  # Direct TON profit
-        "consumes": {"biomass": 0.5, "energy": 0.5},
+        "produces": "profit_ton",  # Cyber Food is a tradeable resource
         "base_cost_ton": 10,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.02, 0.04),
-        "description": {"en": "Gaming and food spot - direct GRAM income", "ru": "Кибер-кафе - прямая прибыль в GRAM"},
+        "description": {"en": "Produces Cyber Food", "ru": "Производит кибер-фуд"},
         "icon": "☕",
     },
     "repair_shop": {
         "name": {"en": "Repair Shop", "ru": "Ремзона"},
         "tier": 2,
         "produces": "repair_kits",
-        "consumes": {"scrap": 0.5, "chips": 0.5},
         "base_cost_ton": 8,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.03, 0.04),
@@ -393,7 +380,6 @@ BUSINESSES = {
         "name": {"en": "VR Club", "ru": "VR-Клуб"},
         "tier": 2,
         "produces": "vr_experience",
-        "consumes": {"traffic": 0.5, "chips": 0.5},
         "base_cost_ton": 18,
         "upgrade_requires": "nft",
         "daily_wear_range": (0.04, 0.05),
@@ -406,7 +392,6 @@ BUSINESSES = {
         "name": {"en": "Validator Node", "ru": "Валидатор"},
         "tier": 3,
         "produces": "neuro_core",
-        "consumes": {"neurocode": 0.5, "cu": 0.5},
         "base_cost_ton": 50,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.05, 0.07),
@@ -419,7 +404,6 @@ BUSINESSES = {
         "name": {"en": "Gram Bank", "ru": "Банк Gram"},
         "tier": 3,
         "produces": "gold_bill",
-        "consumes": {"traffic": 0.5, "nft": 0.5},
         "base_cost_ton": 60,
         "upgrade_requires": "neurocode",
         "daily_wear_range": (0.03, 0.05),
@@ -433,7 +417,6 @@ BUSINESSES = {
         "name": {"en": "DEX Exchange", "ru": "Биржа (DEX)"},
         "tier": 3,
         "produces": "license_token",
-        "consumes": {"traffic": 0.5, "neurocode": 0.5},
         "base_cost_ton": 55,
         "upgrade_requires": "nft",
         "daily_wear_range": (0.04, 0.05),
@@ -446,7 +429,6 @@ BUSINESSES = {
         "name": {"en": "Crypto Casino", "ru": "Казино"},
         "tier": 3,
         "produces": "luck_chip",
-        "consumes": {"vr_experience": 0.5, "traffic": 0.5},
         "base_cost_ton": 70,
         "upgrade_requires": "neurocode",
         "daily_wear_range": (0.04, 0.06),
@@ -459,7 +441,6 @@ BUSINESSES = {
         "name": {"en": "Battle Arena", "ru": "Арена"},
         "tier": 3,
         "produces": "war_protocol",
-        "consumes": {"vr_experience": 0.5, "biomass": 0.5},
         "base_cost_ton": 45,
         "upgrade_requires": "nft",
         "daily_wear_range": (0.04, 0.05),
@@ -472,7 +453,6 @@ BUSINESSES = {
         "name": {"en": "Startup Incubator", "ru": "Инкубатор"},
         "tier": 3,
         "produces": "bio_module",
-        "consumes": {"biomass": 0.5, "neurocode": 0.5},
         "base_cost_ton": 40,
         "upgrade_requires": "nft",
         "daily_wear_range": (0.02, 0.04),
@@ -485,7 +465,6 @@ BUSINESSES = {
         "name": {"en": "Cross-Chain Bridge", "ru": "Мост (Bridge)"},
         "tier": 3,
         "produces": "gateway_code",
-        "consumes": {"energy": 0.5, "chips": 0.5},
         "base_cost_ton": 48,
         "upgrade_requires": "chips",
         "daily_wear_range": (0.03, 0.05),
@@ -688,19 +667,9 @@ def get_consumption_breakdown(business_type: str, level: int) -> dict:
     levels = BUSINESS_LEVELS.get(mapped_type, {})
     cons = levels.get("consumption", {})
     val = cons.get(level, cons.get(1, {}))
-    if isinstance(val, dict):
-        return val
-    # Fallback: old format with ratio-based split
-    config = BUSINESSES.get(mapped_type)
-    if not config or val == 0:
-        return {}
-    consumes = config.get("consumes", {})
-    if not consumes:
-        return {}
-    breakdown = {}
-    for resource, ratio in consumes.items():
-        breakdown[resource] = int(val * ratio)
-    return breakdown
+    if not isinstance(val, dict):
+        raise ValueError(f"invalid_recipe:{mapped_type}:{level}")
+    return dict(val)
 
 
 def calculate_effective_production(business_type: str, level: int, durability: float, patron_bonus: float = 1.0, user_buff_multiplier: float = 1.0) -> float:
@@ -1433,51 +1402,48 @@ def get_business_config_matrix():
     return out
 
 
+def _positive_units(value):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError("invalid_recipe_quantity")
+    try:
+        units = float(value)
+    except (ValueError, OverflowError) as exc:
+        raise ValueError("invalid_recipe_quantity") from exc
+    if not units.is_integer() or not 1 <= units <= 1_000_000_000:
+        raise ValueError("invalid_recipe_quantity")
+    return int(units)
+
+
+def validate_recipe(key, table):
+    if BUSINESSES[key].get("produces") not in RESOURCE_TYPES:
+        raise ValueError("unknown_output")
+    for field in ("production", "storage", "consumption"):
+        if set(table[field]) != set(range(1, 11)):
+            raise ValueError(f"incomplete_{field}:{key}")
+    for level in range(1, 11):
+        _positive_units(table["production"][level])
+        _positive_units(table["storage"][level])
+        inputs = table["consumption"][level]
+        if not isinstance(inputs, dict) or not inputs or set(inputs) - RESOURCE_TYPES.keys():
+            raise ValueError(f"invalid_recipe:{key}:{level}")
+        for amount in inputs.values():
+            _positive_units(amount)
+
+
+def _refresh_recipe(key):
+    # Legacy clients displaying consumes now get exact L1 units per day.
+    BUSINESSES[key]["consumes"] = get_consumption_breakdown(key, 1)
+    BUSINESSES[key]["base_production"] = get_production(key, 1)
+
+
 def apply_config_override(business_type: str, production=None, consumption=None, storage=None, upgrade=None) -> bool:
-    """Mutate the in-memory BUSINESS_LEVELS (and UPGRADE_COSTS_TABLE) for a
-    business type so the change takes effect for EVERY business of that type
-    immediately (they all read from this shared config). Accepts int/str keys.
-    production:  {level: int}
-    consumption: {level: {resource_id: int}}
-    storage:     {level: int}
-    upgrade:     {level: {city: int, resource: str, qty: int}}  (levels 2..10)
-    """
+    """Validate all recipe changes on a private copy before replacing the table."""
     mapped = BUSINESS_KEY_MAP.get(business_type, business_type)
-    cfg = BUSINESS_LEVELS.get(mapped)
-    if cfg is None:
+    if mapped not in BUSINESS_LEVELS:
         return False
-    if production:
-        prod = cfg.setdefault("production", {})
-        for lvl, val in production.items():
-            try:
-                prod[int(lvl)] = int(round(float(val)))
-            except (TypeError, ValueError):
-                continue
-    if storage:
-        stor = cfg.setdefault("storage", {})
-        for lvl, val in storage.items():
-            try:
-                stor[int(lvl)] = int(round(float(val)))
-            except (TypeError, ValueError):
-                continue
-    if consumption:
-        cons = cfg.setdefault("consumption", {})
-        for lvl, res_map in consumption.items():
-            if not isinstance(res_map, dict):
-                continue
-            try:
-                ilvl = int(lvl)
-            except (TypeError, ValueError):
-                continue
-            existing = cons.get(ilvl)
-            if not isinstance(existing, dict):
-                existing = {}
-            for rid, amt in res_map.items():
-                try:
-                    existing[rid] = int(round(float(amt)))
-                except (TypeError, ValueError):
-                    continue
-            cons[ilvl] = existing
+    cfg = merge_recipe(mapped, BUSINESS_LEVELS[mapped], production, consumption, storage, upgrade)
+    BUSINESS_LEVELS[mapped] = cfg
+    _refresh_recipe(mapped)
     if upgrade:
         tbl = UPGRADE_COSTS_TABLE.setdefault(mapped, {})
         for lvl, data in upgrade.items():
@@ -1507,3 +1473,35 @@ def apply_config_override(business_type: str, production=None, consumption=None,
             tbl[ilvl] = entry
     return True
 
+
+for _type, _table in BUSINESS_LEVELS.items():
+    validate_recipe(_type, _table)
+    _refresh_recipe(_type)
+
+
+def merge_recipe(mapped, original, production=None, consumption=None, storage=None, upgrade=None):
+    from copy import deepcopy
+    cfg = deepcopy(original)
+    for field, update in (("production", production), ("storage", storage), ("consumption", consumption)):
+        if update is None:
+            continue
+        if not isinstance(update, dict):
+            raise ValueError("invalid_recipe_payload")
+        for raw, value in update.items():
+            level = _positive_units(raw)
+            if level > 10:
+                raise ValueError("invalid_recipe_level")
+            if field == "consumption":
+                if not isinstance(value, dict) or not value or set(value) - RESOURCE_TYPES.keys():
+                    raise ValueError("invalid_recipe_inputs")
+                # Old full snapshots still using chips/VR need explicit migration.
+                # Never silently append the old material as a third input.
+                if set(value) - cfg[field][level].keys():
+                    raise ValueError(f"review_recipe_inputs:{mapped}:{level}")
+                cfg[field][level].update({rid: _positive_units(q) for rid, q in value.items()})
+            else:
+                cfg[field][level] = _positive_units(value)
+    validate_recipe(mapped, cfg)
+    if upgrade and not isinstance(upgrade, dict):
+        raise ValueError("invalid_upgrade_payload")
+    return cfg

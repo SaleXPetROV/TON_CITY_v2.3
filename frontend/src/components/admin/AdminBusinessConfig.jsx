@@ -38,6 +38,7 @@ export default function AdminBusinessConfig({ token, onOpenSeized, seizedCount =
   const t = L.ru;                                   // the admin panel is always in Russian
   const headers = useMemo(() => ({ Authorization: `Bearer ${token}` }), [token]);
 
+  const [version, setVersion] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [items, setItems] = useState([]);
@@ -52,6 +53,7 @@ export default function AdminBusinessConfig({ token, onOpenSeized, seizedCount =
     try {
       const r = await axios.get(`${API}/admin/business-config`, { headers });
       const list = r.data?.businesses || [];
+      setVersion(r.data.version);
       setItems(list);
       setSelected((prev) => prev || (list[0]?.business_type ?? null));
     } catch (e) {
@@ -130,10 +132,11 @@ export default function AdminBusinessConfig({ token, onOpenSeized, seizedCount =
       const dur = draft.durability || {};
       const num = (v) => (v === '' || v == null ? null : String(v).replace(',', '.'));     // decimals kept as typed
       const r = await axios.put(`${API}/admin/business-config/${draft.business_type}`,
-        { production, consumption, storage, upgrade,
+        { version, production, consumption, storage, upgrade,
           durability: { shifts_per_100: num(dur.shifts_per_100), repair_cost_per_pct_city: num(dur.repair_cost_per_pct_city),
             repair_cost_by_level: Object.fromEntries(Object.entries(dur.repair_cost_by_level || {}).map(([k, v]) => [k, num(v)])),
             shifts_by_level: Object.fromEntries(Object.entries(dur.shifts_by_level || {}).map(([k, v]) => [k, num(v)])) } }, { headers });
+      setVersion(r.data.version);
       const updated = r.data?.business;
       if (updated) {
         setItems((prev) => prev.map((i) => (i.business_type === updated.business_type ? updated : i)));
@@ -144,6 +147,18 @@ export default function AdminBusinessConfig({ token, onOpenSeized, seizedCount =
     } finally {
       setSaving(false);
     }
+  };
+
+  const restore = async () => {
+    if (!version || saving || !window.confirm('Восстановить таблицы всех предприятий из версии ' + (version - 1) + '?')) return;
+    setSaving(true);
+    try {
+      await axios.post(API + '/admin/business-config/rollback/' + (version - 1), { version }, { headers });
+      await load();
+      toast.success('Предыдущие таблицы восстановлены в новой версии');
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || t.error);
+    } finally { setSaving(false); }
   };
 
   if (loading) {
@@ -166,6 +181,10 @@ export default function AdminBusinessConfig({ token, onOpenSeized, seizedCount =
           <p className="text-sm text-text-muted mt-1 max-w-2xl">{t.subtitle}</p>
         </div>
         <div className="flex gap-2 flex-wrap">
+          <span className="self-center text-xs text-text-muted">Версия {version ?? '—'}</span>
+          {version > 0 && <Button size="sm" variant="outline" onClick={restore} disabled={saving}>
+            Вернуть версию {version - 1}
+          </Button>}
           {onOpenSeized && (
             <Button size="sm" variant="outline" onClick={onOpenSeized} className="border-red-500/40 text-red-300 hover:text-red-200" data-testid="bizcfg-open-seized">
               <Gavel className="w-4 h-4 mr-1" /> Изъятые бизнесы{seizedCount ? ` (${seizedCount})` : ''}

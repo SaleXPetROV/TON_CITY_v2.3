@@ -1,3 +1,4 @@
+import RewardState from '@/components/RewardState';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import PlanBlock from '@/guide/PlanBlock';
 import axios from 'axios';
@@ -106,6 +107,7 @@ export default function TasksPage({ user, refreshBalance }) {
   const [loading, setLoading] = useState(true);
   const [started, setStarted] = useState({});      // taskId -> true (show "Check")
   const [adInput, setAdInput] = useState({});       // taskId -> string
+  const [pendingRewards, setPendingRewards] = useState({});
   const [busy, setBusy] = useState({});             // taskId -> true
   const [refLink, setRefLink] = useState('');
   const [copied, setCopied] = useState(false);
@@ -451,13 +453,19 @@ export default function TasksPage({ user, refreshBalance }) {
     setBusy(b => ({ ...b, [task.id]: true }));
     try {
       const r = await axios.post(`${API}/tasks/${task.id}/verify`, {}, authHeaders());
+      setPendingRewards(old => ({ ...old, [task.id]: null }));
       const rc = r.data?.reward_city;
       toast.success(t('taskDone') + (rc ? ` +${rc} $CITY` : ''));
       await fetchTasks();
       if (refreshBalance) refreshBalance();
       return true;
     } catch (e) {
-      toast.error(e?.response?.data?.detail || t('taskLinkInvalid'));
+      const detail = e?.response?.data?.detail;
+      if (detail?.code === 'warehouse_full') {
+        setPendingRewards(old => ({ ...old, [task.id]: detail.message }));
+        return 'pending';
+      }
+      toast.error(typeof detail === 'string' ? detail : t('taskLinkInvalid'));
       return false;
     } finally {
       setBusy(b => ({ ...b, [task.id]: false }));
@@ -485,6 +493,7 @@ export default function TasksPage({ user, refreshBalance }) {
   // "Выполнить" (started=false) so the user re-does the task and re-checks.
   const handleQuestCheck = async (task) => {
     const ok = await handleVerify(task);
+    if (ok === 'pending') return;
     if (ok) {
       setExpandedId(null);
     } else {
@@ -512,7 +521,7 @@ export default function TasksPage({ user, refreshBalance }) {
     if (task.status === 'completed') {
       return (
         <div className="flex items-center gap-1.5 text-green-400 font-bold text-xs sm:text-sm" data-testid={`task-status-done-${task.id}`}>
-          <CheckCircle2 className="w-5 h-5" /> {t('taskDone')}
+          <CheckCircle2 className="w-5 h-5" /> {lang === "ru" ? "Награда получена" : t('taskDone')}
         </div>
       );
     }
@@ -705,6 +714,8 @@ export default function TasksPage({ user, refreshBalance }) {
                   </p>
                 </div>
               </div>
+
+              <RewardState completed={completed} reason={pendingRewards[task.id]} lang={lang} />
 
               {/* reward — centered, skin shows image left + name right */}
               {hasReward && (

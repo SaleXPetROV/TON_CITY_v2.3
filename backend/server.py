@@ -36,6 +36,10 @@ import os
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, ValidationError
+from core.referral_qualification import purchase as referral_purchase
+from core import market_commit
+from core.settlement import settle, credit_proceeds
+from core.money import credit, number
 from typing import List, Optional, Dict, Any, Union
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -74,9 +78,9 @@ from business_config import (
     BUSINESS_KEY_MAP, TIER3_BUFFS, get_warehouse_weight,
 )
 from game_systems import (
-    PatronageSystem, BusinessEconomics, WarehouseSystem,
+    PatronageSystem, BusinessEconomics,
     TaxSystem, NPCMarketSystem, InflationSystem, BankruptcySystem,
-    EventsSystem, EconomicTickEngine, IncomeCollector, BankingSystem,
+    EventsSystem, EconomicTickEngine, BankingSystem,
     get_user_production_buff, resolve_business_buff, buff_multiplier,
     _is_contract_active,
 )
@@ -144,6 +148,13 @@ client = AsyncIOMotorClient(
     compressors=os.environ.get('MONGO_COMPRESSORS', 'zlib') or None,
     zlibCompressionLevel=int(os.environ.get('MONGO_ZLIB_LEVEL', '6')),
 )
+from core import atomic, loan_funding
+
+
+def _trade_db():
+    return atomic.bind(db)
+
+
 db = client[os.environ['DB_NAME']]
 from core.pii_crypto import wrap_database as _wrap_pii
 db = _wrap_pii(db)   # personal data encrypted at rest when PII_ENC_KEY / PII_INDEX_KEY are set
@@ -213,6 +224,8 @@ async def _reject_revoked_tokens(request, call_next):
                 if await _is_revoked(db, _p):
                     from fastapi.responses import JSONResponse as _JR
                     return _JR({"detail": "Сессия завершена — войдите снова"}, status_code=401)
+    if path.startswith("/api/") and getattr(app.state, "recipe_sync", False):
+        await recipe_versions.sync(db)
     return await call_next(request)
 from core.injection_guard import InjectionGuard as _InjectionGuard
 app.add_middleware(_InjectionGuard)   # no MongoDB operators in JSON bodies
@@ -227,15 +240,20 @@ oauth2_scheme = CookieOrBearer(auto_error=True)
 # ---- TON Connect manifest (dynamic) ----
 # Wallets fetch this URL to get app metadata. We respond with the origin
 # derived from the actual request, so it works on any preview/production host.
-_TC_METHODS = ["GET", "HEAD"]
 
 
-@app.api_route("/api/tonconnect-manifest.json", methods=_TC_METHODS)
-@app.api_route("/api/tonconnect-manifest-v2.json", methods=_TC_METHODS)
-@app.api_route("/api/tonconnect-manifest-v3.json", methods=_TC_METHODS)
-@app.api_route("/api/tonconnect-manifest-v4.json", methods=_TC_METHODS)
-@app.api_route("/api/tonconnect-manifest-v5.json", methods=_TC_METHODS)
-@app.api_route("/api/tonconnect-manifest-v6.json", methods=_TC_METHODS)
+@app.get("/api/tonconnect-manifest.json")
+@app.head("/api/tonconnect-manifest.json")
+@app.get("/api/tonconnect-manifest-v2.json")
+@app.head("/api/tonconnect-manifest-v2.json")
+@app.get("/api/tonconnect-manifest-v3.json")
+@app.head("/api/tonconnect-manifest-v3.json")
+@app.get("/api/tonconnect-manifest-v4.json")
+@app.head("/api/tonconnect-manifest-v4.json")
+@app.get("/api/tonconnect-manifest-v5.json")
+@app.head("/api/tonconnect-manifest-v5.json")
+@app.get("/api/tonconnect-manifest-v6.json")
+@app.head("/api/tonconnect-manifest-v6.json")
 async def tonconnect_manifest(request: Request):
     """Return TON Connect manifest with origin matched to the requesting host."""
     # Determine outward-facing origin (respect proxy headers like X-Forwarded-Proto/Host)
@@ -273,9 +291,12 @@ async def tonconnect_manifest(request: Request):
     )
 
 
-@app.api_route("/api/tonconnect-icon.png", methods=_TC_METHODS)
-@app.api_route("/api/tonconnect-icon-v2.png", methods=_TC_METHODS)
-@app.api_route("/api/tonconnect-icon-v3.png", methods=_TC_METHODS)
+@app.get("/api/tonconnect-icon.png")
+@app.head("/api/tonconnect-icon.png")
+@app.get("/api/tonconnect-icon-v2.png")
+@app.head("/api/tonconnect-icon-v2.png")
+@app.get("/api/tonconnect-icon-v3.png")
+@app.head("/api/tonconnect-icon-v3.png")
 async def tonconnect_icon():
     """Serve the TON Connect project icon (favicon_512.png, 512×512 RGB) directly
     from the backend. Supports HEAD so wallets that pre-validate the asset
@@ -365,7 +386,7 @@ DEMOLISH_COST = 0.05  # 5% of business cost to demolish
 # ==================== OWNERSHIP HELPER ====================
 async def get_user_identifiers(current_user) -> dict:
     """Thin wrapper: the one implementation is core.helpers.get_user_identifiers."""
-    return await _helpers_get_user_identifiers(db, current_user)
+    return await _helpers_get_user_identifiers(_trade_db(), current_user)
 
 # is_owner: single implementation in core/helpers.py (imported above)
 
@@ -389,12 +410,14 @@ USER_SECRET_PROJECTION = {
 
 async def debit_user_split(match: dict, amount: float, **kw):
     """Списание: сначала бонусный баланс, затем реальный (см. core.balance)."""
+    db = _trade_db()
     from core.balance import debit_user_split as _split
     return await _split(db, match, amount, **kw)
 
 
 async def _tat_live(user_doc) -> float:
     """Spendable bonus + real TON, with the REAL frozen escrow (see core.balance.total_available_ton_live)."""
+    db = _trade_db()
     from core.balance import total_available_ton_live
     return await total_available_ton_live(db, user_doc)
 
@@ -411,18 +434,6 @@ async def _insufficient_funds(user_doc, need_ton: float):
     return HTTPException(status_code=400, detail=insufficient_detail(user_lang(user_doc), need_ton, total_available_ton(user_doc)))
 
 
-async def credit_user_balance(match: dict, amount: float, to_bonus: bool):
-    """Credit TON to either bonus_balance (locked) or balance_ton (real)."""
-    amount = float(amount or 0)
-    if amount <= 0:
-        return
-    field = "bonus_balance" if to_bonus else "balance_ton"
-    inc = {field: amount}
-    if not to_bonus:
-        inc["total_income"] = amount
-    await db.users.update_one(match, {"$inc": inc})
-
-
 # Daily activity thresholds for the daily-reward gate (buy AND sell any resource).
 DAILY_BUY_REQUIRED = 30
 DAILY_SELL_REQUIRED = 95
@@ -435,6 +446,7 @@ async def bump_daily_trade(user_identifiers, bought: int = 0, sold: int = 0):
     `user_identifiers` may be a user dict, a single id/wallet string, or a list
     of identifiers (id and/or wallet_address).
     """
+    db = _trade_db()
     try:
         bought = int(bought or 0)
         sold = int(sold or 0)
@@ -753,7 +765,7 @@ def t(key: str, lang: str = "en") -> str:
 # ==================== MODELS ====================
 
 class WithdrawRequest(BaseModel):
-    amount: float
+    amount: float = Field(gt=0, allow_inf_nan=False, multiple_of=0.000001)
     totp_code: Optional[str] = None  # 2FA code required
     withdraw_pk_token: Optional[str] = None  # Required when user has at least one passkey registered
     # Telegram Mini App biometric confirmation token (Face ID / fingerprint
@@ -877,10 +889,6 @@ class BuildOrder(BaseModel):
 class PurchasePlotRequest(BaseModel):
     plot_x: int
     plot_y: int
-
-class ResalePlotRequest(BaseModel):
-    plot_id: str
-    resale_price: float
 
 class BuildBusinessRequest(BaseModel):
     plot_id: str
@@ -1139,6 +1147,30 @@ def require_scope(scope: str):
 
 
 
+async def finance_admin(admin: User = Depends(require_scope("finance"))):
+    row = await db.users.find_one({"id":admin.id, "is_2fa_enabled":True})
+    if not row or not row.get("two_factor_secret"):
+        raise HTTPException(403,"admin_2fa_enrollment_required")
+    return admin
+
+
+@admin_router.post("/adjustments/{player_id}")
+async def admin_adjustment(player_id: str, body: dict, admin: User = Depends(finance_admin)):
+    from core.adjustments import propose
+    return await propose(db,admin.id,player_id,body)
+
+
+@admin_router.get("/adjustments/{player_id}")
+async def pending_adjustments(player_id: str, admin: User = Depends(require_scope("finance"))):
+    return await db.admin_adjustments.find({"target":player_id,"status":"pending"}).sort("created_at",-1).limit(100).to_list(100)
+
+
+@admin_router.post("/adjustments/{operation}/approve")
+async def approve_adjustment(operation: str, admin: User = Depends(finance_admin)):
+    from core.adjustments import approve
+    return await approve(db,admin.id,operation)
+
+
 @api_router.get("/patrons")
 async def get_available_patrons(authorization: Optional[str] = Header(None)):
     """Get all available patron businesses (Tier 3) — excludes own T3 businesses for the requester."""
@@ -1322,135 +1354,13 @@ async def set_business_patron(business_id: str, patron_id: Optional[str] = None,
 
 # ==================== WAREHOUSE ROUTES ====================
 
-@api_router.get("/warehouses/rentals")
-async def get_warehouse_rentals():
-    """Get available warehouse rentals"""
-    rentals = await db.warehouse_rentals.find(
-        {"status": "available"},
-        {"_id": 0}
-    ).to_list(50)
-    
-    result = []
-    for r in rentals:
-        owner = await find_user(db, r.get("owner_id"), projection={"_id": 0, "username": 1})
-        result.append({
-            **r,
-            "owner_name": owner.get("username") if owner else "Unknown"
-        })
-    
-    return {"rentals": result}
+@api_router.get("/warehouses/rentals", include_in_schema=False)
+@api_router.post("/warehouses/create-rental", include_in_schema=False)
+@api_router.post("/warehouses/rent/{rental_id}", include_in_schema=False)
+async def retired_warehouse_rental(current_user: User = Depends(get_current_user)):
+    """Old storage listings have no settlement service. Business rentals use rental.py."""
+    raise HTTPException(410, "LEGACY_WAREHOUSE_RENTAL_DISABLED")
 
-@api_router.post("/warehouses/create-rental")
-async def create_warehouse_rental(
-    slots: int,
-    price_per_slot: float,
-    current_user: User = Depends(get_current_user)
-):
-    """Create warehouse rental listing"""
-    if slots <= 0 or price_per_slot <= 0:
-        raise HTTPException(status_code=400, detail="Некорректные параметры")
-    
-    # Check user has warehouse capacity
-    _wh_owner_keys = await resolve_owner_keys(db, current_user.wallet_address or current_user.id)
-    user_businesses = await db.businesses.find(
-        owner_businesses_query(_wh_owner_keys),
-        {"_id": 0}
-    ).to_list(50)
-    
-    total_capacity = sum(b.get("storage", {}).get("capacity", 0) for b in user_businesses)
-    total_used = sum(
-        sum(b.get("storage", {}).get("items", {}).values()) 
-        for b in user_businesses
-    )
-    
-    available = total_capacity - total_used
-    
-    if slots > available:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"Недостаточно свободного места: доступно {available}, запрошено {slots}"
-        )
-    
-    rental = WarehouseSystem.create_rental_offer(
-        current_user.wallet_address,
-        f"warehouse_{current_user.wallet_address}",
-        slots,
-        price_per_slot
-    )
-    
-    await db.warehouse_rentals.insert_one(rental.copy())
-    
-    return {"status": "created", "rental": rental}
-
-@api_router.post("/warehouses/rent/{rental_id}")
-async def rent_warehouse(rental_id: str, days: int = 7, current_user: User = Depends(get_current_user)):
-    """Rent warehouse space"""
-    rental = await db.warehouse_rentals.find_one({"id": rental_id}, {"_id": 0})
-    if not rental:
-        raise HTTPException(status_code=404, detail="Аренда не найдена")
-    
-    if rental["status"] != "available":
-        raise HTTPException(status_code=400, detail="Аренда недоступна")
-    
-    if rental["owner_id"] == current_user.wallet_address:
-        raise HTTPException(status_code=400, detail="Нельзя арендовать у себя")
-    
-    # Calculate cost
-    cost_info = WarehouseSystem.calculate_rental_cost(
-        rental["slots_available"],
-        rental["price_per_slot_per_day"],
-        days
-    )
-    
-    # Check balance (bonus + real)
-    user = await db.users.find_one({"id": current_user.id}, {"_id": 0})
-    _avail_wr = float(user.get("bonus_balance", 0) or 0) + float(user.get("balance_ton", 0) or 0)
-    if _avail_wr < cost_info["total"]:
-        raise HTTPException(status_code=400, detail="Недостаточно средств")
-    
-    # Process payment
-    owner_receives = cost_info["base_cost"]
-    
-    # Bonus funds first, then real balance (atomic split debit).
-    _wr_upd = await debit_user_split({"id": current_user.id}, cost_info["total"])
-    if not _wr_upd.get("ok"):
-        raise HTTPException(status_code=400, detail="Недостаточно средств")
-    
-    await db.users.update_one(
-        {"wallet_address": rental["owner_id"]},
-        {"$inc": {"balance_ton": owner_receives}}
-    )
-    
-    # Treasury tax
-    await db.admin_stats.update_one(
-        {"type": "treasury"},
-        {"$inc": {"rental_tax": cost_info["tax"], "total_tax": cost_info["tax"]}},
-        upsert=True
-    )
-    try:
-        import ledger as _ledger
-        await _ledger.record(db, "warehouse_rent_tax", cost_info["tax"], real_ton=_ledger.real_part(cost_info["total"], _wr_upd.get("from_real"), cost_info["tax"]), user_id=current_user.id, ref=rental_id)
-    except Exception:
-        pass
-    
-    # Update rental
-    expires_at = datetime.now(timezone.utc) + timedelta(days=days)
-    await db.warehouse_rentals.update_one(
-        {"id": rental_id},
-        {"$set": {
-            "status": "rented",
-            "renter_id": owner_key(current_user),
-            "rented_at": datetime.now(timezone.utc).isoformat(),
-            "expires_at": expires_at.isoformat()
-        }}
-    )
-    
-    return {
-        "status": "rented",
-        "cost": cost_info,
-        "expires_at": expires_at.isoformat(),
-        "slots": rental["slots_available"]
-    }
 
 # ==================== BANKING ROUTES ====================
 
@@ -1471,7 +1381,7 @@ async def get_available_banks():
     return {"banks": result}
 
 class InstantWithdrawRequest(BaseModel):
-    amount: float
+    amount: float = Field(gt=0, allow_inf_nan=False, multiple_of=0.000001)
     bank_id: str
     totp_code: Optional[str] = None
     withdraw_pk_token: Optional[str] = None  # Required when user has at least one passkey registered
@@ -1608,15 +1518,7 @@ async def instant_withdrawal(
     frozen_city = await effective_frozen_city(db, user)
     frozen_ton_locked = frozen_city / 1000.0
 
-    # Check credit restriction
-    or_conds = [{"borrower_id": uid} for uid in ui["ids"]]
-    or_conds.extend([{"borrower_wallet": uid} for uid in ui["ids"]])
-    active_credits = await db.credits.find(
-        {"$or": or_conds, "status": {"$in": ["active", "overdue"]}},
-        {"_id": 0}
-    ).to_list(20)
-    
-    total_debt = sum(c.get("remaining_amount") or c.get("remaining") or 0 for c in active_credits)
+    total_debt = await loan_funding.outstanding_hold(db, user)
     available = balance - total_debt - frozen_ton_locked
     
     if available < amount:
@@ -1664,23 +1566,6 @@ async def instant_withdrawal(
     withdrawal["amount"] = -amount  # Negative - money leaving
     withdrawal["description"] = f"Мгновенный вывод {amount} GRAM через банк"
     
-    # F10 hardening: atomic compare-and-decrement to prevent race-conditions
-    # where two parallel /withdraw/instant calls both pass the balance check
-    # and both deduct, driving balance below zero. `$gte: available` here uses
-    # the SAME derived `available` value we validated above; if another
-    # transaction consumed the balance in the meantime, this returns None
-    # (no match) and we raise the "insufficient" error without deducting.
-    user_filter = get_user_filter(user)
-    updated_user = await db.users.find_one_and_update(
-        {**user_filter, "balance_ton": {"$gte": amount}},
-        {"$inc": {"balance_ton": -amount}},
-        return_document=ReturnDocument.AFTER,
-        projection={"_id": 0, "balance_ton": 1},
-    )
-    if not updated_user:
-        raise HTTPException(status_code=400, detail="Недостаточно средств")
-    new_balance = updated_user.get("balance_ton", 0)
-    
     # NOTE (Block B): the bank fee is NOT paid here. It is held by the platform
     # (admin) and only transferred to the bank owner once the on-chain payout
     # succeeds (see process_instant_withdrawal_async). On failure the full
@@ -1695,7 +1580,9 @@ async def instant_withdrawal(
         "user_username": user.get("username") or user.get("display_name") or "Unknown",
         "user_raw_address": user.get("raw_address") or user.get("wallet_address") or ""
     }
-    await db.transactions.insert_one(withdrawal_doc)
+    from core.balance import submit_withdrawal
+    paid = await submit_withdrawal(db, user["id"], amount, withdrawal_doc)
+    new_balance = paid["balance_ton"]
     
     # Try to process instantly in background
     asyncio.create_task(process_instant_withdrawal_async(withdrawal["id"]))
@@ -2191,7 +2078,6 @@ async def _get_my_businesses_full_impl(current_user: User):
             )
 
     result = []
-    total_pending = 0
     total_hourly = 0
     
     for biz in businesses:
@@ -2260,11 +2146,6 @@ async def _get_my_businesses_full_impl(current_user: User):
                 "description": biz_buff.get("description"),
                 "effect": biz_buff.get("effect"),
             } if biz_buff else None
-            pending = IncomeCollector.calculate_pending_income(
-                biz, patron_bonus=patron_bonus, user_buff_multiplier=effective_user_buff
-            )
-
-            total_pending += pending.get("pending", 0)
             total_hourly += production.get("income_after_tax", 0)
 
             # Storage info — apply Глубокие закрома (storage_multiplier) from active buff
@@ -2392,7 +2273,7 @@ async def _get_my_businesses_full_impl(current_user: User):
                     "base_cost_ton": config.get("base_cost_ton"),
                 },
                 "production": production,
-                "pending_income": pending.get("pending", 0),
+                "pending_income": 0,
                 "patron": patron_info,
                 "patron_buff": biz.get("patron_buff"),
                 "patron_buff_data": TIER3_BUFFS.get(biz.get("patron_buff"), {}) if biz.get("patron_buff") else None,
@@ -2465,7 +2346,7 @@ async def _get_my_businesses_full_impl(current_user: User):
         "businesses": result,
         "summary": {
             "total_businesses": len(result),
-            "total_pending_income": round(total_pending, 4),
+            "total_pending_income": 0,
             "total_hourly_income": round(total_hourly, 6),
             "total_daily_income": round(total_hourly * 24, 4),
             "total_warehouse_capacity": int(total_warehouse_capacity),
@@ -2489,78 +2370,9 @@ async def _get_my_businesses_full_impl(current_user: User):
         ],
     }
 
-@api_router.post("/my/collect-all")
+@api_router.post("/my/collect-all", include_in_schema=False)
 async def collect_all_income(current_user: User = Depends(get_current_user)):
-    """Collect income from all businesses"""
-    # Search by ALL user identifiers (id, wallet_address, email, username) so we don't miss
-    # businesses created under a different auth flow.
-    _collect_keys = await resolve_owner_keys(db, current_user.id) or [current_user.id]
-    if current_user.wallet_address:
-        _collect_keys = list(set(_collect_keys + [current_user.wallet_address]))
-    query = owner_businesses_query(_collect_keys)
-
-    businesses = await db.businesses.find(query, {"_id": 0}).to_list(50)
-    
-    total_collected = 0
-    total_tax = 0
-    total_patron = 0
-    collected_count = 0
-    
-    for biz in businesses:
-        patron_wallet = None
-        if biz.get("patron_id"):
-            patron = await db.businesses.find_one({"id": biz["patron_id"]}, {"_id": 0})
-            if patron:
-                patron_wallet = patron.get("owner")
-        
-        collection = IncomeCollector.collect_income(biz, patron_wallet)
-        
-        if collection.get("halted") or collection["collected"] <= 0:
-            continue
-        
-        total_collected += collection["player_receives"]
-        total_tax += collection["treasury_receives"]
-        total_patron += collection["patron_receives"]
-        collected_count += 1
-        
-        # Update business
-        await db.businesses.update_one(
-            {"id": biz["id"]},
-            {"$set": {"last_collection": datetime.now(timezone.utc).isoformat()}}
-        )
-        
-        # Pay patron
-        if patron_wallet and collection["patron_receives"] > 0:
-            await db.users.update_one(
-                {"wallet_address": patron_wallet},
-                {"$inc": {"balance_ton": collection["patron_receives"]}}
-            )
-    
-    # Update user - search by id or wallet_address
-    if total_collected > 0:
-        user_query = {"$or": [{"id": current_user.id}]}
-        if current_user.wallet_address:
-            user_query["$or"].append({"wallet_address": current_user.wallet_address})
-        await db.users.update_one(
-            user_query,
-            {"$inc": {"balance_ton": total_collected, "total_income": total_collected}}
-        )
-    
-    # Update treasury
-    if total_tax > 0:
-        await db.admin_stats.update_one(
-            {"type": "treasury"},
-            {"$inc": {"business_tax": total_tax, "total_tax": total_tax}},
-            upsert=True
-        )
-    
-    return {
-        "status": "collected",
-        "businesses_collected": collected_count,
-        "total_player_income": round(total_collected, 4),
-        "total_tax_paid": round(total_tax, 4),
-        "total_patron_fees": round(total_patron, 4)
-    }
+    raise HTTPException(status_code=410, detail="LEGACY_INCOME_DISABLED")
 
 # ==================== CITIES ROUTES ====================
 
@@ -2683,7 +2495,23 @@ async def get_city_plots(city_id: str):
 
 @api_router.post("/cities/{city_id}/plots/{x}/{y}/buy")
 async def buy_city_plot(city_id: str, x: int, y: int, current_user: User = Depends(get_current_user)):
-    """Buy a plot in a specific city"""
+    return await _purchase_cell(city_id, x, y, lambda store: _city_cell(store, city_id, x, y, current_user))
+
+
+async def _purchase_cell(city_id, x, y, act):
+    from core import wallet
+    from pymongo.errors import DuplicateKeyError
+    async def claim(store):
+        await store.plot_cells.update_one({"_id":wallet.key("cell", city_id, x, y)},
+            {"$inc":{"version":1},"$set":{"city":city_id,"x":x,"y":y}},upsert=True)
+        return await act(store)
+    try:
+        return await atomic.run(db, claim)
+    except DuplicateKeyError as exc:
+        raise HTTPException(409, "plot_busy") from exc
+
+
+async def _city_cell(db, city_id, x, y, current_user):
     city = await db.cities.find_one({"id": city_id}, {"_id": 0})
     if not city:
         raise HTTPException(status_code=404, detail="Город не найден")
@@ -2695,7 +2523,7 @@ async def buy_city_plot(city_id: str, x: int, y: int, current_user: User = Depen
     
     # Check if plot already owned
     existing_plot = await db.plots.find_one({"city_id": city_id, "x": x, "y": y})
-    if existing_plot and existing_plot.get("owner"):
+    if existing_plot and (existing_plot.get("owner") or existing_plot.get("is_available") is False):
         raise HTTPException(status_code=400, detail="Участок уже куплен другим игроком")
     
     # Get user
@@ -2752,24 +2580,16 @@ async def buy_city_plot(city_id: str, x: int, y: int, current_user: User = Depen
     # Списание: сначала бонус, затем реальный (атомарно)
     upd = await debit_user_split({"id": user_id}, price, extra_update={"$push": {"plots_owned": plot_id}})
     if not upd.get("ok"):
-        # Roll back the plot upsert we just did.
-        await db.plots.delete_one({"city_id": city_id, "x": x, "y": y})
         raise await _insufficient_funds(user, price)
     new_balance = upd.get("balance_ton", 0)
 
-    # Referral Rally: pay 1.5 TON bonus to referrer if active campaign & first plot
-    try:
-        from promo_service import maybe_pay_activation_bonus
-        await maybe_pay_activation_bonus(db, user_id)
-    except Exception as _e:
-        logger.debug(f"promo activation bonus (city buy) failed: {_e}")
-    
     # Record transaction in history
     import uuid as uuid_module
     history_tx = {
         "id": str(uuid_module.uuid4()),
         "user_id": user_id,
         "type": "land_purchase",
+        **referral_purchase(upd, "city"),
         "amount": -price,
         "details": {
             "plot_id": plot_id,
@@ -2780,19 +2600,21 @@ async def buy_city_plot(city_id: str, x: int, y: int, current_user: User = Depen
         },
         "created_at": datetime.now(timezone.utc).isoformat()
     }
+    import ledger
+    await ledger.record(db,"land_sale",price,real_ton=upd["from_real"],user_id=user_id,ref=plot_id)
     await db.transactions.insert_one(history_tx)
     
     # B2B partner land-sale commission (credit the buyer's partner, if any)
     try:
         from b2b_partners import credit_land_sale
-        await credit_land_sale(db, user_id, price)
+        await credit_land_sale(db, user_id, upd["from_real"])
     except Exception as _e:
-        logger.debug(f"b2b land-sale credit (city buy) failed: {_e}")
+        raise
     
     # In-app + telegram notification
     try:
         from core.notify import notify_user
-        await notify_user(
+        await _notify_after_commit(notify_user,
             db, user,
             title="Участок куплен",
             message=f"Вы приобрели участок ({x}, {y}) за {price:.2f} GRAM. Теперь можно построить бизнес.",
@@ -2809,7 +2631,10 @@ async def buy_city_plot(city_id: str, x: int, y: int, current_user: User = Depen
 
 @api_router.post("/cities/{city_id}/plots/{x}/{y}/build")
 async def build_business_in_city(city_id: str, x: int, y: int, request: dict, current_user: User = Depends(get_current_user)):
-    """Build a business on owned plot in a city"""
+    return await atomic.run(db, lambda store: _build_city(store,city_id,x,y,request,current_user))
+
+
+async def _build_city(db, city_id, x, y, request, current_user):
     business_type = request.get("business_type")
     
     if not business_type or business_type not in BUSINESS_TYPES:
@@ -2878,10 +2703,13 @@ async def build_business_in_city(city_id: str, x: int, y: int, request: dict, cu
         )
         raise await _insufficient_funds(user, build_cost)
     
-    # In-app + telegram notification
+    await db.transactions.insert_one({"id":str(uuid.uuid4()), "user_id":user_id,"type":"business_build",
+        "business_id":business_id,"status":"completed","created_at":datetime.now(timezone.utc).isoformat(),
+        "amount_ton":build_cost, "from_real":_build_upd["from_real"], "from_bonus":_build_upd["from_bonus"]})
+
     try:
         from core.notify import notify_user
-        await notify_user(
+        await _notify_after_commit(notify_user,
             db, user,
             title="Бизнес построен",
             message=f"Вы построили «{bt.get('name', business_type)}» на участке ({x}, {y}). Бизнес начнёт приносить доход.",
@@ -2978,7 +2806,11 @@ async def get_plot_by_coords(x: int, y: int):
 
 @api_router.post("/plots/purchase")
 async def purchase_plot(request: PurchasePlotRequest, current_user: User = Depends(get_current_user)):
-    """Purchase plot using internal balance"""
+    return await _purchase_cell(None, request.plot_x, request.plot_y,
+                                lambda store: _legacy_cell(store, request, current_user))
+
+
+async def _legacy_cell(db, request, current_user):
     x, y = request.plot_x, request.plot_y
     lang = current_user.language
     
@@ -2992,16 +2824,16 @@ async def purchase_plot(request: PurchasePlotRequest, current_user: User = Depen
         if len(current_user.plots_owned) >= max_plots:
             raise HTTPException(status_code=400, detail=t("max_plots_reached", lang))
     
-    plot = await db.plots.find_one({"x": x, "y": y}, {"_id": 0})
+    plot = await db.plots.find_one({"x": x, "y": y, "city_id":None, "island_id":None}, {"_id": 0})
     
     if not plot:
         price, zone = calculate_plot_price(x, y)
         new_plot = Plot(x=x, y=y, price=price, zone=zone)
         plot_dict = new_plot.model_dump()
         await db.plots.insert_one(plot_dict.copy())
-        plot = await db.plots.find_one({"x": x, "y": y}, {"_id": 0})
+        plot = await db.plots.find_one({"x": x, "y": y, "city_id":None, "island_id":None}, {"_id": 0})
     
-    if not plot.get("is_available", True):
+    if plot.get("owner") or not plot.get("is_available", True):
         raise HTTPException(status_code=400, detail=t("plot_not_available", lang))
     
     # Check balance (excluding frozen tender escrow)
@@ -3050,13 +2882,6 @@ async def purchase_plot(request: PurchasePlotRequest, current_user: User = Depen
         {"$push": {"plots_owned": plot["id"]}}
     )
 
-    # Referral Rally: pay 1.5 TON bonus to referrer if active campaign & first plot
-    try:
-        from promo_service import maybe_pay_activation_bonus
-        await maybe_pay_activation_bonus(db, current_user.id)
-    except Exception as _e:
-        logger.debug(f"promo activation bonus (plot purchase) failed: {_e}")
-    
     # Record transaction
     tx = Transaction(
         tx_type="purchase_plot",
@@ -3076,6 +2901,7 @@ async def purchase_plot(request: PurchasePlotRequest, current_user: User = Depen
         "id": str(uuid_module.uuid4()),
         "user_id": current_user.id,
         "type": "land_purchase",
+        **referral_purchase(_upd, "city"),
         "amount": -plot_price,
         "details": {
             "plot_id": plot["id"],
@@ -3086,19 +2912,21 @@ async def purchase_plot(request: PurchasePlotRequest, current_user: User = Depen
         },
         "created_at": datetime.now(timezone.utc).isoformat()
     }
+    import ledger
+    await ledger.record(db,"land_sale",plot_price,real_ton=_upd["from_real"],user_id=current_user.id,ref=plot["id"])
     await db.transactions.insert_one(history_tx)
     
     # B2B partner land-sale commission (credit the buyer's partner, if any)
     try:
         from b2b_partners import credit_land_sale
-        await credit_land_sale(db, current_user.id, plot_price)
+        await credit_land_sale(db, current_user.id, _upd["from_real"])
     except Exception as _e:
-        logger.debug(f"b2b land-sale credit (plot purchase) failed: {_e}")
+        raise
 
     # Partner task tracking: a land purchase may complete the partner conditions.
     try:
         from routes.partner_programs import check_partner_conditions
-        await check_partner_conditions(db, current_user.id)
+        await _notify_after_commit(check_partner_conditions, db, current_user.id)
     except Exception as _e:
         logger.debug(f"check_partner_conditions (plot purchase) failed: {_e}")
     
@@ -3120,250 +2948,23 @@ async def purchase_plot(request: PurchasePlotRequest, current_user: User = Depen
         "success": True,
         "plot_id": plot["id"],
         "amount_paid": plot_price,
-        "new_balance": current_user.balance_ton - plot_price,
+        "new_balance": _upd["balance_ton"],
         "message": f"Plot ({x}, {y}) purchased successfully!"
     }
 
-@api_router.post("/plots/confirm-purchase")
-async def confirm_plot_purchase(request: ConfirmTransactionRequest, current_user: User = Depends(get_current_user)):
-    """Confirm plot purchase"""
-    tx = await db.transactions.find_one({"id": request.transaction_id}, {"_id": 0})
-    
-    if not tx or tx["from_address"] != current_user.wallet_address:
-        raise HTTPException(status_code=404, detail="Транзакция не найдена")
-    
-    if tx["status"] == "completed":
-        raise HTTPException(status_code=400, detail="Транзакция уже завершена")
-    
-    # Update transaction
-    await db.transactions.update_one(
-        {"id": request.transaction_id},
-        {"$set": {"status": "completed", "blockchain_hash": request.blockchain_hash, 
-                  "completed_at": datetime.now(timezone.utc).isoformat()}}
-    )
-    
-    # Update plot
-    await db.plots.update_one(
-        {"id": tx["plot_id"]},
-        {"$set": {"owner": owner_key(current_user), "is_available": False,
-                  "purchased_at": datetime.now(timezone.utc).isoformat()}}
-    )
-    
-    # Update user
-    await db.users.update_one(
-        {"id": current_user.id},
-        {"$push": {"plots_owned": tx["plot_id"]},
-         "$inc": {"total_turnover": tx["amount_ton"]}}
-    )
+@api_router.post("/plots/confirm-purchase", include_in_schema=False)
+async def confirm_plot_purchase(current_user: User = Depends(get_current_user)):
+    raise HTTPException(status_code=410, detail="UNVERIFIED_PLOT_CONFIRMATION_DISABLED")
 
-    # Referral Rally: pay 1.5 TON bonus to referrer if active campaign & first plot
-    try:
-        from promo_service import maybe_pay_activation_bonus
-        await maybe_pay_activation_bonus(db, current_user.id)
-    except Exception as _e:
-        logger.debug(f"promo activation bonus (confirm) failed: {_e}")
-    
-    # Update admin stats
-    await db.admin_stats.update_one(
-        {"type": "treasury"},
-        {"$inc": {"total_plot_sales": tx["amount_ton"], "total_income": tx["amount_ton"]}},
-        upsert=True
-    )
-    try:
-        import ledger as _ledger
-        await _ledger.record(db, "land_sale", tx["amount_ton"], user_id=current_user.id, ref=tx.get("plot_id"), note="оплата через кошелёк")
-    except Exception:
-        pass
-    
-    # Broadcast update
-    await manager.broadcast({"type": "plot_sold", "plot_id": tx["plot_id"], "owner": owner_key(current_user)})
-    
-    return {"status": "completed", "plot_id": tx["plot_id"], "message": t("plot_purchased", current_user.language)}
 
-@api_router.post("/plots/resale")
-async def resale_plot(request: ResalePlotRequest, current_user: User = Depends(get_current_user)):
-    """List plot for resale with minimum price rules"""
-    plot = await db.plots.find_one({"id": request.plot_id}, {"_id": 0})
-    
-    if not plot or plot.get("owner") != current_user.wallet_address:
-        raise HTTPException(status_code=404, detail="Plot not found or not owned")
-    
-    # Calculate original plot price
-    original_price = calculate_plot_price(plot["x"], plot["y"])
-    min_plot_price = original_price * 0.5  # 50% of original
-    
-    # If plot has business, cannot sell (must demolish first or include in price)
-    business = None
-    if plot.get("business_id"):
-        business = await db.businesses.find_one({"id": plot["business_id"]}, {"_id": 0})
-        if business:
-            # Get business cost
-            business_config = BUSINESS_TYPES.get(business["business_type"], {})
-            business_cost = business_config.get("cost", 0)
-            level = business.get("level", 1)
-            
-            # Calculate total business investment
-            total_business_cost = business_cost
-            for lvl in range(2, level + 1):
-                upgrade_cost = LEVEL_CONFIG.get(lvl, {}).get("upgrade_cost", 0)
-                total_business_cost += upgrade_cost
-            
-            # Minimum price = plot price + half of business value
-            min_plot_price = original_price + (total_business_cost * 0.5)
-    
-    # Check minimum price
-    if request.price < min_plot_price:
-        raise HTTPException(
-            status_code=400, 
-            detail=f"Price too low. Minimum price: {min_plot_price} GRAM (50% of original value{' + half of business value' if business else ''})"
-        )
-    
-    await db.plots.update_one(
-        {"id": request.plot_id},
-        {"$set": {
-            "is_available": True, 
-            "price": request.price, 
-            "is_resale": True,
-            "original_price": original_price,
-            "has_business": bool(business)
-        }}
-    )
-    
-    # Record transaction for listing the plot for sale
-    ui = await get_user_identifiers(current_user)
-    if ui["user"]:
-        tx = {
-            "id": str(uuid.uuid4()),
-            "type": "land_sale_listing",
-            "user_id": ui["user"].get("id", ""),
-            "amount_ton": 0,
-            "amount_city": 0,
-            "plot_id": request.plot_id,
-            "plot_coords": f"[{plot['x']}, {plot['y']}]",
-            "description": f"Участок [{plot['x']}, {plot['y']}] выставлен на продажу за {request.price * 1000:.0f} $CITY",
-            "status": "completed",
-            "created_at": datetime.now(timezone.utc).isoformat()
-        }
-        await db.transactions.insert_one(tx)
-    
-    return {
-        "status": "listed", 
-        "plot_id": request.plot_id, 
-        "price": request.price,
-        "min_price": min_plot_price,
-        "has_business": bool(business)
-    }
+@api_router.post("/plots/resale", include_in_schema=False)
+async def resale_plot(current_user: User = Depends(get_current_user)):
+    raise HTTPException(status_code=410, detail="LEGACY_RESALE_DISABLED")
 
-@api_router.post("/plots/buy-resale/{plot_id}")
+
+@api_router.post("/plots/buy-resale/{plot_id}", include_in_schema=False)
 async def buy_resale_plot(plot_id: str, current_user: User = Depends(get_current_user)):
-    """Buy a resale plot with 15% tax"""
-    plot = await db.plots.find_one({"id": plot_id}, {"_id": 0})
-    
-    if not plot or not plot.get("is_resale"):
-        raise HTTPException(status_code=404, detail="Участок не выставлен на продажу")
-    
-    if plot["owner"] == current_user.wallet_address:
-        raise HTTPException(status_code=400, detail="Нельзя купить свой собственный участок")
-    
-    seller_address = plot["owner"]
-    price = plot["price"]
-    commission = price * RESALE_COMMISSION  # 15% tax
-    seller_amount = price - commission
-    
-    # Check buyer balance (excluding frozen tender escrow)
-    buyer = await db.users.find_one({"id": current_user.id}, {"_id": 0})
-    from core.balance import total_available_ton as _tat
-    if (await _tat_live(buyer)) + 1e-9 < price:
-        raise await _insufficient_funds(buyer, price)
-    
-    # Transfer ownership
-    await db.plots.update_one(
-        {"id": plot_id},
-        {"$set": {
-            "owner": owner_key(current_user),
-            "is_available": False,
-            "is_resale": False,
-            "price": plot.get("original_price", price)  # Reset to original price
-        }}
-    )
-    
-    # Update buyer balance — F10 atomic debit; restore the plot on failure.
-    _resale_upd = await debit_user_split({"id": current_user.id}, price,
-                                         extra_update={"$push": {"plots_owned": f"{plot['x']},{plot['y']}"}})
-    if not _resale_upd.get("ok"):
-        await db.plots.update_one(
-            {"id": plot_id},
-            {"$set": {"owner": seller_address, "is_available": False, "is_resale": True, "price": price}}
-        )
-        raise await _insufficient_funds(buyer, price)
-
-    # Referral Rally: pay 1.5 TON bonus to referrer if active campaign & first plot
-    try:
-        from promo_service import maybe_pay_activation_bonus
-        await maybe_pay_activation_bonus(db, current_user.id)
-    except Exception as _e:
-        logger.debug(f"promo activation bonus (resale) failed: {_e}")
-    
-    # Update seller balance — the seller found by id (the plot's owner field)
-    _seller = await find_user(db, seller_address, projection={"_id": 0, "id": 1})
-    _seller_q = {"id": _seller["id"]} if _seller else {"wallet_address": seller_address}
-    await db.users.update_one(
-        _seller_q,
-        {"$inc": {"balance_ton": seller_amount}, "$pull": {"plots_owned": f"{plot['x']},{plot['y']}"}}
-    )
-    
-    # If plot has business, transfer it too
-    if plot.get("business_id"):
-        await db.businesses.update_one(
-            {"id": plot["business_id"]},
-            {"$set": {"owner": owner_key(current_user)}}
-        )
-        
-        # Update business ownership lists
-        await db.users.update_one(
-            _seller_q,
-            {"$pull": {"businesses_owned": plot["business_id"]}}
-        )
-        await db.users.update_one(
-            {"id": current_user.id},
-            {"$push": {"businesses_owned": plot["business_id"]}}
-        )
-    
-    # Add commission to treasury
-    await db.admin_stats.update_one(
-        {"type": "treasury"},
-        {"$inc": {"resale_tax": commission, "total_income": commission}},
-        upsert=True
-    )
-    try:
-        import ledger as _ledger
-        await _ledger.record(db, "resale_tax", commission, real_ton=_ledger.real_part(price, _resale_upd.get("from_real"), commission), user_id=current_user.id, ref=plot.get("id"))
-    except Exception:
-        pass
-    
-    # Record transaction
-    tx = Transaction(
-        tx_type="resale_plot",
-        from_address=current_user.wallet_address,
-        to_address=seller_address,
-        amount_ton=price,
-        commission=commission,
-        plot_id=plot_id
-    )
-    tx_dict = tx.model_dump()
-    tx_dict['created_at'] = tx_dict['created_at'].isoformat()
-    await db.transactions.insert_one(tx_dict.copy())
-    
-    logger.info(f"Plot resale: {plot_id} from {seller_address} to {current_user.wallet_address} for {price} GRAM")
-    
-    return {
-        "transaction_id": tx.id,
-        "plot_id": plot_id,
-        "amount_ton": price,
-        "commission": commission,
-        "seller_receives": seller_amount,
-        "business_transferred": bool(plot.get("business_id"))
-    }
+    raise HTTPException(status_code=410, detail="LEGACY_RESALE_DISABLED")
 
 # ==================== BUSINESS ROUTES ====================
 
@@ -3533,6 +3134,8 @@ async def build_business(request: BuildBusinessRequest, current_user: User = Dep
     )
     tx_dict = tx.model_dump()
     tx_dict['created_at'] = tx_dict['created_at'].isoformat()
+    tx_dict.update(user_id=current_user.id, business_id=business.id, type="business_build",
+                   from_real=_deb["from_real"], from_bonus=_deb["from_bonus"])
     await db.transactions.insert_one(tx_dict.copy())
     
     # Record admin income
@@ -3563,89 +3166,9 @@ async def build_business(request: BuildBusinessRequest, current_user: User = Dep
         "message": f"{bt['name']['en']} built successfully!"
     }
 
-@api_router.post("/businesses/confirm-build")
-async def confirm_business_build(request: ConfirmTransactionRequest, current_user: User = Depends(get_current_user)):
-    """Confirm business building after payment"""
-    tx = await db.transactions.find_one({"id": request.transaction_id}, {"_id": 0})
-    
-    if not tx or tx["from_address"] != current_user.wallet_address:
-        raise HTTPException(status_code=404, detail="Транзакция не найдена")
-    
-    if tx["status"] == "completed":
-        raise HTTPException(status_code=400, detail="Транзакция уже завершена")
-    
-    plot = await db.plots.find_one({"id": tx["plot_id"]}, {"_id": 0})
-    _bo_keys = await resolve_owner_keys(db, current_user.wallet_address or current_user.id)
-    build_order = await db.build_orders.find_one(
-        {"plot_id": tx["plot_id"], "status": "pending", **owner_businesses_query(_bo_keys)},
-        {"_id": 0},
-    )
-    
-    if not build_order:
-        raise HTTPException(status_code=404, detail="Build order not found")
-    
-    bt = BUSINESS_TYPES.get(build_order["business_type"])
-    zone = plot.get("zone", "outskirts") if plot else "outskirts"
-    
-    # Create business (starts building)
-    business = Business(
-        plot_id=tx["plot_id"],
-        owner=current_user.wallet_address,
-        business_type=build_order["business_type"],
-        income_rate=bt["base_income"],
-        production_rate=bt.get("production_rate", 0),
-        building_progress=0  # Will be updated by construction companies or time
-    )
-    business_dict = business.model_dump()
-    business_dict['created_at'] = business_dict['created_at'].isoformat()
-    business_dict['last_collection'] = business_dict['last_collection'].isoformat()
-    await db.businesses.insert_one(business_dict.copy())
-    
-    # Update plot
-    await db.plots.update_one(
-        {"id": tx["plot_id"]},
-        {"$set": {"business_id": business.id}}
-    )
-    
-    # Update transaction
-    await db.transactions.update_one(
-        {"id": request.transaction_id},
-        {"$set": {"status": "completed", "business_id": business.id, "blockchain_hash": request.blockchain_hash,
-                  "completed_at": datetime.now(timezone.utc).isoformat()}}
-    )
-    
-    # Update build order
-    await db.build_orders.update_one(
-        {"id": build_order["id"]},
-        {"$set": {"status": "in_progress", "started_at": datetime.now(timezone.utc).isoformat(),
-                  "estimated_completion": (datetime.now(timezone.utc) + timedelta(hours=bt["build_time_hours"])).isoformat()}}
-    )
-    
-    # Update user
-    await db.users.update_one(
-        {"id": current_user.id},
-        {"$push": {"businesses_owned": business.id},
-         "$inc": {"total_turnover": tx["amount_ton"]}}
-    )
-    try:
-        import ledger as _ledger
-        await _ledger.record(db, "business_build", tx["amount_ton"], user_id=current_user.id, ref=business.id, note="оплата через кошелёк")
-    except Exception:
-        pass
-    
-    # Find and connect related businesses
-    await connect_businesses(business.id, build_order["business_type"], plot["x"], plot["y"])
-    
-    # Broadcast update
-    await manager.broadcast({"type": "business_built", "business_id": business.id, "plot_id": tx["plot_id"]})
-    
-    return {
-        "status": "building",
-        "business_id": business.id,
-        "business_type": build_order["business_type"],
-        "build_time_hours": bt["build_time_hours"],
-        "message": t("business_built", current_user.language)
-    }
+@api_router.post("/businesses/confirm-build", include_in_schema=False)
+async def confirm_business_build(current_user: User = Depends(get_current_user)):
+    raise HTTPException(410, "UNVERIFIED_BUILD_CONFIRMATION_DISABLED")
 
 
 @api_router.post("/businesses/demolish/{business_id}")
@@ -3753,16 +3276,16 @@ async def connect_businesses(business_id: str, business_type: str, x: int, y: in
         nearby_business = await db.businesses.find_one({"id": plot["business_id"]}, {"_id": 0})
         if not nearby_business:
             continue
-        
+
         nearby_bt = BUSINESS_TYPES.get(nearby_business["business_type"], {})
-        
+
         if requires and nearby_bt.get("produces") == requires:
             connections.append(nearby_business["id"])
             await db.businesses.update_one(
                 {"id": nearby_business["id"]},
                 {"$addToSet": {"connected_businesses": business_id}}
             )
-        
+
         if produces and nearby_bt.get("requires") == produces:
             connections.append(nearby_business["id"])
             await db.businesses.update_one(
@@ -3776,93 +3299,9 @@ async def connect_businesses(business_id: str, business_type: str, x: int, y: in
             {"$set": {"connected_businesses": connections}}
         )
 
-@api_router.post("/businesses/collect/{business_id}")
+@api_router.post("/businesses/collect/{business_id}", include_in_schema=False)
 async def collect_income(business_id: str, current_user: User = Depends(get_current_user)):
-    """Collect accumulated resources from business (NOT money - resources go to warehouse)"""
-    business = await db.businesses.find_one({"id": business_id}, {"_id": 0})
-    
-    if not business:
-        raise HTTPException(status_code=404, detail="Business not found")
-    
-    # Check ownership using consistent user ID logic
-    user = await db.users.find_one({"id": current_user.id})
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
-    user_id = user.get("id", str(user.get("_id")))
-    
-    if business["owner"] != user_id and business["owner"] != current_user.wallet_address:
-        raise HTTPException(status_code=404, detail="Business not found")
-    
-    if business.get("building_progress", 100) < 100:
-        raise HTTPException(status_code=400, detail="Business still under construction")
-    
-    # Get business config
-    business_type = business.get("business_type")
-    config = BUSINESSES.get(business_type, {})
-    produces = config.get("produces", "")
-    production_rate = config.get("production_rate", 10)  # per hour
-    
-    # Calculate resources produced since last collection
-    last_collection = to_aware(business.get("last_collection")) or datetime.now(timezone.utc)
-    hours_passed = (datetime.now(timezone.utc) - last_collection).total_seconds() / 3600
-    
-    level = business.get("level", 1)
-    level_mult = LEVEL_CONFIG.get(level, {}).get("income_mult", 1.0)
-    
-    # Calculate actual production (resources, NOT money)
-    base_production = production_rate * hours_passed
-    actual_production = base_production * level_mult
-    
-    # Check warehouse capacity — use the SAME weighted calculation as /market/buy
-    # (sum of business storage capacities, tier-weighted usage) instead of the
-    # legacy `user.warehouse.capacity` field which no longer exists.
-    buyer_free_units = await _get_buyer_free_warehouse(user)
-    weight_per_unit = get_warehouse_weight(produces) or 1
-    max_collectible_units = buyer_free_units / weight_per_unit if weight_per_unit > 0 else 0
-    collected_resources = min(actual_production, max_collectible_units)
-    
-    if collected_resources <= 0:
-        raise HTTPException(status_code=400, detail="Склад заполнен! Продайте ресурсы или улучшите склад.")
-    available_space = buyer_free_units
-    
-    # Update business
-    await db.businesses.update_one(
-        {"id": business_id},
-        {"$set": {"last_collection": datetime.now(timezone.utc).isoformat()},
-         "$inc": {"xp": int(collected_resources * 2)}}
-    )
-    
-    # Add resources to user (NOT money!)
-    if produces and produces not in ("ton", "profit_ton"):
-        await db.users.update_one(
-            {"id": user_id},
-            {"$inc": {f"resources.{produces}": round(collected_resources, 2)}}
-        )
-    
-    # Check level up
-    business = await db.businesses.find_one({"id": business_id}, {"_id": 0})
-    new_level = 1
-    for level_num, config in sorted(LEVEL_CONFIG.items(), reverse=True):
-        if business.get("xp", 0) >= config["xp_required"]:
-            new_level = level_num
-            break
-    
-    if new_level > business.get("level", 1):
-        await db.businesses.update_one({"id": business_id}, {"$set": {"level": new_level}})
-    
-    quest_engine.fire(user.get("id") or current_user.id, "collect", 1)
-    return {
-        "collected_resource": produces,
-        "collected_amount": round(collected_resources, 2),
-        "hours_passed": round(hours_passed, 2),
-        "production_rate": production_rate,
-        "warehouse_space_left": round(available_space - collected_resources, 2),
-        "new_xp": business.get("xp", 0),
-        "level": new_level,
-        "message": f"Собрано {round(collected_resources, 2)} {produces} на склад"
-    }
+    raise HTTPException(status_code=410, detail="LEGACY_COLLECTION_DISABLED")
 
 # ==================== TRADE ROUTES ====================
 
@@ -4115,6 +3554,7 @@ class MarketListing(BaseModel):
 class BuyFromMarketRequest(BaseModel):
     listing_id: str
     amount: float
+    request_id: str
 
 async def _system_level0_price_ton(resource_type: str) -> float:
     """Fixed system price (TON/unit) for level-0 sellers — single rule in core/pricing.py."""
@@ -4173,72 +3613,11 @@ async def create_market_listing(data: MarketListing, current_user: User = Depend
     if business_produces != data.resource_type:
         raise HTTPException(status_code=400, detail=f"This business doesn't produce {data.resource_type}. It produces: {business_produces}")
     
-    # V4: Base = 1 slot per user-owned REAL business (tutorial businesses
-    # excluded); +1 per business whose active buff is "Торговый атташе"
-    # (trade_attache). v2.2: no min-1 — a user with zero real businesses
-    # can't create real market lots (tutorial lots go through the dedicated
-    # /api/tutorial/create-lot endpoint that bypasses this).
-    _trade_owner_keys = await resolve_owner_keys(db, user_id)
-    user_businesses = await db.businesses.find(
-        owner_businesses_query(_trade_owner_keys),
-        {"_id": 0, "id": 1, "patron_id": 1, "contract_id": 1, "contract_buff": 1, "tutorial": 1},
-    ).to_list(100)
-    real_businesses = [b for b in user_businesses if not b.get("tutorial")]
-    business_count = len(real_businesses)
-    trade_attache_bonus = 0
-    for biz in real_businesses:
-        contract_doc = None
-        if biz.get("contract_id"):
-            contract_doc = await db.contracts.find_one(
-                {"id": biz["contract_id"], "status": "active"}, {"_id": 0}
-            )
-        patron_doc = None
-        if biz.get("patron_id"):
-            patron_doc = await db.businesses.find_one({"id": biz["patron_id"]}, {"_id": 0})
-        buff = resolve_business_buff(biz, contract_doc, patron_doc)
-        if buff and buff.get("id") == "trade_attache":
-            trade_attache_bonus += 1
-    max_listings = business_count + trade_attache_bonus
-    # No-business players get exactly 1 selling slot.
-    if max_listings < 1:
-        max_listings = 1
-    existing_listings = await db.market_listings.count_documents({"seller_id": user_id, "status": "active"})
-    if existing_listings >= max_listings:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Лимит: {max_listings} активных листингов на продажу ресурсов. "
-                   "Снимите текущий листинг перед созданием нового."
-        )
-    
-    # Level-0 (free business) sellers set their own price like everybody (owner, 15 Nov 2026); the City Market still
-    # buys their lots only at the system price or cheaper (market_maker.run_buy_side).
-    # Проверяем минимальную цену (не ниже 50% от базовой).
-    if True:
-        base_price = RESOURCE_PRICES.get(data.resource_type, 0.01)
-        min_price = base_price * 0.5
-        if data.price_per_unit < min_price:
-            raise HTTPException(status_code=400, detail=f"Price too low. Minimum: {min_price} GRAM")
-    
-    listing = {
-        "id": str(uuid.uuid4()),
-        "seller_id": user_id,  # Use user_id instead of wallet_address
-        "seller_email": user.get("email"),
-        "seller_username": user.get("username") or current_user.display_name,
-        "business_id": data.business_id,
-        "resource_type": data.resource_type,
-        "amount": data.amount,
-        "price_per_unit": data.price_per_unit,
-        "total_price": data.amount * data.price_per_unit,
-        "status": "active",
-        "created_at": datetime.now(timezone.utc).isoformat()
-    }
-    
-    await db.market_listings.insert_one(listing.copy())
-    
-    logger.info(f"Market listing created: {data.amount} {data.resource_type} @ {data.price_per_unit} GRAM by {user.get('username')}")
-    
-    quest_engine.fire(current_user.id, "market_list", 1, unique=f"lot:{listing.get('id')}")
-    return {"status": "listed", "listing": listing}
+    if not data.amount.is_integer() or data.amount <= 0:
+        raise HTTPException(422, "Количество должно быть целым")
+    return await list_resource_for_sale(ResourceListingRequest(
+        resource_type=data.resource_type, amount=int(data.amount), price_per_unit=data.price_per_unit), current_user)
+
 
 async def _enrich_seller_usernames(listings, id_field: str = "seller_id", name_field: str = "seller_username"):
     """Resolve the *current* username from the users collection for denormalized
@@ -4287,15 +3666,24 @@ def market_analytics_city_id() -> str:
     return "CITY_MARKET"
 
 
+async def _notify_after_commit(fn, *args, **kwargs):
+    if atomic.active():
+        atomic.later(fn, *args, **kwargs)
+    else:
+        await fn(*args, **kwargs)
+
+
 async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buyer_filter: dict, amount: int,
                                   total_cost: float, _mkt_upd: dict, stock_after: Optional[dict], *,
-                                  buyer_wallet: Optional[str] = None, listing_id: Optional[str] = None) -> dict:
+                                  buyer_wallet: Optional[str] = None, listing_id: Optional[str] = None,
+                                  operation_id: Optional[str] = None) -> dict:
     """Everything after the buyer has paid for `amount` units of a player's lot: the buyer gets the units, the seller
     gets the money after the tier tax and his buffs (bonus / real by his business level), B2B yield, credit
     repayment, tax haven, referral split, treasury tax + ledger, history, analytics, quests, the City Market's
     bookkeeping, partner tasks and the seller's notice. Shared by «Купить лот» (/market/buy) and the order book
     (spot_market.py). `total_cost` is what the buyer paid in TON (units × the lot's price); `_mkt_upd` = {from_real,
     from_bonus} of that payment; `stock_after` = the lot after the units were taken (None: the caller updates it)."""
+    db = _trade_db()
     listing_id = listing_id or listing.get("id")
     # Налог с продавца — по тиру ресурса (Tier1→small_business_tax, Tier2→medium, Tier3→large)
     tax_settings = await db.admin_settings.find_one({"type": "tax_settings"}, {"_id": 0})
@@ -4309,39 +3697,42 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     tax_reduction = _buff_value_for(seller_buffs_all, "trade_tax_reduction", 0.0)
     license_mult = _buff_value_for(seller_buffs_all, "trade_fee_multiplier", 1.0)
     effective_tax_rate = max(0.0, tax_rate - tax_reduction)
-    seller_tax = total_cost * effective_tax_rate * license_mult
-    seller_receives = total_cost - seller_tax
+    fee_rate = min(number(1), number(effective_tax_rate) * number(license_mult))
+    seller_receives = number(total_cost) * (1 - fee_rate)
     
     # Find seller for balance update
     seller_filter = {"id": listing["seller_id"]}
     if listing.get("seller_email"):
         seller_filter = {"email": listing["seller_email"]}
 
-    # Добавляем купленные ресурсы покупателю
-    await db.users.update_one(
-        buyer_filter,
-        {"$inc": {f"resources.{listing['resource_type']}": amount}}
-    )
     
-    # Обновляем баланс продавца.
-    # Revenue routing: обычно на реальный balance_ton. НО если у продавца нет
-    # бизнесов вообще ИЛИ есть бизнес 0 уровня — зачисляем на bonus_balance.
+    # The seller eligibility rule may restrict proceeds to bonus. It never unlocks bonus as real.
     import zero_business as _zb
     _seller_ids = {listing.get("seller_id"), listing.get("seller_user_id"), listing.get("seller_email"), listing.get("seller_wallet")}
-    _seller_field = "bonus_balance" if await _zb.should_credit_bonus(db, _seller_ids) else "balance_ton"
-    await db.users.update_one(
-        seller_filter,
-        {"$inc": {_seller_field: seller_receives, "total_income": seller_receives}}
-    )
-
-    # B2B partner yield commission (credit the seller's B2B partner, if any)
-    try:
-        from b2b_partners import credit_yield
-        _sid = listing.get("seller_id") or listing.get("seller_user_id")
-        if _sid:
-            await credit_yield(db, _sid, seller_receives)
-    except Exception as _e:
-        logger.debug(f"b2b yield credit (resource sale) failed: {_e}")
+    bonus_only = await _zb.should_credit_bonus(db, _seller_ids)
+    if operation_id:
+        # Store the scoring policy with the trade. The settlement transaction supplies the actual real amount.
+        import season as _season
+        evidence = {"tx_type": "market_purchase", "status": "completed", "paid_real": total_cost,
+                    "buyer_id": buyer_id, "seller_id": listing["seller_id"], "resource_type": listing["resource_type"],
+                    "created_at": datetime.now(timezone.utc).isoformat()}
+        await _season.on_market(db, evidence)
+        result, _mkt_upd, split = await market_commit.purchase(
+            db, operation_id, listing, buyer, amount, total_cost, seller_receives, bonus_only, evidence.get("season_trade"))
+        if not split:
+            return result
+        seller_filter = {"id": listing["seller_id"]}
+    else:  # order book already holds the stock and funds
+        split = settle(_mkt_upd, seller_receives, bonus_only=bonus_only)
+        moved = await db.users.update_one(buyer_filter, {"$inc": {f"resources.{listing['resource_type']}": amount}})
+        if not moved.matched_count:
+            raise HTTPException(409, "buyer_missing")
+        if split.proceeds:
+            if not await credit_proceeds(db, seller_filter, split):
+                raise HTTPException(409, "seller_missing")
+    if _mkt_upd["from_bonus"]:
+        await market_commit.mark_bonus(db, buyer_id, listing["resource_type"], amount)
+    seller_receives, seller_tax = split.proceeds, split.fee
 
     # === CREDIT REPAYMENT: withhold seller's configured % per active credit ===
     # Runs *after* the seller is credited so we work off the post-tax income.
@@ -4349,7 +3740,7 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     credit_total_deducted, credit_details = await apply_credit_deduction(
         db,
         seller_id_for_credit,
-        seller_receives,
+        split.real,
         seller_wallet=listing.get("seller_wallet"),
         source="resource_sale",
         context={
@@ -4375,7 +3766,7 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
                 if active_contract:
                     # Frozen tax rate (fix #8); fallback to 10% for legacy contracts
                     rate = float(active_contract.get("tax_rate", 0.10) or 0.10)
-                    patron_share = round(seller_receives * rate, 6)
+                    patron_share = float(credit(max(0, split.real - credit_total_deducted) * rate))
                     # Fix #9: cap to available balance so we never push seller below 0
                     available = float(seller_user.get("balance_ton", 0) or 0)
                     if patron_share > available:
@@ -4383,7 +3774,9 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
                     if patron_share > 0:
                         patron_id = active_contract.get("patron_id")
                         # Deduct from seller, add to patron
-                        await db.users.update_one(seller_filter, {"$inc": {"balance_ton": -patron_share}})
+                        levy = await debit_user_split(seller_filter, patron_share, use_bonus=False)
+                        if not levy["ok"]:
+                            raise ValueError("patron_funds_unavailable")
                         await db.users.update_one(
                             {"$or": [{"id": patron_id}, {"wallet_address": patron_id}]},
                             {"$inc": {"balance_ton": patron_share}}
@@ -4432,8 +3825,12 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
                                 "description": f"Налоговая Гавань: +{round(patron_share*1000, 2)} $CITY от {seller_username or 'vassal'}",
                             })
                         except Exception as _tx_e:
+                            if atomic.active():
+                                raise
                             logger.warning(f"tax_haven tx-history insert failed: {_tx_e}")
     except Exception as e:
+        if atomic.active():
+            raise
         logger.error(f"Tax haven processing error: {e}")
     
     # Обновляем листинг — количество уже списано атомарно выше (stock_after).
@@ -4451,12 +3848,16 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
             {"$set": {"total_price": stock_after["amount"] * listing["price_per_unit"]}}
         )
     
-    # === REFERRAL SPLIT: divert 5% of the trade total to seller's referrer (if any) ===
+    # === REFERRAL SPLIT: divert 5% of the real-funded part to seller's referrer (if any) ===
     # Destination (real vs bonus balance) depends on the level of the seller's
     # SOURCE business (the one whose resource is sold) — see apply_referral_tax_split.
     _seller_ref_doc = await db.users.find_one(seller_filter, {"_id": 0, "id": 1, "referrerId": 1, "username": 1})
-    admin_tax, referral_amount, referrer_id, ref_to_bonus = await apply_referral_tax_split(
-        _seller_ref_doc, total_cost, seller_tax, listing.get("business_id"))
+    real_tax, referral_amount, referrer_id, ref_to_bonus = await apply_referral_tax_split(
+        _seller_ref_doc, _mkt_upd["from_real"], split.real_fee, listing.get("business_id"))
+    if real_tax and _seller_ref_doc:
+        from b2b_partners import credit_yield
+        await credit_yield(db, _seller_ref_doc["id"], split.real, real_tax, buyer_id)
+    admin_tax = round(real_tax + split.bonus_fee, 6)
     if referral_amount > 0 and referrer_id:
         # Track how much this seller contributed to their referrer (for the list UI).
         await db.users.update_one(seller_filter, {"$inc": {"contributedToReferrer": referral_amount}})
@@ -4475,12 +3876,21 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
                 "created_at": datetime.now(timezone.utc).isoformat(),
             })
         except Exception as _re:
+            if atomic.active():
+                raise
             logger.warning(f"referral tx insert failed: {_re}")
 
     try:
         import ledger as _ledger
-        await _ledger.record(db, "market_tax", admin_tax, real_ton=_ledger.real_part(total_cost, _mkt_upd.get("from_real"), admin_tax), user_id=buyer_id, ref=listing_id, note=f"{amount} {listing.get('resource_type', '')}")
+        await _ledger.record(db, "market_tax", admin_tax, real_ton=real_tax, user_id=buyer_id, ref=operation_id or listing_id,
+                             note=f"{amount} {listing.get('resource_type', '')}",
+                             breakdown={"gross": total_cost, "funded_real": _mkt_upd["from_real"],
+                                        "real_fee": split.real_fee, "bonus_fee": split.bonus_fee,
+                                        "commission": referral_amount, "referrer": referrer_id,
+                                        "destination": "bonus" if ref_to_bonus else "real"})
     except Exception:
+        if atomic.active():
+            raise
         pass
     # Налог в казну (за вычетом реферальной доли).
     # Также пишем в resource_sales_tax / resource_sales_count — именно эти поля
@@ -4499,27 +3909,18 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     # Записываем транзакцию (buyer_id/seller_id always set so history endpoint matches
     # both email- and wallet-authenticated users).
     seller_net_after_credit = round(seller_receives - credit_total_deducted, 6)
-    tx = {
-        "id": str(uuid.uuid4()),
-        "tx_type": "market_purchase",
-        "from_address": (buyer_wallet or buyer_id),
-        "to_address": listing["seller_id"],
-        "buyer_id": buyer_id,
-        "seller_id": listing["seller_id"],
-        "amount_ton": total_cost,
-        "tax": seller_tax,
-        "credit_deducted": credit_total_deducted,  # auto-paid to active credits
-        "seller_net_after_credit": seller_net_after_credit,
-        "resource_type": listing["resource_type"],
-        "resource_amount": amount,
-        "listing_id": listing_id,
-        "status": "completed",
-        "created_at": datetime.now(timezone.utc).isoformat()
-    }
-    await db.transactions.insert_one(tx)
-    if not listing.get("tutorial"):                     # the season: points to the buyer and a player seller
-        import season as _season
-        _season.on_market_bg(tx["id"], buyer_id, listing["seller_id"], total_cost, _mkt_upd.get("from_real"))
+    if not operation_id:
+        tx = market_commit.receipt(listing, buyer_id, buyer_wallet, amount, total_cost, _mkt_upd, split, str(uuid.uuid4()))
+        tx.update(credit_deducted=credit_total_deducted, seller_net_after_credit=seller_net_after_credit)
+        if not listing.get("tutorial"):
+            try:
+                import season as _season
+                await _season.on_market(db, tx)
+            except Exception:
+                if atomic.active():
+                    raise
+                logger.exception("Season evidence unavailable for receipt %s", tx["id"])
+        await db.transactions.insert_one(tx)
     if not listing.get("tutorial"):
         try:
             import market_analytics as _mka
@@ -4534,17 +3935,19 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     logger.info(f"Market purchase: {amount} {listing['resource_type']} for {total_cost} GRAM")
     # Daily activity: buyer bought units (seller is credited at listing time).
     await bump_daily_trade(buyer_id, bought=amount)
-    quest_engine.fire_sale(listing.get("seller_id"), buyer_id, amount, ton=total_cost, earned=seller_receives)
+    atomic.later(quest_engine.fire_sale, listing.get("seller_id"), buyer_id, amount, ton=total_cost, earned=seller_receives)
     if listing.get("seller_id") == market_maker.CITY_MARKET_ID:
         try:
             await market_maker.on_player_bought(db, listing, amount, total_cost, buyer_id)
         except Exception as _mm_e:
+            if atomic.active():
+                raise
             logger.warning(f"city market sell bookkeeping failed: {_mm_e}")
     
     # Partner task tracking: a P2P market purchase may complete partner conditions.
     try:
         from routes.partner_programs import check_partner_conditions
-        await check_partner_conditions(db, buyer_id)
+        await _notify_after_commit(check_partner_conditions, db, buyer_id)
     except Exception as _e:
         logger.debug(f"check_partner_conditions (market purchase) failed: {_e}")
     
@@ -4553,7 +3956,7 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
         from core.sale_notify import notify_sale
         seller_doc = await find_user(db, listing.get("seller_id"))
         if seller_doc:
-            await notify_sale(
+            await _notify_after_commit(notify_sale,
                 db, seller_doc, city=False, buyer_name=buyer.get("username") or buyer.get("display_name"),
                 amount=amount, resource=listing["resource_type"], gross_ton=total_cost,
                 net_ton=seller_net_after_credit, credit_ton=credit_total_deducted,
@@ -4569,6 +3972,13 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
         await _spot.record_trade(db, listing, buyer_id, amount, total_cost)
     except Exception as _tt_e:
         logger.debug(f"trade tape: {_tt_e}")
+    if operation_id:
+        result.update(credit_deducted=credit_total_deducted, seller_net_after_credit=seller_net_after_credit,
+                      credit_details=credit_details, post_sale="processed")
+        await db.transactions.update_one({"_id": operation_id}, {"$set": {
+            "credit_deducted": credit_total_deducted, "seller_net_after_credit": seller_net_after_credit,
+            "buyer_receipt": result}})
+        return result
     return {"seller_receives": seller_receives, "seller_tax": seller_tax, "credit_total_deducted": credit_total_deducted,
             "credit_details": credit_details}
 
@@ -4576,11 +3986,25 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
 @api_router.post("/market/buy")
 async def buy_from_market(data: BuyFromMarketRequest, current_user: User = Depends(get_current_user)):
     """Купить ресурсы с рынка"""
+    op = market_commit.operation(current_user.id, data.request_id)
+    previous = await market_commit.previous(db, op, data.listing_id, data.amount)
+    if previous:
+        return previous
+    try:
+        return await _buy_once(data, current_user, op)
+    except Exception:
+        committed = await market_commit.previous(db, op, data.listing_id, data.amount)
+        if not committed:
+            raise
+        return committed
+
+
+async def _buy_once(data, current_user, op):
+    db = _trade_db()
     listing = await db.market_listings.find_one({"id": data.listing_id, "status": "active"}, {"_id": 0})
-    
     if not listing:
         raise HTTPException(status_code=404, detail="Listing not found or no longer active")
-    
+
     # Get buyer from database
     buyer = await db.users.find_one({"id": current_user.id}, {"_id": 0})   # by id: Telegram-only players have no wallet / email
     
@@ -4623,127 +4047,27 @@ async def buy_from_market(data: BuyFromMarketRequest, current_user: User = Depen
                 f"нужно: {needed_weight}. Можно купить максимум: {max_buyable}"
             ),
         )
-    
-    # Рассчитываем стоимость
-    total_cost = data.amount * listing["price_per_unit"]
-    
-    # Проверяем баланс покупателя: бонусные средства + доступные реальные
-    # (исключая заморозку по контрактам). Ресурсы можно покупать за бонусы.
-    from core.balance import total_available_ton as _tat
+
+    if listing.get("tutorial"):
+        raise HTTPException(409, "tutorial_listing")
+    await market_commit.validate_price(db, resource_type, listing["price_per_unit"])
+    total_cost = float(number(data.amount) * number(listing["price_per_unit"]))
+
+    # Проверяем доступные средства с учётом тендеров.
     if (await _tat_live(buyer)) + 1e-9 < total_cost:
         raise await _insufficient_funds(buyer, total_cost)
     
-    # Налог с продавца — по тиру ресурса (Tier1→small_business_tax, Tier2→medium, Tier3→large)
-    tax_settings = await db.admin_settings.find_one({"type": "tax_settings"}, {"_id": 0})
-    resource_info = RESOURCE_TYPES.get(listing.get("resource_type", ""), {})
-    resource_tier = resource_info.get("tier", 1)
-    tax_rate = await get_business_sale_tax_rate(tax_settings, resource_tier)
-    # Seller buffs: Оффшорная зона (patron, trade_tax_reduction, additive pp) +
-    # Лицензия оптовика (resource, trade_fee_multiplier, multiplicative).
-    # Offshore zone subtracts percentage points from tax_rate; license multiplies the remaining tax.
-    seller_buffs_all = await get_user_active_buffs_all(listing["seller_id"])
-    tax_reduction = _buff_value_for(seller_buffs_all, "trade_tax_reduction", 0.0)
-    license_mult = _buff_value_for(seller_buffs_all, "trade_fee_multiplier", 1.0)
-    effective_tax_rate = max(0.0, tax_rate - tax_reduction)
-    seller_tax = total_cost * effective_tax_rate * license_mult
-    seller_receives = total_cost - seller_tax
-    
-    # Find seller for balance update
-    seller_filter = {"id": listing["seller_id"]}
-    if listing.get("seller_email"):
-        seller_filter = {"email": listing["seller_email"]}
-    
-    # ── Race-safe stock claim (atomic): the first buyer wins the units. If two
-    # buyers hit at the same moment and there isn't enough for the requested
-    # amount, the later one gets RESOURCE_UNAVAILABLE and must refresh. ──
-    _stock = await db.market_listings.find_one_and_update(
-        {"id": data.listing_id, "status": "active", "amount": {"$gte": data.amount}},
-        {"$inc": {"amount": -data.amount}},
-        return_document=ReturnDocument.AFTER,
-    )
-    if not _stock:
-        raise HTTPException(status_code=409, detail="RESOURCE_UNAVAILABLE")
+    return await atomic.run(db, lambda _: _settle_market_purchase(
+        listing, buyer, buyer_id, {"id": buyer_id}, int(data.amount), total_cost, None, None,
+        buyer_wallet=current_user.wallet_address, listing_id=data.listing_id, operation_id=op))
 
-    # Обновляем баланс покупателя: сначала списываем бонусные средства, затем
-    # реальные (заморозка учтена в pre-check выше). Так игрок может покупать
-    # ресурсы за бонусный баланс.
-    buyer_filter = {"email": buyer.get("email")} if buyer.get("email") else {"id": buyer_id}
-    try:
-        _mkt_upd = await debit_user_split(buyer_filter, total_cost)
-    except Exception:
-        # DB error while debiting: give the reserved units back before failing,
-        # otherwise the seller's lot silently shrinks without a sale.
-        await db.market_listings.update_one(
-            {"id": data.listing_id},
-            {"$inc": {"amount": data.amount}, "$set": {"status": "active"}},
-        )
-        raise
-    if not _mkt_upd.get("ok"):
-        # roll back the atomic stock claim so the units aren't lost
-        await db.market_listings.update_one(
-            {"id": data.listing_id},
-            {"$inc": {"amount": data.amount}, "$set": {"status": "active"}},
-        )
-        raise await _insufficient_funds(buyer, total_cost)
-    
-    _settled = await _settle_market_purchase(listing, buyer, buyer_id, buyer_filter, int(data.amount), total_cost, _mkt_upd,
-                                             _stock, buyer_wallet=current_user.wallet_address, listing_id=data.listing_id)
-    seller_receives, seller_tax = _settled["seller_receives"], _settled["seller_tax"]
-    credit_total_deducted, credit_details = _settled["credit_total_deducted"], _settled["credit_details"]
-
-    # Get updated buyer balance
-    updated_buyer = await db.users.find_one(buyer_filter, {"_id": 0, "balance_ton": 1, "bonus_balance": 1})
-    
-    return {
-        "status": "purchased",
-        "paid_from_bonus": _mkt_upd.get("from_bonus", 0.0),
-        "paid_from_real": _mkt_upd.get("from_real", 0.0),
-        "new_bonus_balance": (updated_buyer or {}).get("bonus_balance", 0),
-        "amount": data.amount,
-        "resource_type": listing["resource_type"],
-        "total_paid": total_cost,
-        "seller_received": seller_receives,
-        "seller_net_after_credit": round(seller_receives - credit_total_deducted, 6),
-        "credit_deducted": credit_total_deducted,
-        "credit_details": credit_details,
-        "tax": seller_tax,
-        "new_balance": updated_buyer.get("balance_ton", 0) if updated_buyer else None
-    }
 
 @api_router.delete("/market/listing/{listing_id}")
 async def cancel_market_listing(listing_id: str, current_user: User = Depends(get_current_user)):
-    """Отменить свой листинг и вернуть ресурсы"""
-    listing = await db.market_listings.find_one({"id": listing_id, "status": "active"}, {"_id": 0})
-    
-    if not listing:
-        raise HTTPException(status_code=404, detail="Listing not found")
-    
-    # Get user from database (support both wallet and email auth)
-    user = await db.users.find_one({"id": current_user.id}, {"_id": 0})   # by id: Telegram-only players have no wallet / email
-    if not user:
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
-    user_id = user.get("id", str(user.get("_id")))
-    
-    # Check ownership
-    if listing.get("seller_id") != user_id and listing.get("seller_email") != user.get("email"):
-        raise HTTPException(status_code=403, detail="Not your listing")
-    
-    # Return resources to user's global resources (listings from /market/list-resource deduct from user.resources)
-    resource_type = listing.get("resource_type")
-    amount = listing.get("amount", 0)
-    if resource_type and amount > 0:
-        await db.users.update_one(
-            get_user_filter(user),
-            {"$inc": {f"resources.{resource_type}": amount}}
-        )
-    
-    await db.market_listings.update_one(
-        {"id": listing_id},
-        {"$set": {"status": "cancelled", "cancelled_at": datetime.now(timezone.utc).isoformat()}}
-    )
-    
-    return {"status": "cancelled", "listing_id": listing_id}
+    from core.lot_returns import cancel
+    receipt, _ = await cancel(db, listing_id, current_user.id)
+    return {"status": "cancelled", "listing_id": listing_id, "returned": receipt["amount"]}
+
 
 @api_router.get("/market/my-listings")
 async def get_my_listings(current_user: User = Depends(get_current_user)):
@@ -5792,7 +5116,10 @@ async def patron_reject_contract(contract_id: str, current_user: User = Depends(
 
 @api_router.post("/contracts/{contract_id}/cancel")
 async def patron_cancel_contract(contract_id: str, current_user: User = Depends(get_current_user)):
-    """Cancel a contract. Either side pays a fixed fee = duration_days * 100 $CITY."""
+    return await atomic.run(db, lambda store: _cancel_patron(store, contract_id, current_user))
+
+
+async def _cancel_patron(db, contract_id, current_user):
     ui = await get_user_identifiers(current_user)
     contract = await db.contracts.find_one({"id": contract_id}, {"_id": 0})
     if not contract:
@@ -5837,15 +5164,16 @@ async def patron_cancel_contract(contract_id: str, current_user: User = Depends(
                 status_code=400,
                 detail=f"Недостаточно $CITY для расторжения. Нужно {penalty_amount} $CITY (срок {duration_days} дн. × 100)."
             )
-        # Charge canceller, pay counterparty
-        await db.users.update_one(
-            {"$or": [{"id": canceller_user_id_or_wallet}, {"wallet_address": canceller_user_id_or_wallet}]},
-            {"$inc": {"balance_ton": -penalty_amount / 1000}}
-        )
-        await db.users.update_one(
+        paid = await debit_user_split({"$or": [{"id": canceller_user_id_or_wallet},
+                                      {"wallet_address": canceller_user_id_or_wallet}]},
+                                      penalty_amount / 1000, use_bonus=False)
+        if not paid["ok"]:
+            raise HTTPException(409, "insufficient_available_balance")
+        credited = await db.users.update_one(
             {"$or": [{"id": counterparty_user_id_or_wallet}, {"wallet_address": counterparty_user_id_or_wallet}]},
-            {"$inc": {"balance_ton": penalty_amount / 1000}}
-        )
+            {"$inc": {"balance_ton": paid["from_real"]}})
+        if not credited.matched_count:
+            raise HTTPException(409, "counterparty_missing")
 
     # Detach buff/contract from vassal's business — patron_id stays (patron change has 7-day cooldown rule)
     biz_unset = {"contract_buff": "", "contract_id": ""}
@@ -6517,6 +5845,7 @@ NO_BUSINESS_LOT_CAP = 30   # a player without a (non-tutorial) business: at most
 @api_router.post("/market/list-resource")
 async def list_resource_for_sale(data: ResourceListingRequest, current_user: User = Depends(get_current_user)):
     """Выставить ресурсы на продажу (из ресурсов пользователя)"""
+    db = _trade_db()
     # Tutorial-reward variants (`<res>_tutorial`) are never sellable.
     if isinstance(data.resource_type, str) and data.resource_type.endswith("_tutorial"):
         raise HTTPException(
@@ -6641,13 +5970,8 @@ async def list_resource_for_sale(data: ResourceListingRequest, current_user: Use
     except Exception as e:
         logger.warning(f"list-resource attribution failed: {e}")
         attributed_biz_id = None
-    
-    # Deduct resources from user (they remain "on listing" — still occupy warehouse slots
-    # via active-listing aggregation in /my/businesses, but no longer show on business page).
-    await db.users.update_one(
-        get_user_filter(user),
-        {"$inc": {f"resources.{data.resource_type}": -amount}}
-    )
+
+    await market_commit.validate_price(db, data.resource_type, price)
 
     # Create listing
     listing = {
@@ -6660,13 +5984,13 @@ async def list_resource_for_sale(data: ResourceListingRequest, current_user: Use
         "amount": amount,
         "initial_amount": amount,                 # the order book shows how much of the order is filled
         "price_per_unit": price,
-        "total_price": round(amount * price, 2),
+        "total_price": round(amount * price, 9),
         "status": "active",
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     
-    await db.market_listings.insert_one(listing.copy())
-    
+    await market_commit.list_stock(db, listing, max_listings)
+
     logger.info(f"Resource listing created: {amount} {data.resource_type} @ {price} GRAM by {user.get('username')}")
     # Daily activity: listing resources for sale counts as the seller's sell action.
     await bump_daily_trade(user, sold=amount)
@@ -6686,43 +6010,10 @@ async def list_resource_for_sale(data: ResourceListingRequest, current_user: Use
 
 @api_router.post("/market/cancel/{listing_id}")
 async def cancel_listing(listing_id: str, current_user: User = Depends(get_current_user)):
-    """Отменить листинг и вернуть ресурсы"""
-    listing = await db.market_listings.find_one({"id": listing_id, "status": "active"}, {"_id": 0})
-    
-    if not listing:
-        raise HTTPException(status_code=404, detail="Listing not found")
-    
-    # Get user
-    user = await db.users.find_one({"id": current_user.id}, {"_id": 0})   # by id: Telegram-only players have no wallet / email
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
-    user_id = user.get("id", str(user.get("_id")))
-    
-    # Check ownership
-    if listing.get("seller_id") != user_id and listing.get("seller_email") != user.get("email"):
-        raise HTTPException(status_code=403, detail="Not your listing")
-    
-    # Take the lot off sale FIRST, atomically, and return what is really left at that moment: a buyer (or the City
-    # Market) taking units in the same second can no longer leave the seller with both the resources and the money.
-    from pymongo import ReturnDocument as _RD
-    before = await db.market_listings.find_one_and_update(
-        {"id": listing_id, "status": "active"},
-        {"$set": {"status": "cancelled", "cancelled_at": datetime.now(timezone.utc).isoformat()}},
-        return_document=_RD.BEFORE,
-    )
-    if not before:
-        raise HTTPException(status_code=409, detail=await _lot_text("gone", user))
-    resource_type = before.get("resource_type")
-    amount = int(before.get("amount", 0) or 0)
-    if resource_type and amount > 0:
-        await db.users.update_one(
-            get_user_filter(user),
-            {"$inc": {f"resources.{resource_type}": amount}}
-        )
-    
-    return {"status": "cancelled", "listing_id": listing_id, "returned": amount}
+    db = _trade_db()
+    from core.lot_returns import cancel
+    receipt, _ = await cancel(db, listing_id, current_user.id)
+    return {"status": "cancelled", "listing_id": listing_id, "returned": receipt["amount"]}
 
 
 class ListingEditRequest(BaseModel):
@@ -6766,6 +6057,7 @@ async def edit_listing(listing_id: str, data: ListingEditRequest, current_user: 
             raise HTTPException(status_code=400, detail="Слишком низкая цена")
     else:
         price = float(lot.get("price_per_unit") or 0)
+    await market_commit.validate_price(db, res, price)
 
     if amount > NO_BUSINESS_LOT_CAP:
         _eb = await db.businesses.count_documents({**owner_businesses_query(await resolve_owner_keys(db, uid)),
@@ -6837,7 +6129,13 @@ class BuyLandRequest(BaseModel):
 
 @api_router.post("/market/land/list")
 async def create_land_listing(data: LandListingRequest, current_user: User = Depends(get_current_user)):
-    """Выставить участок земли на продажу"""
+    return await atomic.run(db, lambda store: _list_land(store, data, current_user))
+
+
+async def _list_land(db, data, current_user):
+    import math
+    if not math.isfinite(data.price) or data.price <= 0 or round(data.price, 6) != data.price:
+        raise HTTPException(422, "invalid_listing_price")
     # Получаем участок
     plot = await db.plots.find_one({"id": data.plot_id}, {"_id": 0})
     
@@ -6848,7 +6146,7 @@ async def create_land_listing(data: LandListingRequest, current_user: User = Dep
     user = await db.users.find_one({"id": current_user.id}, {"_id": 0})
     user_id = user.get("id", str(user.get("_id")))
     
-    if plot.get("owner") != user_id and plot.get("owner") != current_user.wallet_address:
+    if not plot.get("owner") or plot["owner"] not in (user_id, current_user.wallet_address):
         raise HTTPException(status_code=403, detail="You don't own this plot")
     
     # Проверяем что участок не уже на продаже
@@ -6899,6 +6197,8 @@ async def create_land_listing(data: LandListingRequest, current_user: User = Dep
     
     business_info = None
     if business:
+        if await db.credits.find_one({"collateral_business_id":business.get("id"),"status":{"$in":loan_funding.OPEN}}):
+            raise HTTPException(409, "collateral_pledged")
         # Считаем связи
         connections_count = len(business.get("connected_businesses", []))
         business_info = {
@@ -6920,6 +6220,7 @@ async def create_land_listing(data: LandListingRequest, current_user: User = Dep
         "seller_username": user.get("username") or user.get("display_name", "Anonymous"),
         "original_price": plot.get("price", 0),
         "price": data.price,
+        "business_id": (business or {}).get("id"),
         "business": business_info,
         "status": "active",
         "created_at": datetime.now(timezone.utc).isoformat()
@@ -6987,6 +6288,11 @@ async def get_land_listings(city_id: str = None, sort_by: str = "price", has_bus
 
 @api_router.post("/market/land/buy")
 async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depends(get_current_user)):
+    return await atomic.once(db, "land_sale", current_user.id, data.listing_id, {"listing": data.listing_id},
+                             lambda store, op: _buy_land(store, data, current_user))
+
+
+async def _buy_land(db, data, current_user):
     """Купить участок земли с маркетплейса"""
     listing = await db.land_listings.find_one({"id": data.listing_id, "status": "active"}, {"_id": 0})
     
@@ -6994,10 +6300,7 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
         raise HTTPException(status_code=404, detail="Listing not found or no longer active")
     
     # Check if buyer is trying to buy their own listing (compare by user ID)
-    buyer = await db.users.find_one({"$or": [
-        {"wallet_address": current_user.wallet_address} if current_user.wallet_address else {"_id": None},
-        {"id": current_user.id}
-    ]}, {"_id": 0})
+    buyer = await db.users.find_one({"id": current_user.id}, {"_id": 0})
     
     if not buyer:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
@@ -7026,13 +6329,8 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
         )
         if not _claim:
             raise HTTPException(status_code=409, detail="LISTING_SOLD")
-        _upd_b = await db.users.find_one_and_update(
-            {"id": buyer_id, "balance_ton": {"$gte": price}},
-            {"$inc": {"balance_ton": -price}},
-            return_document=ReturnDocument.AFTER,
-            projection={"_id": 0, "balance_ton": 1},
-        )
-        if not _upd_b:
+        _upd_b = await debit_user_split({"id": buyer_id}, price, use_bonus=False)
+        if not _upd_b["ok"]:
             await db.land_listings.update_one({"id": data.listing_id}, {"$set": {"status": "active"}})
             raise HTTPException(status_code=400, detail="Недостаточно средств")
         biz_id = listing.get("business_id")
@@ -7043,7 +6341,7 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
             {"id": biz_id, "level": 0},
             {"$set": {"owner": buyer_id, "owner_wallet": current_user.wallet_address,
                       "owner_username": buyer.get("username"), "level": 1, "on_sale": False},
-             "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "lease_ton_bonus": ""}},
+             "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "lease_ton_bonus": "", "zero_trial": ""}},
         )
         if not biz:
             await db.users.update_one({"id": buyer_id}, {"$inc": {"balance_ton": price}})
@@ -7058,6 +6356,8 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
         try:
             await _zb.clawback_lease_bonus(db, old_owner_id, biz)
         except Exception:
+            if atomic.active():
+                raise
             pass
         from business_config import get_storage_capacity as _gsc
         await db.businesses.update_one(
@@ -7065,7 +6365,7 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
             {"$set": {"owner": buyer_id, "owner_wallet": current_user.wallet_address,
                       "owner_username": buyer.get("username"), "level": 1,
                       "storage.items": {}, "storage.capacity": _gsc(biz.get("business_type"), 1), "on_sale": False},
-             "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "lease_ton_bonus": ""}}
+             "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "lease_ton_bonus": "", "zero_trial": ""}}
         )
         await db.plots.update_one(
             {"id": listing.get("plot_id")},
@@ -7091,12 +6391,20 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
             import ledger as _ledger
             await _ledger.record(db, "zero_business", price, user_id=buyer_id, ref=biz_id, note="Выкуп бизнеса уровня 0")
         except Exception:
+            if atomic.active():
+                raise
             pass
         await db.land_listings.update_one(
             {"id": data.listing_id},
             {"$set": {"status": "sold", "buyer_id": buyer_id, "sold_at": datetime.now(timezone.utc).isoformat()}},
         )
-        await _zb.notify_zero_bought(db, old_owner, uuid, datetime, timezone, manager)
+        await db.transactions.insert_one({
+            "id": str(uuid.uuid4()), "user_id": buyer_id, "business_id": biz_id,
+            "type": "business_purchase", "amount_ton": price, "amount": -price,
+            "listing_id": data.listing_id, **referral_purchase(_upd_b, "buyout"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
+        await _notify_after_commit(_zb.notify_zero_bought, db, old_owner, uuid, datetime, timezone, manager)
         return {"status": "purchased", "plot_id": listing.get("plot_id"),
                 "total_paid": price, "level": 1, "is_zero_business": True,
                 "new_balance": _upd_b.get("balance_ton", 0)}
@@ -7179,6 +6487,9 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
                     detail="Покупка бизнеса за бонусные средства доступна только игрокам, у которых есть хотя бы один бизнес 1 уровня. Пополните реальный баланс или прокачайте бизнес до 1 уровня.",
                 )
 
+    # A defaulted loan must not be extinguished using promotional funds.
+    if listing.get("is_seized") and listing.get("seizure_reason") == "credit_default":
+        allow_bonus = False
     # ── Race-safe: claim the listing atomically (active→processing) FIRST so two
     # buyers can't both purchase the same plot/business. Loser gets LISTING_SOLD. ──
     _land_claim = await db.land_listings.find_one_and_update(
@@ -7189,11 +6500,29 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
         raise HTTPException(status_code=409, detail="LISTING_SOLD")
     # Обновляем баланс покупателя (по id). Atomic compare-and-set.
     # use_bonus зависит от правила выше: без бизнеса 1 ур. бонус не тратится.
-    _upd_buyer = await debit_user_split({"id": buyer_id}, listing["price"], use_bonus=allow_bonus)
+    financed = None
+    held = 0
+    if listing.get("seizure_reason") == "credit_default" and listing.get("credit_id"):
+        financed = await db.credits.find_one({"id":listing["credit_id"], "contract_version":2})
+        if financed:
+            if financed["status"] != "defaulted" or financed.get("seized_listing_id") != data.listing_id:
+                raise HTTPException(409,"seized_loan_changed")
+            held = min(financed["remaining"], settle({"from_real":listing["price"],"from_bonus":0}, seller_receives).real)
+            if held:
+                await loan_funding.collect(db, financed, held, datetime.now(timezone.utc).isoformat(), "collateral", payer=buyer_id)
+    to_charge = float(number(listing["price"]) - number(held))
+    if to_charge:
+        _upd_buyer = await debit_user_split({"id": buyer_id}, to_charge, use_bonus=allow_bonus)
+    else:
+        _upd_buyer = {"ok":True,"from_real":0,"from_bonus":0,"balance_ton":(await db.users.find_one({"id":buyer_id}))["balance_ton"]}
+    if held and _upd_buyer.get("ok"):
+        _upd_buyer["from_real"] = listing["price"]
     if not _upd_buyer.get("ok"):
         await db.land_listings.update_one({"id": data.listing_id}, {"$set": {"status": "active"}})
         raise await _insufficient_funds(buyer, listing["price"])
     new_buyer_balance = _upd_buyer.get("balance_ton", 0)
+    split = settle(_upd_buyer, seller_receives)
+    seller_receives, seller_tax = split.proceeds, split.fee
     
     # Обновляем баланс продавца (по seller_id или seller_user_id).
     # For a SEIZED business the marketplace seller is "GRAM CITY"; the sale
@@ -7222,14 +6551,19 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
                     import ledger as _ledger
                     await _ledger.record(db, "seized_business", state_share, real_ton=_ledger.real_part(listing["price"], _upd_buyer.get("from_real"), state_share), user_id=buyer_id, ref=data.listing_id)
                 except Exception:
+                    if atomic.active():
+                        raise
                     pass
             if former_owner_id and owner_share > 0:
                 await db.users.update_one(
                     {"$or": [{"id": former_owner_id}, {"wallet_address": former_owner_id}]},
-                    {"$inc": {"balance_ton": owner_share, "total_income": owner_share}},
+                    {"$inc": settle(_upd_buyer, owner_share).increments()},
                 )
         else:
-            if seizure_reason == "credit_default" and listing.get("credit_id"):
+            if financed:
+                seizure_debt_repaid = held
+                proceeds = round(proceeds - held, 6)
+            elif seizure_reason == "credit_default" and listing.get("credit_id"):
                 _cr = await db.credits.find_one({"id": listing["credit_id"]}, {"_id": 0})
                 if _cr:
                     remaining = float(_cr.get("remaining", 0) or 0)
@@ -7245,22 +6579,15 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
             if former_owner_id and proceeds > 0:
                 await db.users.update_one(
                     {"$or": [{"id": former_owner_id}, {"wallet_address": former_owner_id}]},
-                    {"$inc": {"balance_ton": proceeds, "total_income": proceeds}},
+                    {"$inc": settle(_upd_buyer, proceeds).increments()},
                 )
     else:
-        if seller_id:
-            await db.users.update_one(
-                {"$or": [{"id": seller_id}, {"wallet_address": seller_id}]},
-                {"$inc": {"balance_ton": seller_receives, "total_income": seller_receives}}
-            )
+        if not seller_id or not await credit_proceeds(db, {"$or": [{"id": seller_id}, {"wallet_address": seller_id}]}, split):
+            raise HTTPException(409, "seller_missing")
 
-    # B2B partner yield commission (credit the seller's B2B partner, if any)
-    try:
+    if not is_seized_listing and split.real_fee:
         from b2b_partners import credit_yield
-        if seller_id:
-            await credit_yield(db, seller_id, seller_receives)
-    except Exception as _e:
-        logger.debug(f"b2b yield credit (business/plot sale) failed: {_e}")
+        await credit_yield(db, seller_id, split.real, split.real_fee, buyer_id)
 
     # === CREDIT REPAYMENT: withhold seller's configured % from this sale ===
     # Skipped for seized listings — their proceeds/debt were handled above.
@@ -7270,7 +6597,7 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
         credit_total_deducted, credit_details = await apply_credit_deduction(
         db,
         seller_id,
-        seller_receives,
+        split.real,
         seller_wallet=listing.get("seller_wallet"),
         source="business_sale" if has_business else "land_sale",
         context={
@@ -7283,8 +6610,14 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
     )
     
     # Передаём владение участком
-    await db.plots.update_one(
-        {"id": listing.get("plot_id")},
+    if not listing.get("plot_id"):
+        raise HTTPException(409, "plot_missing")
+    plot_filter = {"id": listing["plot_id"]}
+    if not is_seized_listing:
+        owners = [x for x in (seller_id, listing.get("seller_wallet"), listing.get("seller_user_id")) if x]
+        plot_filter.update(owner={"$in": owners}, listing_id=data.listing_id, on_sale=True)
+    transferred = await db.plots.update_one(
+        plot_filter,
         {"$set": {
             "owner": buyer_id,
             "owner_username": buyer.get("username"),
@@ -7295,6 +6628,8 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
         "$unset": {"on_sale": "", "listing_id": ""}}
     )
     
+    if not transferred.matched_count:
+        raise HTTPException(409, "plot_missing")
     # Если есть бизнес - передаём его тоже
     if listing.get("business"):
         plot_city_id = listing.get("city_id") or listing.get("island_id") or "ton_island"
@@ -7335,11 +6670,16 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
         ]
         if listing.get("business_id"):
             _biz_match_or.append({"id": listing.get("business_id")})
-        await db.businesses.update_one(
-            {"$or": _biz_match_or},
+        business_filter = {"id": listing["business_id"]} if listing.get("business_id") else {"$or": _biz_match_or}
+        if not is_seized_listing:
+            business_filter.update(owner={"$in": owners}, listing_id=data.listing_id)
+        moved_business = await db.businesses.update_one(
+            business_filter,
             {"$set": _biz_set, "$unset": _biz_unset}
         )
-    
+        if not moved_business.matched_count:
+            raise HTTPException(409, "business_missing")
+
     # Закрываем листинг
     await db.land_listings.update_one(
         {"id": data.listing_id},
@@ -7359,8 +6699,10 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
     )
     try:
         import ledger as _ledger
-        await _ledger.record(db, "land_market_tax", seller_tax, real_ton=_ledger.real_part(listing["price"], _upd_buyer.get("from_real"), seller_tax), user_id=buyer_id, ref=data.listing_id)
+        await _ledger.record(db, "land_market_tax", seller_tax, real_ton=split.real_fee, user_id=buyer_id, ref=data.listing_id)
     except Exception:
+        if atomic.active():
+            raise
         pass
     
     # Получаем city_name как строку (может быть объектом с en/ru)
@@ -7387,9 +6729,13 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
     tx = {
         "id": str(uuid.uuid4()),
         "type": tx_type_buyer,
+        "business_id": listing.get("business_id"),
+        "paid_real": _upd_buyer["from_real"], "paid_bonus": _upd_buyer["from_bonus"],
+        "tax_real": split.real_fee, "tax_bonus": split.bonus_fee,
+        **referral_purchase(_upd_buyer, "resale"),
         "user_id": buyer_id,
         "from_user_id": buyer_id,
-        "to_user_id": listing["seller_id"],
+        "to_user_id": seller_id,
         "from_address": current_user.wallet_address,
         "to_address": listing.get("seller_wallet"),
         "amount": -listing["price"],  # Negative - buyer spent money
@@ -7408,9 +6754,9 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
     seller_tx = {
         "id": str(uuid.uuid4()),
         "type": tx_type_seller,
-        "user_id": listing["seller_id"],
+        "user_id": seller_id,
         "from_user_id": buyer_id,
-        "to_user_id": listing["seller_id"],
+        "to_user_id": seller_id,
         "amount": seller_receives,  # Positive - seller received money
         "amount_ton": seller_receives,
         "tax": seller_tax,
@@ -7441,7 +6787,11 @@ async def buy_land_from_market(data: BuyLandRequest, current_user: User = Depend
 
 @api_router.delete("/market/land/listing/{listing_id}")
 async def cancel_land_listing(listing_id: str, current_user: User = Depends(get_current_user)):
-    """Отменить листинг земли"""
+    return await atomic.once(db, "land_cancel", current_user.id, listing_id, {"listing": listing_id},
+                             lambda store, op: _cancel_land(store, listing_id, current_user))
+
+
+async def _cancel_land(db, listing_id, current_user):
     listing = await db.land_listings.find_one({"id": listing_id}, {"_id": 0})
     
     if not listing:
@@ -7477,14 +6827,16 @@ async def cancel_land_listing(listing_id: str, current_user: User = Depends(get_
     if not is_owner:
         raise HTTPException(status_code=403, detail="Not your listing")
     
-    await db.land_listings.update_one(
-        {"id": listing_id},
+    result = await db.land_listings.update_one(
+        {"id": listing_id, "status": "active"},
         {"$set": {"status": "cancelled", "cancelled_at": datetime.now(timezone.utc).isoformat()}}
     )
     
+    if not result.modified_count:
+        raise HTTPException(409, "listing_closed")
     # Remove on_sale mark from plot (works in db.plots and in GRAM Island cells)
     await db.plots.update_one(
-        {"id": listing.get("plot_id")},
+        {"id": listing.get("plot_id"), "listing_id": listing_id},
         {"$unset": {"on_sale": "", "listing_id": ""}}
     )
     # Also clear it from the island cell, in case the plot lives only there
@@ -7493,7 +6845,7 @@ async def cancel_land_listing(listing_id: str, current_user: User = Depends(get_
     listing_island_id = listing.get("city_id") or listing.get("island_id") or "ton_island"
     if listing_x is not None and listing_y is not None:
         await db.islands.update_one(
-            {"id": listing_island_id, "cells.x": listing_x, "cells.y": listing_y},
+            {"id": listing_island_id, "cells": {"$elemMatch": {"x": listing_x, "y": listing_y, "listing_id": listing_id}}},
             {"$unset": {"cells.$.on_sale": "", "cells.$.listing_id": ""}}
         )
     
@@ -7503,7 +6855,7 @@ async def cancel_land_listing(listing_id: str, current_user: User = Depends(get_
         business_id = listing.get("business_id")
         if business_id:
             await db.businesses.update_one(
-                {"id": business_id},
+                {"id": business_id, "listing_id": listing_id},
                 {"$unset": {"on_sale": "", "listing_id": ""}, "$set": {"status": "working"}}
             )
             # V6: resume previously paused alliance offers (only those paused for on_sale)
@@ -7519,7 +6871,7 @@ async def cancel_land_listing(listing_id: str, current_user: User = Depends(get_
             # Fallback to coordinates
             plot_city_id = listing.get("city_id") or "ton_island"
             await db.businesses.update_one(
-                {"$or": [
+                {"listing_id": listing_id, "$or": [
                     {"city_id": plot_city_id, "x": listing.get("x"), "y": listing.get("y")},
                     {"island_id": plot_city_id, "x": listing.get("x"), "y": listing.get("y")}
                 ]},
@@ -7587,6 +6939,7 @@ async def _resolve_referral_source_to_bonus(source_business_id):
       • level >= 1                                          → REAL balance
     The referrer's own business level is irrelevant. Returns True when the cut
     must go to the referrer's BONUS balance."""
+    db = _trade_db()
     src_level = None
     if source_business_id:
         try:
@@ -7607,6 +6960,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
       • level >= 1            → referrer's REAL balance (balance_ton)
     The same rule applies to B2B partner referrers.
     Returns (admin_tax, referral_amount, referrer_id, to_bonus)."""
+    db = _trade_db()
     try:
         referrer_id = (seller_doc or {}).get("referrerId")
         if not referrer_id and seller_doc and seller_doc.get("id") and seller_tax > 0:
@@ -7631,6 +6985,8 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
             from routes.partner_programs import is_partner_referrer
             program = await is_partner_referrer(db, referrer_id)
         except Exception:
+            if atomic.active():
+                raise
             program = None
         if program:
             pct = float(program.get("income_percent") or 0) / 100.0
@@ -7661,6 +7017,8 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
         admin_tax = round(seller_tax - referral_amount, 6)
         return admin_tax, referral_amount, referrer_id, to_bonus
     except Exception as e:
+        if atomic.active():
+            raise
         logger.error(f"referral tax split error: {e}")
         return seller_tax, 0.0, None, False
 
@@ -7722,8 +7080,10 @@ async def calculate_sale_tax(data: CalculateSaleTaxRequest):
 
 @api_router.post("/business/{business_id}/sell")
 async def sell_business(business_id: str, data: SellBusinessRequest, current_user: User = Depends(get_current_user)):
-    """Выставить бизнес с землёй на продажу"""
-    # Получаем бизнес
+    return await atomic.run(db, lambda store: _sell_business(store, business_id, data, current_user))
+
+
+async def _sell_business(db, business_id, data, current_user):
     business = await db.businesses.find_one({"id": business_id}, {"_id": 0})
     from rental import assert_not_rented as _anr
     _anr(business)                         # a rented business can't be sold
@@ -7923,7 +7283,7 @@ async def check_business_resources(business_id: str, current_user: User = Depend
         "business_id": business_id,
         "business_type": biz_type,
         "level": level,
-        "consumes": config.get("consumes", []),
+        "consumes": get_consumption_breakdown(biz_type, level),
         "can_operate": status["can_operate"],
         "missing_resources": status["missing"],
         "reason": status["reason"],
@@ -8122,24 +7482,10 @@ async def create_withdraw(
         withdrawal.update({"priority": "h12", "auto_after": (_now_wd + timedelta(hours=12)).isoformat()})
     withdrawal["deadline_at"] = (_now_wd + timedelta(hours=0 if _wd_speed == "instant" else 12 if _wd_speed == "h12" else 24)).isoformat()
 
-    # 🔒 F10 hardening: atomic compare-and-decrement — prevents race-conditions
-    # where two parallel /withdraw calls both pass the balance check above.
-    # `data.amount` is used both to gate and to decrement, so if another
-    # transaction consumed the balance in between, the query returns None
-    # and we refuse the withdrawal without deducting anything.
-    user_filter = get_user_filter(user)
-    updated_user = await db.users.find_one_and_update(
-        {**user_filter, "balance_ton": {"$gte": data.amount}},
-        {"$inc": {"balance_ton": -data.amount}},
-        return_document=ReturnDocument.AFTER,
-        projection={"_id": 0, "balance_ton": 1},
-    )
-    if not updated_user:
-        raise HTTPException(status_code=400, detail="Недостаточно средств")
-    new_balance = updated_user.get("balance_ton", 0)
+    from core.balance import submit_withdrawal
+    paid = await submit_withdrawal(db, user["id"], data.amount, {**withdrawal, "tx_type": "withdrawal"})
+    new_balance = paid["balance_ton"]
 
-    await db.transactions.insert_one({**withdrawal, "tx_type": "withdrawal"})
-    
     # Уведомить админа о новой заявке через Telegram
     try:
         bot = get_telegram_bot()
@@ -8189,48 +7535,10 @@ async def create_withdraw(
         "new_balance": new_balance
     }
 
-@api_router.post("/admin/withdrawals/{withdraw_id}/reject")
-async def reject_withdrawal(
-    withdraw_id: str, 
-    admin: User = Depends(get_current_admin)
-):
-    # 1. Ищем заявку
-    withdrawal = await db.withdrawals.find_one({"id": withdraw_id})
-    
-    if not withdrawal:
-        raise HTTPException(status_code=404, detail="Заявка не найдена")
-    
-    if withdrawal["status"] != "pending":
-        raise HTTPException(status_code=400, detail="Можно отклонить только заявку в статусе pending")
-
-    # 2. ВОЗВРАЩАЕМ ДЕНЬГИ ПОЛЬЗОВАТЕЛЮ
-    # Важно: используем поле balance_ton и полную сумму (amount)
-    await db.users.update_one(
-        {"wallet_address": withdrawal["user_wallet"]},
-        {"$inc": {"balance_ton": withdrawal["amount"]}}
-    )
-
-    # 3. Обновляем статус заявки
-    await db.withdrawals.update_one(
-        {"id": withdraw_id},
-        {
-            "$set": {
-                "status": "rejected",
-                "rejected_at": datetime.now(timezone.utc).isoformat(),
-                "admin_id": str(admin.id)
-            }
-        }
-    )
-
-    # 4. Также обновляем в коллекции транзакций (если используешь её для истории)
-    await db.transactions.update_one(
-        {"id": withdraw_id},
-        {"$set": {"status": "rejected"}}
-    )
-
-    return {"status": "success", "msg": "Заявка отклонена, средства возвращены пользователю"}
-
-
+@api_router.post("/admin/withdrawals/{withdraw_id}/reject", include_in_schema=False)
+async def retired_withdrawal_reject(admin: User = Depends(get_current_admin)):
+    """Active panel and Telegram requests share withdrawals.reject on transactions."""
+    raise HTTPException(410, "LEGACY_WITHDRAWAL_DISABLED")
 
 
 # ==================== BUSINESS RESOURCE CHECK ====================
@@ -8346,7 +7654,7 @@ async def start_business_shift(business_id: str, current_user: User = Depends(ge
     user = await db.users.find_one({"$or": _ss_or}, {"_id": 0})
     user_id = user.get("id") if user else current_user.id
 
-    if business.get("owner") != user_id and business.get("owner") != current_user.wallet_address:
+    if not user or business.get("owner") not in {v for v in (user_id, user.get("wallet_address")) if v}:
         raise HTTPException(status_code=403, detail="Not your business")
 
     durability = business.get("durability", 100)
@@ -8365,6 +7673,11 @@ async def start_business_shift(business_id: str, current_user: User = Depends(ge
         biz_level = business.get("level", 1)
         consumption = get_consumption_breakdown(biz_type, biz_level) or {}
         user_resources = (user or {}).get("resources", {}) or {}
+        if biz_level == 0 or business.get("is_zero_business"):
+            from core.zero_trial import practice_inputs
+            user_resources = practice_inputs(business, user_id)
+            if not user_resources:
+                raise HTTPException(409, detail={"code": "zero_trial_empty"})
         missing = []
         for resource, daily_amount in consumption.items():
             needed_for_tick = (float(daily_amount) / 24.0)
@@ -8376,8 +7689,8 @@ async def start_business_shift(business_id: str, current_user: User = Depends(ge
             raise HTTPException(status_code=400, detail={"code": "no_resources", "missing": missing})
     except HTTPException:
         raise
-    except Exception:
-        pass
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(409, detail="invalid_resource_balance") from exc
 
     now = datetime.now(timezone.utc)
     ends_at = now + timedelta(hours=SHIFT_DURATION_HOURS)
@@ -8545,173 +7858,9 @@ async def get_my_resources(current_user: User = Depends(get_current_user)):
     }
 
 
-@api_router.post("/economy/trade")
-async def trade_resource(
-    resource: str,
-    amount: int,
-    price_per_unit: float,
-    action: str = "sell",  # "sell" or "buy"
-    current_user: User = Depends(get_current_user)
-):
-    """Trade resources on the market with turnover tax"""
-    if resource not in RESOURCE_TYPES:
-        raise HTTPException(status_code=400, detail="Invalid resource type")
-    if amount <= 0:
-        raise HTTPException(status_code=400, detail="Amount must be positive")
-    if price_per_unit <= 0:
-        raise HTTPException(status_code=400, detail="Price must be positive")
-    
-    user = await db.users.find_one(
-        {"id": current_user.id},
-        {"_id": 0}
-    )
-    if not user:
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
-    total_value = amount * price_per_unit
-    turnover_tax = TaxSystem.calculate_turnover_tax(total_value)
-    
-    if action == "sell":
-        # Check if user has enough resources
-        current_amount = user.get("resources", {}).get(resource, 0)
-        if current_amount < amount:
-            raise HTTPException(status_code=400, detail=f"Not enough {resource}: have {current_amount}, need {amount}")
-        
-        # Check monopoly
-        total_on_market = await db.market_orders.count_documents({"resource": resource, "action": "sell"})
-        user_orders = await db.market_orders.count_documents({"resource": resource, "action": "sell", "seller": user.get("id") or user.get("wallet_address")})
-        market_share = user_orders / max(total_on_market + 1, 1)
-        
-        monopoly = NPCMarketSystem.check_monopoly(market_share)
-        
-        # Create sell order
-        order = {
-            "id": str(uuid.uuid4()),
-            "type": "sell",
-            "resource": resource,
-            "amount": amount,
-            "price_per_unit": price_per_unit,
-            "total_value": total_value,
-            "turnover_tax": turnover_tax["tax"],
-            "net_value": turnover_tax["net_amount"],
-            "seller": user.get("wallet_address") or user.get("id"),
-            "is_monopolist": monopoly["is_monopolist"],
-            "market_share": monopoly["market_share"],
-            "status": "open",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        
-        # Deduct resources from seller
-        await db.users.update_one(
-            {"_id": user["_id"]},
-            {"$inc": {f"resources.{resource}": -amount}}
-        )
-        
-        await db.market_orders.insert_one(order)
-        
-        # Daily activity: user sold units on the market.
-        await bump_daily_trade(user, sold=amount)
-        return {
-            "order": {k: v for k, v in order.items() if k != "_id"},
-            "turnover_tax": turnover_tax,
-            "monopoly_warning": monopoly["is_monopolist"],
-        }
-    
-    elif action == "buy":
-        # The warehouse never goes over its capacity (the same rule as /market/buy)
-        _free = (await warehouse_rules.user_warehouse(db, user))["free"]
-        if amount * (get_warehouse_weight(resource) or 1) > _free:
-            raise HTTPException(status_code=400, detail=f"Недостаточно места на складе. Свободно: {_free} мест")
-        # Check balance
-        total_cost = total_value + turnover_tax["tax"]
-        from core.balance import total_available_ton as _tat
-        if (await _tat_live(user)) + 1e-9 < total_cost:
-            raise await _insufficient_funds(user, total_cost)
-        
-        # Find matching sell orders
-        sell_orders = await db.market_orders.find({
-            "resource": resource,
-            "type": "sell",
-            "status": "open",
-            "price_per_unit": {"$lte": price_per_unit},
-        }).sort("price_per_unit", 1).to_list(10)
-        
-        bought = 0
-        total_spent = 0
-        deals = []                                       # (seller, cost) of each order filled — the season's points
-        
-        for order in sell_orders:
-            if bought >= amount:
-                break
-            
-            can_buy = min(amount - bought, order["amount"])
-            cost = can_buy * order["price_per_unit"]
-            
-            bought += can_buy
-            total_spent += cost
-            deals.append((order["seller"], cost))
-            
-            # Update order
-            remaining = order["amount"] - can_buy
-            if remaining <= 0:
-                await db.market_orders.update_one(
-                    {"id": order["id"]},
-                    {"$set": {"status": "filled", "filled_at": datetime.now(timezone.utc).isoformat()}}
-                )
-            else:
-                await db.market_orders.update_one(
-                    {"id": order["id"]},
-                    {"$set": {"amount": remaining}}
-                )
-            
-            # Credit seller
-            await db.users.update_one(
-                {"$or": [{"wallet_address": order["seller"]}, {"id": order["seller"]}]},
-                {"$inc": {"balance_ton": cost * (1 - TURNOVER_TAX_RATE)}}
-            )
-        
-        if bought > 0:
-            # Deduct from buyer and add resources
-            tax_on_purchase = total_spent * TURNOVER_TAX_RATE
-            # F10 hardening: atomic compare-and-set on the buyer debit.
-            _rmkt_upd = await debit_user_split({"_id": user["_id"]}, total_spent + tax_on_purchase,
-                                               extra_update={"$inc": {f"resources.{resource}": bought}})
-            if not _rmkt_upd.get("ok"):
-                raise await _insufficient_funds(user, total_spent + tax_on_purchase)
-            
-            # Treasury gets taxes
-            await db.admin_stats.update_one(
-                {"type": "treasury"},
-                {"$inc": {"total_turnover_tax": tax_on_purchase}},
-                upsert=True
-            )
-            # the platform keeps the buyer's tax AND the seller's tax (the seller got cost × (1 − rate))
-            _trade_income = tax_on_purchase + total_spent * TURNOVER_TAX_RATE
-            try:
-                import ledger as _ledger
-                await _ledger.record(db, "trade_tax", _trade_income, real_ton=_ledger.real_part(total_spent + tax_on_purchase, _rmkt_upd.get("from_real"), _trade_income), user_id=user.get("id"), note=f"{bought} {resource}")
-            except Exception:
-                pass
-            # the season: as for a lot bought on the market (each order is a deal with its seller, paid in the same
-            # real/bonus proportion as the whole purchase)
-            import season as _season
-            _paid = total_spent + tax_on_purchase
-            _real = _rmkt_upd.get("from_real")
-            _trade_id = str(uuid.uuid4())
-            for _i, (_seller, _cost) in enumerate(deals):
-                _season.on_market_bg(f"trade:{_trade_id}:{_i}", user.get("id"), _seller, _cost,
-                                     None if _real is None or not _paid else float(_real) * _cost / _paid)
-            # Daily activity: buyer bought units.
-            await bump_daily_trade(user, bought=bought)
-        
-        return {
-            "bought": bought,
-            "total_spent": round(total_spent, 6),
-            "turnover_tax_paid": round(total_spent * TURNOVER_TAX_RATE, 6),
-            "remaining_needed": amount - bought,
-        }
-    
-    raise HTTPException(status_code=400, detail="Invalid action: use 'sell' or 'buy'")
+@api_router.post("/economy/trade", include_in_schema=False)
+async def trade_resource(current_user: User = Depends(get_current_user)):
+    raise HTTPException(status_code=410, detail="LEGACY_TRADE_DISABLED")
 
 
 @api_router.get("/economy/npc-status")
@@ -8866,7 +8015,7 @@ async def verify_ton_transaction(
     """Verify a TON transaction on blockchain"""
     try:
         is_valid = await ton_client.verify_transaction(tx_hash, expected_amount, to_address)
-        
+
         if not is_valid:
             raise HTTPException(status_code=400, detail="Transaction verification failed")
         
@@ -8888,7 +8037,7 @@ async def get_ton_transaction_history(address: str, limit: int = 10):
     """Get transaction history for TON address"""
     if not validate_ton_address(address):
         raise HTTPException(status_code=400, detail="Invalid GRAM address")
-    
+
     try:
         history = await ton_client.get_transaction_history(address, limit)
         return {"address": address, "transactions": history}
@@ -8898,135 +8047,13 @@ async def get_ton_transaction_history(address: str, limit: int = 10):
 
 # ==================== INCOME COLLECTION ROUTES ====================
 
-@api_router.post("/income/collect-all")
+@api_router.post("/income/collect-all", include_in_schema=False)
 async def collect_all_income(current_user: User = Depends(get_current_user)):  # noqa: F811
-    """Collect income from all user's businesses"""
-    try:
-        businesses = await db.businesses.find({
-            "owner": owner_key(current_user),
-            "is_active": True,
-            "building_progress": {"$gte": 100}
-        }).to_list(100)
-        
-        total_collected = 0
-        collected_businesses = []
-        
-        for business in businesses:
-            business_id = business["id"]
-            business_type = business["business_type"]
-            level = business.get("level", 1)
-            connections = len(business.get("connected_businesses", []))
-            
-            # Get last collection
-            last_collection_str = business.get("last_collection")
-            last_collection = to_aware(last_collection_str) or datetime.now(timezone.utc)
-            
-            # Calculate income
-            hours_passed = (datetime.now(timezone.utc) - last_collection).total_seconds() / 3600
-            days_passed = hours_passed / 24
-            
-            # Skip if less than 1 hour
-            if hours_passed < 1:
-                continue
-            
-            # Get plot zone
-            plot = await db.plots.find_one({"id": business["plot_id"]}, {"_id": 0})
-            zone = plot.get("zone", "outskirts") if plot else "outskirts"
-            
-            income_data = calculate_business_income(business_type, level, zone, connections)
-            
-            gross_income = income_data["gross"] * days_passed
-            tax = income_data["tax"] * days_passed
-            net_income = income_data["net"] * days_passed
-            
-            # Update business
-            await db.businesses.update_one(
-                {"id": business_id},
-                {
-                    "$set": {"last_collection": datetime.now(timezone.utc).isoformat()},
-                    "$inc": {"xp": int(gross_income * 10)}
-                }
-            )
-            
-            total_collected += net_income
-            collected_businesses.append({
-                "business_id": business_id,
-                "business_type": business_type,
-                "collected": round(net_income, 4),
-                "hours_passed": round(hours_passed, 2)
-            })
-        
-        # Update user balance
-        if total_collected > 0:
-            await db.users.update_one(
-                {"id": current_user.id},
-                {
-                    "$inc": {
-                        "balance_ton": total_collected,
-                        "total_income": total_collected
-                    }
-                }
-            )
-        
-        return {
-            "total_collected": round(total_collected, 4),
-            "businesses_count": len(collected_businesses),
-            "businesses": collected_businesses
-        }
-    except Exception as e:
-        logger.error(f"Failed to collect income: {e}")
-        raise HTTPException(status_code=500, detail="Failed to collect income")
+    raise HTTPException(status_code=410, detail="LEGACY_INCOME_DISABLED")
 
-@api_router.get("/income/pending")
+@api_router.get("/income/pending", include_in_schema=False)
 async def get_pending_income(current_user: User = Depends(get_current_user)):
-    """Get pending income from all user's businesses without collecting"""
-    try:
-        businesses = await db.businesses.find({
-            "owner": owner_key(current_user),
-            "is_active": True,
-            "building_progress": {"$gte": 100}
-        }).to_list(100)
-        
-        total_pending = 0
-        pending_businesses = []
-        
-        for business in businesses:
-            business_type = business["business_type"]
-            level = business.get("level", 1)
-            connections = len(business.get("connected_businesses", []))
-            
-            # Get last collection
-            last_collection_str = business.get("last_collection")
-            last_collection = to_aware(last_collection_str) or datetime.now(timezone.utc)
-            
-            # Calculate pending income
-            hours_passed = (datetime.now(timezone.utc) - last_collection).total_seconds() / 3600
-            days_passed = hours_passed / 24
-            
-            # Get plot zone
-            plot = await db.plots.find_one({"id": business["plot_id"]}, {"_id": 0})
-            zone = plot.get("zone", "outskirts") if plot else "outskirts"
-            
-            income_data = calculate_business_income(business_type, level, zone, connections)
-            pending = income_data["net"] * days_passed
-            
-            total_pending += pending
-            pending_businesses.append({
-                "business_id": business["id"],
-                "business_type": business_type,
-                "pending": round(pending, 4),
-                "hours_passed": round(hours_passed, 2),
-                "income_per_day": income_data["net"]
-            })
-        
-        return {
-            "total_pending": round(total_pending, 4),
-            "businesses_count": len(pending_businesses),
-            "businesses": pending_businesses
-        }
-    except Exception as e:
-        logger.error(f"Failed to get pending income: {e}")
-        raise HTTPException(status_code=500, detail="Failed to get pending income")
+    raise HTTPException(status_code=410, detail="LEGACY_INCOME_DISABLED")
 
 
 # ==================== ADMIN ROUTES ====================
@@ -10968,45 +9995,29 @@ async def update_user_resources(user_id: str, data: UserResourcesUpdate, admin: 
     )
     return {"status": "success"}
 
-class PromoCreateRequest(BaseModel):
-    name: str
-    code: str = ""
-    amount: float
-    max_uses: int = 100
+from core import promo_codes
+from core.promo_codes import PromoCreateRequest, PromoFundingRequest
+
 
 @admin_router.post("/promo/create")
-async def admin_create_promo(data: PromoCreateRequest, admin: User = Depends(get_admin_user)):
-    """Create promo code"""
-    code = data.code.upper().strip() if data.code else data.name.upper().replace(" ", "")
-    promo = {
-        "id": str(uuid.uuid4()),
-        "name": data.name,
-        "code": code,
-        "amount": data.amount,
-        "max_uses": data.max_uses,
-        "current_uses": 0,
-        "is_active": True,
-        "created_at": datetime.now(timezone.utc).isoformat()
-    }
-    await db.promos.insert_one(promo)
-    promo.pop("_id", None)
-    return promo
+async def admin_create_promo(data: PromoCreateRequest, admin: User = Depends(require_scope("finance"))):
+    return await promo_codes.create(db, admin.id, data)
+
 
 @admin_router.get("/promos")
 async def admin_get_promos(admin: User = Depends(get_admin_user)):
-    """Get all promo codes"""
-    promos = await db.promos.find({}, {"_id": 0}).to_list(100)
-    return {"promos": promos}
+    return await promo_codes.list_open(db)
+
+
+@admin_router.post("/promo/{promo_id}/fund")
+async def admin_fund_promo(promo_id: str, data: PromoFundingRequest, admin: User = Depends(require_scope("finance"))):
+    return await promo_codes.fund(db, admin.id, promo_id, data.confirmed_micro)
+
 
 @admin_router.delete("/promo/{promo_id}")
-async def admin_delete_promo(promo_id: str, admin: User = Depends(get_admin_user)):
-    """Delete a promo code"""
-    result = await db.promos.delete_one({"id": promo_id})
-    if result.deleted_count == 0:
-        raise HTTPException(status_code=404, detail="Промокод не найден")
-    # Also delete usage records
-    await db.promo_uses.delete_many({"promo_id": promo_id})
-    return {"status": "deleted", "promo_id": promo_id}
+async def admin_delete_promo(promo_id: str, admin: User = Depends(require_scope("finance"))):
+    return await promo_codes.close(db, admin.id, promo_id)
+
 
 class AnnouncementButton(BaseModel):
     text: str
@@ -12971,65 +11982,20 @@ async def admin_get_deposits(
     }
 
 @admin_router.post("/deposits/{tx_hash}/credit")
-async def admin_manual_credit_deposit(
-    tx_hash: str,
-    wallet_address: str,
-    amount_ton: float,
-    admin: User = Depends(get_admin_user)
-):
-    """Manually credit a deposit (for pending deposits)"""
-    # Check if already processed
-    existing = await db.deposits.find_one({"tx_hash": tx_hash})
-    if existing and existing.get("status") == "completed":
-        raise HTTPException(status_code=400, detail="Deposit already credited")
-    
-    # Find user
-    user = await db.users.find_one({"wallet_address": wallet_address})
-    if not user:
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
-    
-    # Credit balance
-    await db.users.update_one(
-        {"wallet_address": wallet_address},
-        {
-            "$inc": {
-                "balance_ton": amount_ton,
-                "total_deposited": amount_ton
-            }
-        }
-    )
-    
-    # Update or create deposit record
-    if existing:
-        await db.deposits.update_one(
-            {"tx_hash": tx_hash},
-            {
-                "$set": {
-                    "status": "completed",
-                    "credited_at": datetime.now(timezone.utc).isoformat(),
-                    "credited_by": admin.wallet_address
-                }
-            }
-        )
-    else:
-        await db.deposits.insert_one({
-            "tx_hash": tx_hash,
-            "user_id": user["id"],
-            "wallet_address": wallet_address,
-            "amount_ton": amount_ton,
-            "status": "completed",
-            "credited_at": datetime.now(timezone.utc).isoformat(),
-            "credited_by": admin.wallet_address,
-            "created_at": datetime.now(timezone.utc).isoformat()
-        })
-    
-    logger.info(f"✅ Admin credited {amount_ton} GRAM to {wallet_address[:8]}...")
-    
-    return {
-        "status": "success",
-        "credited": amount_ton,
-        "user": wallet_address
-    }
+async def admin_manual_credit_deposit(tx_hash: str, body: dict, admin: User = Depends(finance_admin)):
+    from core import deposits, adjustments
+    from payment_monitor import TONPaymentMonitor
+    settings = await TONPaymentMonitor(db).get_game_settings()
+    h = deposits.canonical(tx_hash)
+    event = await db.chain_events.find_one({"network":settings.get("network"),"tx_hash":h,
+                                           "event_index":0,"state":"confirmed"})
+    if not event:
+        raise HTTPException(409,"confirmed_event_required")
+    tx, head = await deposits.evidence(event["network"],h)
+    deposits.validate(event,settings,tx,head)
+    return await adjustments.propose(db,admin.id,event["user_id"],
+        {**body,"asset":"real","delta":event["nano"]/1e9},
+        "manual_deposit_reconciliation",{"event":event["_id"],"hash":h})
 
 
 @admin_router.get("/revenue-stats")
@@ -13525,6 +12491,7 @@ def _referrer_match(user_id: str) -> dict:
 async def _resolve_user_referrer(user_doc: dict) -> Optional[str]:
     """The referrer id of a player: `referrerId`, or — for accounts where only `ref_by` / `partner_ref_id` /
     start_param was recorded — the first of those that is an existing other player."""
+    db = _trade_db()
     if not user_doc:
         return None
     rid = user_doc.get("referrerId")
@@ -13737,7 +12704,9 @@ async def admin_set_player_referrer(
 @admin_router.post("/players/{player_id}/update")
 async def admin_update_player(player_id: str, updates: dict, admin: User = Depends(get_admin_user)):
     """Update player data (admin override)"""
-    allowed_fields = ["balance_ton", "bonus_balance", "display_name", "level", "experience", "is_banned", "resources"]
+    if any(k in updates for k in ("balance_ton","bonus_balance","resources")):
+        raise HTTPException(409,"use_admin_adjustment")
+    allowed_fields = ["display_name","level","experience","is_banned"]
     
     update_data = {}
     for key, value in updates.items():
@@ -13825,6 +12794,13 @@ async def admin_delete_player_business(
 
     plot_id = biz.get("plot_id")
 
+    from core.tender_escrow import cancel_for_business
+    tender_count = await cancel_for_business(db, business_id)
+    from core.lot_returns import cancel
+    listings_cancelled = 0
+    async for lot in db.market_listings.find({"attributed_business_id": business_id, "status": "active"}, {"id": 1}):
+        _, fresh = await cancel(db, lot["id"], admin.id, reason="admin_business_delete", business=business_id)
+        listings_cancelled += int(fresh)
     # 1) Remove the business itself
     await db.businesses.delete_one({"id": business_id})
 
@@ -13874,54 +12850,6 @@ async def admin_delete_player_business(
         },
         {"$set": {"status": "broken_by_admin", "broken_at": datetime.now(timezone.utc).isoformat()}},
     )
-
-    # 4) Cancel tender_contracts where this biz is buyer/seller — and RELEASE their escrow first
-    #    (it was left frozen before: the players' money stayed «not there» for purchases)
-    try:
-        async for _c in db.tender_contracts.find(
-                {"status": {"$in": ["ACTIVE", "PENDING_FUNDS", "PENDING_RESOURCES", "PENDING_STORAGE"]},
-                 "$or": [{"seller_business_id": business_id}, {"buyer_business_id": business_id}]},
-                {"_id": 0, "seller_id": 1, "buyer_id": 1, "escrow_deposit": 1, "buyer_escrow_deposit": 1}):
-            for _who, _fld in (("seller_id", "escrow_deposit"), ("buyer_id", "buyer_escrow_deposit")):
-                _amt = float(_c.get(_fld, 0) or 0)
-                if _c.get(_who) and _amt > 0:
-                    await db.users.update_one({"id": _c[_who]}, {"$inc": {"frozen_city_for_tenders": -_amt}})
-    except Exception as _e:
-        logger.warning(f"admin delete business: escrow release failed: {_e}")
-    tender_contracts = await db.tender_contracts.update_many(
-        {
-            "status": {"$in": ["ACTIVE", "PENDING_FUNDS", "PENDING_RESOURCES", "PENDING_STORAGE", "PROPOSED"]},
-            "$or": [
-                {"seller_business_id": business_id},
-                {"buyer_business_id": business_id},
-            ],
-        },
-        {"$set": {"status": "BROKEN_BY_ADMIN", "broken_at": datetime.now(timezone.utc).isoformat(), "broken_by": "admin"}},
-    )
-
-    # 5) Cancel market listings attributed to this business, refund resources
-    listings = await db.market_listings.find(
-        {"attributed_business_id": business_id, "status": "active"},
-        {"_id": 0, "id": 1, "resource_type": 1, "amount": 1, "seller_id": 1},
-    ).to_list(100)
-    listings_cancelled = 0
-    for lst in listings:
-        await db.market_listings.update_one(
-            {"id": lst["id"]},
-            {"$set": {"status": "cancelled", "cancelled_at": datetime.now(timezone.utc).isoformat(), "cancelled_reason": "admin_business_delete"}},
-        )
-        if lst.get("seller_id") and lst.get("resource_type") and lst.get("amount"):
-            seller_keys = await resolve_owner_keys(db, lst["seller_id"])
-            seller_user = await db.users.find_one(
-                {"$or": [{"id": k} for k in seller_keys] + [{"email": k} for k in seller_keys] + [{"wallet_address": k} for k in seller_keys]},
-                {"_id": 1},
-            )
-            if seller_user:
-                await db.users.update_one(
-                    {"_id": seller_user["_id"]},
-                    {"$inc": {f"resources.{lst['resource_type']}": int(lst["amount"])}},
-                )
-        listings_cancelled += 1
 
     # 5b) Also cancel any LAND/BUSINESS-sale listings (db.land_listings) where
     # this business is the subject. Without this the listing stays "active"
@@ -14005,7 +12933,7 @@ async def admin_delete_player_business(
         "cascade": {
             "plots_touched": plots_touched,
             "legacy_contracts_broken": legacy_contracts.modified_count,
-            "tender_contracts_broken": tender_contracts.modified_count,
+            "tender_contracts_broken": tender_count,
             "listings_cancelled": listings_cancelled,
             "build_orders_removed": build_orders_removed,
             "vassals_unlinked": vassals_unlinked.modified_count,
@@ -14020,7 +12948,7 @@ async def admin_delete_player_business(
         "cascade": {
             "plots_touched": plots_touched,
             "legacy_contracts_broken": legacy_contracts.modified_count,
-            "tender_contracts_broken": tender_contracts.modified_count,
+            "tender_contracts_broken": tender_count,
             "listings_cancelled": listings_cancelled,
             "build_orders_removed": build_orders_removed,
             "vassals_unlinked": vassals_unlinked.modified_count,
@@ -14090,31 +13018,7 @@ async def admin_update_player_resources(
     data: AdminResourcesUpdate,
     admin: User = Depends(get_admin_user),
 ):
-    """Replace player's resources dict."""
-    user = await _admin_find_player(player_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="Player not found")
-    clean = {}
-    for k, v in (data.resources or {}).items():
-        try:
-            clean[str(k)] = max(0, float(v))
-        except (TypeError, ValueError):
-            continue
-    await db.users.update_one(
-        {"id": user["id"]},
-        {"$set": {
-            "resources": clean,
-            "resources_updated_at": datetime.now(timezone.utc).isoformat(),
-        }},
-    )
-    await db.admin_logs.insert_one({
-        "action": "player_resources_update",
-        "player_id": user["id"],
-        "resources": clean,
-        "admin": admin.username or admin.email,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    })
-    return {"status": "updated", "resources": clean}
+    raise HTTPException(410,"use_admin_adjustment")
 
 
 class AdminBlockWithdraw(BaseModel):
@@ -14361,8 +13265,9 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     buyer_label {lang: name}: a named buyer (an oligarch) — the seller is told «<name> bought …», not «the City».
 
     Replicates /market/buy seller economics (tier tax + seller buffs + credit
-    deduction + tax haven + referral split + treasury tax). There is NO buyer
+    deduction + tax haven + treasury tax, no referral split). There is NO buyer
     balance (the buyer is a masked bot; no treasury balance is tracked)."""
+    db = _trade_db()
     resource_type = listing["resource_type"]
     price_per_unit = float(listing["price_per_unit"])
     total_cost = round(amount * price_per_unit, 6)
@@ -14386,37 +13291,34 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     # для продавца без бизнесов / с бизнесом 0 уровня — на bonus_balance.
     import zero_business as _zb
     _ab_seller_ids = {listing.get("seller_id"), listing.get("seller_user_id"), listing.get("seller_email")}
-    if payout in ("real", "bonus"):
-        _ab_field = "balance_ton" if payout == "real" else "bonus_balance"
-        if _ab_field == "bonus_balance":
-            await db.users.update_one({**seller_filter, "bonus_balance": None}, {"$set": {"bonus_balance": 0.0}})
-    else:
-        _ab_field = "bonus_balance" if await _zb.should_credit_bonus(db, _ab_seller_ids) else "balance_ton"
-    await db.users.update_one(
-        seller_filter,
-        {"$inc": {_ab_field: seller_receives, "total_income": seller_receives}},
-    )
+    if payout not in (None, "real", "bonus"):
+        raise HTTPException(422, "invalid_buyout_funding")
+    target = payout or ("bonus" if await _zb.should_credit_bonus(db, _ab_seller_ids) else "real")
+    if atomic.active():
+        target = await market_commit.fund_buyout(db, listing, amount, target, total_cost)
+    _ab_field = "balance_ton" if target == "real" else "bonus_balance"
+    funding = {"from_real": total_cost if target == "real" else 0,
+               "from_bonus": total_cost if target == "bonus" else 0}
+    allocation = settle(funding, max(0, seller_receives))
+    seller_receives, seller_tax = allocation.proceeds, allocation.fee
+    if seller_receives and not await credit_proceeds(db, seller_filter, allocation):
+        raise HTTPException(409, "seller_missing")
     if _ab_field == "balance_ton":                        # the state's purchase = real money paid out
         try:
             import ledger as _ledger
             await _ledger.record(db, "state_purchase", seller_receives, user_id=listing.get("seller_id") or listing.get("seller_user_id"), ref=listing.get("id"), note=f"{amount} {resource_type} ({'Городской рынок' if city_market else 'выкуп администрацией'})")
         except Exception:
+            if atomic.active():
+                raise
             pass
 
-    # B2B partner yield commission (credit the seller's B2B partner, if any)
-    try:
-        from b2b_partners import credit_yield
-        _sid = listing.get("seller_id") or listing.get("seller_user_id")
-        if _sid:
-            await credit_yield(db, _sid, seller_receives)
-    except Exception as _e:
-        logger.debug(f"b2b yield credit (admin buyout) failed: {_e}")
+    real_proceeds = seller_receives if _ab_field == "balance_ton" else 0.0
 
     # Credit repayment (withhold seller's configured % per active credit)
     credit_total_deducted, credit_details = await apply_credit_deduction(
         db,
         listing.get("seller_id") or listing.get("seller_user_id"),
-        seller_receives,
+        real_proceeds,
         seller_wallet=listing.get("seller_wallet"),
         source="resource_sale",
         context={
@@ -14440,13 +13342,15 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
                 )
                 if active_contract:
                     rate = float(active_contract.get("tax_rate", 0.10) or 0.10)
-                    patron_share = round(seller_receives * rate, 6)
+                    patron_share = float(credit(max(0, real_proceeds - credit_total_deducted) * rate))
                     available = float(seller_user.get("balance_ton", 0) or 0)
                     if patron_share > available:
                         patron_share = round(max(0.0, available), 6)
                     if patron_share > 0:
                         patron_id = active_contract.get("patron_id")
-                        await db.users.update_one(seller_filter, {"$inc": {"balance_ton": -patron_share}})
+                        levy = await debit_user_split(seller_filter, patron_share, use_bonus=False)
+                        if not levy["ok"]:
+                            raise ValueError("patron_funds_unavailable")
                         await db.users.update_one(
                             {"$or": [{"id": patron_id}, {"wallet_address": patron_id}]},
                             {"$inc": {"balance_ton": patron_share}},
@@ -14456,6 +13360,8 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
                             {"$inc": {"total_patron_income": patron_share}},
                         )
     except Exception as e:
+        if atomic.active():
+            raise
         logger.error(f"admin buyout tax haven error: {e}")
 
     # Update the listing (partial or fully sold). Skipped when the caller
@@ -14466,7 +13372,7 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
             await db.market_listings.update_one(
                 {"id": listing["id"]},
                 {"$set": {"status": "sold", "sold_at": datetime.now(timezone.utc).isoformat(),
-                          "sold_via": "city_market" if city_market else "admin_buyout"}},
+                          "amount": 0, "total_price": 0, "sold_via": "city_market" if city_market else "admin_buyout"}},
             )
         else:
             await db.market_listings.update_one(
@@ -14474,29 +13380,8 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
                 {"$set": {"amount": new_amount, "total_price": round(new_amount * price_per_unit, 6)}},
             )
 
-    # Referral split + treasury tax
-    # Destination (real vs bonus) depends on the seller's SOURCE business level.
-    _seller_ref_doc = await db.users.find_one(seller_filter, {"_id": 0, "id": 1, "referrerId": 1, "username": 1})
-    admin_tax, referral_amount, referrer_id, ref_to_bonus = await apply_referral_tax_split(
-        _seller_ref_doc, total_cost, seller_tax, listing.get("business_id"))
-    if referral_amount > 0 and referrer_id:
-        await db.users.update_one(seller_filter, {"$inc": {"contributedToReferrer": referral_amount}})
-        _bal_ru = "бонусный баланс" if ref_to_bonus else "реальный баланс"
-        try:
-            await db.transactions.insert_one({
-                "id": str(uuid.uuid4()),
-                "tx_type": "referral_income",
-                "type": "referral_income",
-                "user_id": referrer_id,
-                "amount_ton": referral_amount,
-                "to_balance": "bonus" if ref_to_bonus else "real",
-                "counterparty_id": (_seller_ref_doc or {}).get("id"),
-                "counterparty_username": (_seller_ref_doc or {}).get("username", ""),
-                "description": f"Реферальный доход: +{round(referral_amount * 1000, 2)} $CITY от {(_seller_ref_doc or {}).get('username', '')} (на {_bal_ru})",
-                "created_at": datetime.now(timezone.utc).isoformat(),
-            })
-        except Exception as _re:
-            logger.warning(f"admin buyout referral tx insert failed: {_re}")
+    # City/admin buyouts have no independent referral base.
+    admin_tax = seller_tax
 
     await db.admin_stats.update_one(
         {"type": "treasury"},
@@ -14531,6 +13416,9 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
         "resource_amount": amount,
         "listing_id": listing.get("id"),
         # Internal flags (not shown to players) — used by the admin buyout logs.
+        "paid_real": funding["from_real"], "paid_bonus": funding["from_bonus"],
+        "seller_real": allocation.real, "seller_bonus": allocation.bonus,
+        "tax_real": allocation.real_fee, "tax_bonus": allocation.bonus_fee,
         "is_admin_buyout": not city_market,
         "is_city_market": city_market,
         "to_balance": "bonus" if _ab_field == "bonus_balance" else "real",
@@ -14542,7 +13430,7 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     await db.transactions.insert_one(tx)
     # the seller's «Продать» quests and the league (units, GRAM after the tax, points): a purchase by the City counts
     # like a sale to a player (owner, 5 Dec 2026); once per transaction
-    quest_engine.fire_sale(listing.get("seller_id"), None, amount, unique=f"sale:{tx['id']}",
+    atomic.later(quest_engine.fire_sale, listing.get("seller_id"), None, amount, unique=f"sale:{tx['id']}",
                            ton=total_cost, earned=seller_receives, city=True)
     try:                                          # the order book's tape: the City's purchase is a trade too
         import spot_market as _spot
@@ -14568,7 +13456,7 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
         if seller_doc:
             from core.notif_i18n import user_lang as _sl
             _named = (buyer_label or {}).get(_sl(seller_doc)) or (buyer_label or {}).get("en")
-            await notify_sale(
+            await _notify_after_commit(notify_sale,
                 db, seller_doc, city=bool(city_market) and not _named, buyer_name=_named or (None if city_market else buyer_nick),
                 amount=amount, resource=resource_type, gross_ton=total_cost, net_ton=seller_net_after_credit,
                 to_bonus=(_ab_field == "bonus_balance"), background=True,
@@ -14737,6 +13625,7 @@ class AdminBuyoutItem(BaseModel):
 
 
 class AdminBuyoutExecute(BaseModel):
+    request_id: str
     items: List[AdminBuyoutItem]
     mask_mode: str = "auto"          # auto | specific
     bot_username: Optional[str] = None
@@ -14744,10 +13633,13 @@ class AdminBuyoutExecute(BaseModel):
 
 @admin_router.post("/buyout/execute")
 async def admin_buyout_execute(data: AdminBuyoutExecute, admin: User = Depends(get_admin_user)):
-    """Buy out selected P2P lots under a masked bot nickname.
+    return await atomic.once(db, "admin_buyout", admin.id, data.request_id, data.model_dump(),
+                             lambda store, op: _buyout_batch(store, data, admin, op))
 
-    Each lot's seller is paid exactly as in a normal market sale (post-tax,
-    with credit/tax-haven/referral applied). No treasury balance is enforced."""
+
+async def _buyout_batch(db, data, admin, op):
+    if len({item.listing_id for item in data.items}) != len(data.items) or len(data.items) > 100:
+        raise HTTPException(422, "invalid_batch")
     from core.admin_buyout_names import pick_buyout_nick, ADMIN_BUYOUT_NICKS
 
     if not data.items:
@@ -14779,6 +13671,7 @@ async def admin_buyout_execute(data: AdminBuyoutExecute, admin: User = Depends(g
         if amount <= 0:
             continue
         buyer_nick = data.bot_username if data.mask_mode == "specific" else pick_buyout_nick()
+        await market_commit.validate_price(db, listing["resource_type"], listing["price_per_unit"])
         res = await _admin_buyout_apply_sale(listing, amount, buyer_nick, admin_name)
         results.append(res)
         total_units += res["amount"]
@@ -14795,7 +13688,7 @@ async def admin_buyout_execute(data: AdminBuyoutExecute, admin: User = Depends(g
         raise HTTPException(status_code=400, detail="Нет активных лотов для выкупа (возможно, уже проданы)")
 
     await db.admin_logs.insert_one({
-        "action": "admin_buyout",
+        "action": "admin_buyout", "operation_id": op,
         "admin": admin_name,
         "mask_mode": data.mask_mode,
         "bot_username": data.bot_username if data.mask_mode == "specific" else "auto",
@@ -14874,32 +13767,16 @@ async def admin_all_market_listings(
 
 
 @admin_router.delete("/market/listing/{listing_id}")
-async def admin_delete_market_listing(listing_id: str, admin: User = Depends(get_admin_user)):
-    """Торги: удалить (снять) объявление о продаже. Ресурсы возвращаются продавцу на склад."""
-    listing = await db.market_listings.find_one({"id": listing_id, "status": "active"}, {"_id": 0})
-    if not listing:
-        raise HTTPException(status_code=404, detail="Объявление не найдено или уже неактивно")
-    rtype = listing.get("resource_type")
-    amount = int(listing.get("amount", 0) or 0)
-    seller_id = listing.get("seller_id")
-    seller_email = listing.get("seller_email")
-    seller_filter = {"$or": [{"id": seller_id}, {"email": seller_email}, {"wallet_address": seller_id}]}
-    if rtype and amount > 0:
-        await db.users.update_one(seller_filter, {"$inc": {f"resources.{rtype}": amount}})
-    await db.market_listings.update_one(
-        {"id": listing_id},
-        {"$set": {"status": "cancelled", "cancelled_at": datetime.now(timezone.utc).isoformat(),
-                  "cancelled_reason": "admin_removed", "cancelled_by": admin.username or admin.email}},
-    )
-    await db.admin_logs.insert_one({
-        "action": "market_listing_removed",
-        "listing_id": listing_id,
-        "resource_type": rtype,
-        "amount_returned": amount,
-        "seller_id": seller_id,
-        "admin": admin.username or admin.email,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    })
+async def admin_delete_market_listing(listing_id: str, admin: User = Depends(get_admin_user),
+                                      reason: str = "admin_removed", expected_amount: Optional[int] = None):
+    from core.lot_returns import cancel
+    if not reason.strip() or len(reason) > 160:
+        raise HTTPException(422, "invalid_return_reason")
+    receipt, fresh = await cancel(db, listing_id, admin.id, reason=reason.strip(), expected=expected_amount)
+    rtype, amount = receipt["resource"], receipt["amount"]
+    seller_filter = {"id": receipt["seller_id"]}
+    if not fresh:
+        return {"status": "removed", "listing_id": listing_id, "returned": {"resource": rtype, "amount": amount}}
     # Notify the seller (localized) that admin removed the lot and returned goods.
     try:
         from core.notify import notify_user, notify_user_background
@@ -15395,6 +14272,8 @@ async def start_season():
     try:
         import season, skin_perks
         await season.ensure_indexes(db)
+        from core.referral_qualification import indexes as referral_indexes
+        await referral_indexes(db)
         season.start_pool_live(db, manager)
         season.start_auto_finish(db, manager)                # at the end time: results + prizes
         n = await skin_perks.sync_all(db)
@@ -15866,7 +14745,20 @@ async def admin_get_patronage_info(admin: User = Depends(get_admin_user)):
 
 # ==================== CREDIT / LENDING SYSTEM ====================
 
+class BankReserveRequest(BaseModel):
+    request_id: str
+    amount: float
+    release: bool = False
+
+
+@api_router.post("/credit/bank/{bank_id}/reserve")
+async def credit_bank_reserve(bank_id: str, data: BankReserveRequest, current_user: User = Depends(get_current_user)):
+    return await atomic.once(db, "bank_reserve", current_user.id, data.request_id, [bank_id, data.model_dump()],
+        lambda store, op: loan_funding.reserve_bank(store, current_user.id, bank_id, data.amount, data.release, op))
+
+
 class CreditSystemRequest(BaseModel):
+    request_id: str
     collateral_business_id: str
     amount: float
     salary_deduction_percent: float
@@ -15894,31 +14786,11 @@ async def calculate_max_credit(business_id: str, current_user: User = Depends(ge
     if existing:
         raise HTTPException(status_code=400, detail="Этот бизнес уже в залоге")
     
-    # Calculate business value - use actual stored cost or config
     biz_type = business.get("business_type", "")
     level = business.get("level", 1)
-    
-    # Always get config for business name display
-    config = BUSINESSES.get(biz_type, {})
-    
-    # Get base cost from business record or config
-    base_cost = business.get("base_cost_ton")
-    if not base_cost:
-        base_cost = config.get("base_cost_ton", 5)
-    
-    upgrade_mult = UPGRADE_COST_MULTIPLIER
-    
-    # Calculate business value (only purchase cost + upgrades, NOT plot value)
-    # Note: base_cost already defined above, use it directly
-    upgrade_cost = 0
-    for lvl in range(2, level + 1):
-        upgrade_cost += base_cost * (upgrade_mult ** (lvl - 1))
-    total_value = base_cost + upgrade_cost
-    # Note: plot_value is NOT included - only business cost matters for collateral
-    plot_value = 0  # Explicitly set to 0 as plot is not used for collateral
-    
-    max_credit = round(total_value * 0.30, 2)
-    
+    plot_value = 0
+    total_value, max_credit = await loan_funding.valuation(db, business, current_user.id)
+
     # Get government and bank rates
     gov_settings = await db.game_settings.find_one({"type": "credit_settings"}, {"_id": 0})
     gov_rate = gov_settings.get("government_interest_rate", 0.15) if gov_settings else 0.15
@@ -15937,9 +14809,16 @@ async def calculate_max_credit(business_id: str, current_user: User = Depends(ge
         bank_settings = await db.credit_bank_settings.find_one({"bank_id": bank["id"]}, {"_id": 0})
         interest = bank_settings.get("interest_rate", 0.20) if bank_settings else 0.20
         overdue_days = bank_settings.get("overdue_penalty_days", 3) if bank_settings else 3
+        try:
+            owner = await loan_funding.bank_owner(db, bank)
+        except HTTPException:
+            continue
+        if owner["id"] == current_user.id:
+            continue
         bank_options.append({
+            "available": await loan_funding.available(db, loan_funding.bank_pool(bank["id"], owner["id"])),
             "bank_id": bank["id"],
-            "bank_name": config.get("name", {}).get("ru", "Банк"),
+            "bank_name": bank.get("name") or "Банк",
             "owner": bank_owner,
             "level": bank.get("level", 1),
             "interest_rate": min(interest, 0.40),
@@ -15954,7 +14833,9 @@ async def calculate_max_credit(business_id: str, current_user: User = Depends(ge
         "business_value": round(total_value, 2),
         "plot_value": plot_value,
         "max_credit": max_credit,
+        "minimum_payment_pct": (gov_settings or {}).get("minimum_payment_pct", 1),
         "government": {
+            "available": await loan_funding.available(db, loan_funding.GOV),
             "interest_rate": gov_rate,
             "max_salary_deduction": 0.40,
         },
@@ -15964,7 +14845,18 @@ async def calculate_max_credit(business_id: str, current_user: User = Depends(ge
 
 @api_router.post("/credit/apply")
 async def apply_for_credit(data: CreditSystemRequest, current_user: User = Depends(get_current_user)):
-    """Apply for a credit/loan"""
+    return await atomic.once(db, "loan_issue", current_user.id, data.request_id, data.model_dump(),
+        lambda store, op: _issue_loan(store, data, current_user, op))
+
+
+async def _issue_loan(db, data, current_user, op):
+    from core import wallet
+    from core.money import debit
+    import math
+    import ledger
+    loan_funding.units(data.amount)
+    if not math.isfinite(data.salary_deduction_percent):
+        raise HTTPException(422, "invalid_deduction")
     ui = await get_user_identifiers(current_user)
     if not ui["user"]:
         raise HTTPException(status_code=401, detail="Пользователь не найден")
@@ -16000,55 +14892,31 @@ async def apply_for_credit(data: CreditSystemRequest, current_user: User = Depen
         raise HTTPException(status_code=400, detail="Бизнес на продаже — снимите с продажи, чтобы оформить кредит")
     
     # Calculate business value and max credit (same logic as calculate_max_credit)
+    if business.get("is_seized") or business.get("rental_id") or business.get("is_trial"):
+        raise HTTPException(409, "collateral_unavailable")
     biz_type = business.get("business_type", "")
-    level = business.get("level", 1)
-    
-    # Always get config for fallback
-    config = BUSINESSES.get(biz_type, {})
-    
-    # Get base cost from business record or config
-    base_cost = business.get("base_cost_ton")
-    if not base_cost:
-        base_cost = config.get("base_cost_ton", 5)
-    
-    total_value = base_cost
-    for lvl in range(2, level + 1):
-        total_value += base_cost * (UPGRADE_COST_MULTIPLIER ** (lvl - 1))
-    
-    # Add plot value - get actual plot price (same logic as calculate_max_credit)
-    plot = await db.plots.find_one({"id": business.get("plot_id")}, {"_id": 0})
-    if not plot:
-        plot = await db.plots.find_one({"business_id": data.collateral_business_id}, {"_id": 0})
-    plot_value = plot.get("price", 0) if plot else 0
-    
-    # If plot has no price stored, calculate based on zone
-    if plot_value == 0:
-        zone = business.get("zone", "outer")
-        if plot:
-            zone = plot.get("zone", zone)
-        zone_prices = {"core": 100, "center": 50, "middle": 25, "outer": 10}
-        plot_value = zone_prices.get(zone, 10)
-    
-    total_value += plot_value
-    
-    max_credit = total_value * 0.30
-    
-    if data.amount <= 0 or data.amount > max_credit:
-        raise HTTPException(status_code=400, detail=f"Сумма должна быть от 0.01 до {max_credit:.2f} GRAM")
-    
-    # Determine lender type
+    total_value, max_credit = await loan_funding.valuation(db, business, user["id"])
+    if data.amount > max_credit:
+        raise HTTPException(409, detail=f"Подтверждённый лимит залога — {max_credit:g} GRAM")
+    settings = await db.game_settings.find_one({"type": "credit_settings"}) or {}
+    fund = loan_funding.GOV
     is_bank = data.lender_type != "government"
     
     if is_bank:
         bank = await db.businesses.find_one({"id": data.lender_type}, {"_id": 0})
-        if not bank or "bank" not in bank.get("business_type", ""):
+        if not bank or bank.get("business_type") != "gram_bank" or bank.get("durability", 0) < 50 or bank.get("is_seized") or bank.get("on_sale"):
             raise HTTPException(status_code=400, detail="Указанный банк не найден")
         
         bank_settings = await db.credit_bank_settings.find_one({"bank_id": data.lender_type}, {"_id": 0})
         interest_rate = min(bank_settings.get("interest_rate", 0.20) if bank_settings else 0.20, 0.40)
         overdue_days = bank_settings.get("overdue_penalty_days", 3) if bank_settings else 3
         max_deduction = 0.40  # Changed from 0.25 to 0.40 (40%)
-        lender_id = bank.get("owner", "")
+        owner = await loan_funding.bank_owner(db, bank)
+        from core.referral_qualification import relationship
+        if await relationship(db, user, owner):
+            raise HTTPException(409, "related_bank")
+        lender_id = owner["id"]
+        fund = loan_funding.bank_pool(bank["id"], lender_id)
         lender_name = f"Банк (Ур. {bank.get('level', 1)})"
     else:
         gov_settings = await db.game_settings.find_one({"type": "credit_settings"}, {"_id": 0})
@@ -16058,10 +14926,12 @@ async def apply_for_credit(data: CreditSystemRequest, current_user: User = Depen
         lender_id = "government"
         lender_name = "Государство"
     
-    if data.salary_deduction_percent <= 0 or data.salary_deduction_percent > max_deduction * 100:
+    if data.salary_deduction_percent < 1 or data.salary_deduction_percent > max_deduction * 100:
         raise HTTPException(status_code=400, detail=f"Процент с зарплаты должен быть от 1% до {int(max_deduction*100)}%")
     
-    total_debt = round(data.amount * (1 + interest_rate), 2)
+    if not 0 <= interest_rate <= 0.40 or not isinstance(overdue_days,int) or overdue_days < 1:
+        raise HTTPException(409, "invalid_credit_terms")
+    total_debt = float(debit(number(data.amount) * (1 + number(interest_rate))))
     
     credit = {
         "id": str(uuid.uuid4()),
@@ -16074,7 +14944,9 @@ async def apply_for_credit(data: CreditSystemRequest, current_user: User = Depen
         "collateral_business_id": data.collateral_business_id,
         "collateral_business_type": biz_type,
         "collateral_value": round(total_value, 2),
-        "amount": round(data.amount, 2),
+        "amount": data.amount,
+        "funding_account": fund, "contract_version": 2, "principal_paid": 0,
+        "minimum_payment": loan_funding.minimum(data.amount, settings),
         "interest_rate": interest_rate,
         "total_debt": total_debt,
         "paid": 0.0,
@@ -16089,20 +14961,15 @@ async def apply_for_credit(data: CreditSystemRequest, current_user: User = Depen
         "next_payment_due": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
     }
     
+    marked = await db.businesses.update_one({"id":data.collateral_business_id, "on_sale":{"$ne":True}},
+        {"$set":{"last_credit_id":credit["id"]}})
+    if not marked.modified_count:
+        raise HTTPException(409, "collateral_changed")
+    await wallet.transfer(db, op, "real", fund, wallet.user(user["id"]), data.amount,
+                          "credit_issued", credit["id"])
     await db.credits.insert_one(credit)
-    
-    # Credit the amount to borrower
-    await db.users.update_one(
-        get_user_filter(user),
-        {"$inc": {"balance_ton": data.amount}}
-    )
-    try:
-        import ledger as _ledger
-        await _ledger.record(db, "credit_issued", data.amount, user_id=user.get("id"), ref=credit["id"], note=lender_name)
-    except Exception:
-        pass
-    
-    # Record credit transaction in history
+    if not is_bank:
+        await ledger.record(db, "credit_issued", data.amount, user_id=user["id"], ref=credit["id"], note=lender_name)
     credit_tx = {
         "id": str(uuid.uuid4()),
         "type": "credit_taken",
@@ -16179,8 +15046,14 @@ async def credit_sale_deduction_estimate(
 
 
 @api_router.post("/credit/repay/{credit_id}")
-async def repay_credit(credit_id: str, amount: float = 0, current_user: User = Depends(get_current_user)):
-    """Early repayment of credit"""
+async def repay_credit(credit_id: str, request_id: str, amount: float = 0, current_user: User = Depends(get_current_user)):
+    if amount != 0:
+        loan_funding.units(amount)
+    return await atomic.once(db, "loan_repay", current_user.id, request_id, [credit_id,amount],
+        lambda store, op: _repay_credit(store,credit_id,amount,current_user))
+
+
+async def _repay_credit(db, credit_id, amount, current_user):
     ui = await get_user_identifiers(current_user)
     if not ui["user"]:
         raise HTTPException(status_code=401, detail="Пользователь не найден")
@@ -16199,18 +15072,17 @@ async def repay_credit(credit_id: str, amount: float = 0, current_user: User = D
     if user.get("balance_ton", 0) < pay_amount:
         raise HTTPException(status_code=400, detail="Недостаточно средств")
     
-    # Deduct from user — F10 atomic compare-and-set.
-    _credit_upd = await db.users.find_one_and_update(
-        {**get_user_filter(user), "balance_ton": {"$gte": pay_amount}},
-        {"$inc": {"balance_ton": -pay_amount}},
-        return_document=ReturnDocument.AFTER,
-    )
-    if not _credit_upd:
-        raise HTTPException(status_code=400, detail="Недостаточно средств")
-    
-    new_remaining = round(remaining - pay_amount, 2)
-    new_paid = round(credit.get("paid", 0) + pay_amount, 2)
-    
+    if credit.get("contract_version") == 2:
+        if credit["borrower_id"] != user["id"]:
+            raise HTTPException(403,"borrower_required")
+        return await loan_funding.collect(db, credit, pay_amount, datetime.now(timezone.utc).isoformat(), "manual")
+    paid = await debit_user_split({"id": user["id"]}, pay_amount, use_bonus=False)
+    if not paid["ok"]:
+        raise HTTPException(400, "insufficient_available_balance")
+    pay_amount = paid["from_real"]
+    new_remaining = round(remaining - pay_amount, 6)
+    new_paid = round(credit.get("paid", 0) + pay_amount, 6)
+
     update = {
         "$set": {
             "remaining": new_remaining,
@@ -16261,6 +15133,8 @@ async def repay_credit(credit_id: str, amount: float = 0, current_user: User = D
         import ledger as _ledger
         await _ledger.record(db, "credit_repaid", _to_platform, user_id=user.get("id"), ref=credit_id)
     except Exception:
+        if atomic.active():
+            raise
         pass
     # If bank loan, ONLY the interest portion goes to the bank owner.
     # The principal portion is a sink (i.e. goes to the government / treasury).
@@ -16334,6 +15208,7 @@ async def get_bank_settings(business_id: str, current_user: User = Depends(get_c
     instant_fee = settings.get("instant_fee", BankingSystem.INSTANT_FEE) if settings else BankingSystem.INSTANT_FEE
     return {
         "business_id": business_id,
+        "reserve": await loan_funding.available(db, loan_funding.bank_pool(business_id, current_user.id)),
         "interest_rate_percent": int(round(min(max(interest_rate, 0), 0.40) * 100)),
         "instant_fee_percent": int(round(min(max(instant_fee, 0), 0.05) * 100)),
         "max_interest_percent": 40,
@@ -16408,69 +15283,7 @@ async def activate_promo_code(
     if not ui["user"]:
         raise HTTPException(status_code=401, detail="Пользователь не найден")
     
-    promo = await db.promos.find_one({"code": promo_code.upper().strip(), "is_active": True})
-    if not promo:
-        raise HTTPException(status_code=404, detail="Промокод не найден или неактивен")
-    
-    if promo.get("current_uses", 0) >= promo.get("max_uses", 1):
-        raise HTTPException(status_code=400, detail="Промокод уже использован максимальное количество раз")
-    
-    # Check if user already used this promo
-    user_id = ui["user"].get("id", "")
-    used = await db.promo_uses.find_one({"promo_id": promo["id"], "user_id": user_id})
-    if used:
-        raise HTTPException(status_code=400, detail="Вы уже использовали этот промокод")
-    
-    amount = promo.get("amount", 0)
-    
-    # Credit user
-    await db.users.update_one(
-        get_user_filter(ui["user"]),
-        {"$inc": {"balance_ton": amount}}
-    )
-    try:
-        import ledger as _ledger
-        await _ledger.record(db, "admin_credit", amount, user_id=user_id, ref=promo.get("id"), note=f"Промокод {promo.get('code', '')}")
-    except Exception:
-        pass
-    
-    # Record usage
-    await db.promo_uses.insert_one({
-        "promo_id": promo["id"],
-        "user_id": user_id,
-        "amount": amount,
-        "used_at": datetime.now(timezone.utc).isoformat()
-    })
-    
-    # Increment usage counter
-    await db.promos.update_one(
-        {"id": promo["id"]},
-        {"$inc": {"current_uses": 1}}
-    )
-    
-    # Log transaction
-    await db.transactions.insert_one({
-        "id": str(uuid.uuid4()),
-        "user_id": user_id,
-        "type": "promo_activation",
-        "amount": amount,  # Positive - user received money
-        "details": {
-            "promo_code": promo_code.upper(),
-            "promo_name": promo.get("name", "")
-        },
-        "created_at": datetime.now(timezone.utc).isoformat()
-    })
-    
-    # Get new balance
-    updated_user = await db.users.find_one(get_user_filter(ui["user"]), {"_id": 0, "balance_ton": 1})
-    new_balance = updated_user.get("balance_ton", 0) if updated_user else 0
-    
-    return {
-        "status": "activated",
-        "amount": amount,
-        "promo_name": promo.get("name", ""),
-        "new_balance": new_balance
-    }
+    return await promo_codes.activate(db, ui["user"].get("id"), promo_code)
 
 
 # ==================== TELEGRAM BINDING ====================
@@ -16881,21 +15694,15 @@ async def get_build_recommendations(current_user: User = Depends(get_current_use
             continue
         
         produces = config.get("produces", "")
-        consumes = config.get("consumes", {})
         
         # Base production at level 1
         base_prod = BUSINESS_LEVELS.get(biz_type, {}).get("production", {}).get(1, 0)
         resource_supply[produces] = resource_supply.get(produces, 0) + base_prod * count
         
         # Consumption
-        base_cons = BUSINESS_LEVELS.get(biz_type, {}).get("consumption", {}).get(1, {})
-        if isinstance(base_cons, dict):
-            for res_name, amount in base_cons.items():
-                resource_demand[res_name] = resource_demand.get(res_name, 0) + amount * count
-        else:
-            for res_name, ratio in consumes.items():
-                resource_demand[res_name] = resource_demand.get(res_name, 0) + base_cons * ratio * count
-    
+        for res_name, amount in get_consumption_breakdown(biz_type, 1).items():
+            resource_demand[res_name] = resource_demand.get(res_name, 0) + amount * count
+
     # Find deficits (demand > supply)
     deficits = {}
     for resource in set(list(resource_supply.keys()) + list(resource_demand.keys())):
@@ -17260,130 +16067,34 @@ security_router = create_security_router(db)
 
 # ==================== ADMIN: BUSINESS PRODUCTION / CONSUMPTION EDITOR ====================
 # View & edit how much each business TYPE produces / consumes per level (1..10).
-# Reads from the SAME business_config source the live businesses use, and edits
-# apply to EVERY business of that type immediately. Overrides are persisted in
-# db.business_config_overrides and re-applied on startup.
+from core import recipe_versions
+
 
 @admin_router.get("/business-config")
 async def admin_get_business_config(admin: User = Depends(get_admin_user)):
-    """Return the full production/consumption matrix for every business type."""
     from business_config import get_business_config_matrix
-    return {"businesses": get_business_config_matrix()}
+    version = await recipe_versions.sync(db, bootstrap=True)
+    return {"businesses":get_business_config_matrix(), "version":version}
 
 
 @admin_router.put("/business-config/{business_type}")
-async def admin_update_business_config(
-    business_type: str,
-    payload: dict = Body(default={}),
-    admin: User = Depends(get_admin_user),
-):
-    """Edit per-level production/consumption for ONE business type and apply it
-    to ALL businesses of that type (they share this config).
-    Body: {"production": {"1": 110, ...}, "consumption": {"1": {"biomass": 26}, ...}}
-    """
-    from business_config import (
-        apply_config_override, get_business_config_entry, BUSINESS_KEY_MAP,
-        BUSINESS_LEVELS, UPGRADE_COSTS_TABLE,
-    )
-    production = payload.get("production") or {}
-    consumption = payload.get("consumption") or {}
-    storage = payload.get("storage") or {}
-    upgrade = payload.get("upgrade") or {}
+async def admin_update_business_config(business_type: str, payload: dict = Body(...),
+                                       admin: User = Depends(get_admin_user)):
+    from business_config import get_business_config_entry
+    version = await recipe_versions.publish(db, admin.id, payload.get("version"), business_type, payload)
+    return {"success":True, "business":get_business_config_entry(business_type), "version":version}
 
-    ok = apply_config_override(business_type, production, consumption, storage, upgrade)
-    if not ok:
-        raise HTTPException(status_code=404, detail=f"Unknown business type: {business_type}")
-    # durability: shifts that wear 100% + $CITY per 1% of repair (decimals like 0.3 allowed; empty = default)
-    from business_config import apply_durability_override, DURABILITY_OVERRIDES
-    dur = payload.get("durability") if isinstance(payload.get("durability"), dict) else None
-    if dur is not None:
-        def _num(v, lo, hi, name):
-            if v in (None, ""):
-                return None
-            try:
-                f = float(str(v).replace(",", "."))
-            except ValueError:
-                raise HTTPException(status_code=400, detail=f"{name}: нужно число")
-            if not (lo < f <= hi):
-                raise HTTPException(status_code=400, detail=f"{name}: от {lo} до {hi}")
-            return round(f, 4)
-        by_level = None
-        if isinstance(dur.get("repair_cost_by_level"), dict):
-            by_level = {str(k): _num(v, -0.0001, 1000000, f"Ремонт 1% (ур. {k})") for k, v in dur["repair_cost_by_level"].items()}
-            by_level = {k: v for k, v in by_level.items() if v is not None}
-        shifts_lv = None
-        if isinstance(dur.get("shifts_by_level"), dict):
-            shifts_lv = {str(k): _num(v, 0, 10000, f"Смен до износа (ур. {k})") for k, v in dur["shifts_by_level"].items()}
-            shifts_lv = {k: v for k, v in shifts_lv.items() if v is not None}
-        apply_durability_override(business_type,
-                                  _num(dur.get("shifts_per_100"), 0, 10000, "Смен на 100% прочности"),
-                                  _num(dur.get("repair_cost_per_pct_city"), -0.0001, 1000000, "Стоимость 1% прочности"),
-                                  by_level, shifts_lv)
 
-    mapped = BUSINESS_KEY_MAP.get(business_type, business_type)
-    # Persist the CURRENT (post-merge) tables so the change survives restarts.
-    cur = BUSINESS_LEVELS.get(mapped, {})
-    prod_doc = {str(k): int(v) for k, v in (cur.get("production") or {}).items()}
-    stor_doc = {str(k): int(v) for k, v in (cur.get("storage") or {}).items()}
-    cons_doc = {
-        str(k): {rid: int(a) for rid, a in (v or {}).items()}
-        for k, v in (cur.get("consumption") or {}).items()
-        if isinstance(v, dict)
-    }
-    upg_doc = {
-        str(k): {
-            "city": int((v or {}).get("city", 0) or 0),
-            "resource": (v or {}).get("resource"),
-            "qty": int((v or {}).get("qty", 0) or 0),
-        }
-        for k, v in (UPGRADE_COSTS_TABLE.get(mapped) or {}).items()
-        if isinstance(v, dict)
-    }
-    await db.business_config_overrides.update_one(
-        {"business_type": mapped},
-        {"$set": {
-            "business_type": mapped,
-            "production": prod_doc,
-            "consumption": cons_doc,
-            "storage": stor_doc,
-            "upgrade": upg_doc,
-            "durability": DURABILITY_OVERRIDES.get(mapped) or {},
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "updated_by": getattr(admin, "id", None),
-        }},
-        upsert=True,
-    )
-    return {"success": True, "business": get_business_config_entry(mapped)}
+@admin_router.post("/business-config/rollback/{version}")
+async def rollback_business_config(version: int, payload: dict = Body(...), admin: User = Depends(get_admin_user)):
+    current = await recipe_versions.publish(db,admin.id,payload.get("version"),restore=version)
+    return {"success":True, "version":current}
 
 
 @app.on_event("startup")
 async def load_business_config_overrides():
-    """Re-apply admin production/consumption overrides from DB on startup so
-    edits persist across restarts (BUSINESS_LEVELS is otherwise code-defined)."""
-    try:
-        from business_config import apply_config_override
-        applied = 0
-        async for doc in db.business_config_overrides.find({}):
-            try:                                       # durability settings saved from the admin
-                from business_config import apply_durability_override as _ado
-                _d = doc.get("durability") or {}
-                if _d:
-                    _ado(doc.get("business_type"), _d.get("shifts_per_100"), _d.get("repair_cost_per_pct_city"),
-                         _d.get("repair_cost_by_level"), _d.get("shifts_by_level"))
-            except Exception:
-                pass
-            if apply_config_override(
-                doc.get("business_type"),
-                doc.get("production") or {},
-                doc.get("consumption") or {},
-                doc.get("storage") or {},
-                doc.get("upgrade") or {},
-            ):
-                applied += 1
-        if applied:
-            logger.info(f"[business-config] re-applied {applied} override(s) from DB")
-    except Exception as e:
-        logger.warning(f"[business-config] override load skipped: {e}")
+    await recipe_versions.sync(db,bootstrap=True)
+    app.state.recipe_sync = True
 
 
 # Import business and history routers
@@ -17424,7 +16135,9 @@ async def deliveries_speedup(shipment_id: str, current_user: User = Depends(get_
 async def payback_of_my_business(business_id: str, current_user: User = Depends(get_current_user)):
     """My business: payback of what it cost at its level, and of its next upgrade — in ideal conditions."""
     import payback as _pb
-    biz = await db.businesses.find_one({"id": business_id}, {"_id": 0})
+    account = (await get_user_identifiers(current_user))["user"] or {}
+    owners = [account[k] for k in ("id", "wallet_address", "email") if account.get(k)]
+    biz = await db.businesses.find_one({"id": business_id, "owner": {"$in": owners}}, {"_id": 0})
     if not biz:
         raise HTTPException(status_code=404, detail="Бизнес не найден")
     return await _pb.for_business(db, biz)
@@ -17838,7 +16551,7 @@ from core import tg_avatar as _tg_avatar_mod
 app.include_router(_tg_avatar_mod.create_avatars_router())  # /api/avatars/<file> (Telegram profile photos)
 import alliances as _alliances_mod
 app.include_router(_alliances_mod.create_alliances_router(db, get_current_user, get_current_admin))  # /api/alliances
-app.include_router(reconciliation.create_reconciliation_router(db, get_current_admin))  # /api/admin/reconciliation
+app.include_router(reconciliation.create_reconciliation_router(db, get_current_admin, finance_admin))  # /api/admin/reconciliation
 import multi_accounts as _multi_accounts
 app.include_router(_multi_accounts.create_multi_accounts_router(db, get_current_admin))  # /api/admin/multi
 import withdraw_feed as _withdraw_feed
@@ -17848,7 +16561,7 @@ app.include_router(city_pass.create_city_pass_router(db, get_current_user, get_c
 import season as _season_mod  # «Сезоны»: the New Year season, its prize pool and standings
 app.include_router(_season_mod.create_season_router(db, get_current_user, get_current_admin, get_current_admin_with_2fa))  # /api/season, /api/admin/seasons
 import founder_pass as _founder_pass  # Founder Pass (private investor pool) + profile card
-app.include_router(_founder_pass.create_founder_pass_router(db, get_current_user, get_current_admin))  # /api/founder-pass, /api/profile/card
+app.include_router(_founder_pass.create_founder_pass_router(db, get_current_user, get_current_admin, finance_admin))  # /api/founder-pass, /api/profile/card
 import ledger as _ledger_mod  # platform ledger → admin «Доходы»
 app.include_router(_ledger_mod.create_ledger_router(db, get_current_admin))  # /api/admin/ledger/*
 import market_analytics as _market_analytics  # «Аналитика» + production chain
@@ -18605,8 +17318,24 @@ async def _migrate_dedupe_plots() -> dict:
 
 @app.on_event("startup")
 async def startup_event():
+    from core.partner_returns import indexes as return_indexes
+    await return_indexes(db)
+    await loan_funding.indexes(db)
+    await db.plot_cells.create_index([("city",1),("x",1),("y",1)],unique=True)
+    await db.task_completions.create_index([("user_id",1),("task_id",1),("period_id",1)],unique=True,
+                                            partialFilterExpression={"period_id":{"$type":"string"}})
+    from market_maker import BUY_ORDER
+    await db.market_listings.create_index([("status", 1), *BUY_ORDER])
+    await db.market_listings.create_index("id")
+    await db.partner_program_progress.create_index([("program_id", 1), ("user_id", 1), ("period_id", 1)],
+        unique=True, partialFilterExpression={"period_id": {"$exists": True}})
+    await db.operation_receipts.create_index([("actor", 1), ("created_at", -1)])
+    await db.mm_daily.create_index("day", unique=True)
+    await db.mm_inventory.create_index("resource", unique=True)
     """Initialize services on startup"""
     logger.info("🚀 Starting GRAM City Builder API...")
+    from security.security_router import _ensure_passkey_indexes
+    await _ensure_passkey_indexes(db)
 
     # Email delivery config diagnostics (secret-free). Surfaces the #1 prod
     # email failure — an unverified SENDER_EMAIL domain — directly in the boot
@@ -18680,6 +17409,11 @@ async def startup_event():
                 from apscheduler.triggers.interval import IntervalTrigger as _IT
                 if _bgsched:
                     _bgsched.add_job(auto_reclaim_inactive_chats, _IT(minutes=5), id="support_auto_reclaim", replace_existing=True)
+
+                    from core.market_price_reference import publish_daily
+                    _bgsched.add_job(publish_daily, "cron", args=[db], hour=0, minute=0, timezone="UTC",
+                                     next_run_time=datetime.now(timezone.utc), id="market_reference_daily",
+                                     replace_existing=True, coalesce=True, max_instances=1)
 
                     async def _city_market_cycle():
                         try:

@@ -83,18 +83,18 @@ def test_rate_and_switched_off_sources():
     run(go())
 
 
-def test_market_deal_gives_both_sides_points_but_not_one_person_and_not_the_city():
+async def review(db):
+    s = await db.seasons.find_one({"id":"s1"})
+    p = await se.final_preview(db, s)
+    return await se.approve(db, "s1", p["review_id"], "reviewer")
+
+
+def test_unsigned_market_calls_give_nothing():
     async def go():
         db = await _db()
-        await se.on_market(db, "t1", "a", "b", 1.0, 0.4)                    # the buyer paid 0.4 real
-        await se.on_market(db, "t1", "a", "b", 1.0, 0.4)                    # the same deal again: once
-        await se.on_market(db, "t2", "a", "CITY_MARKET", 1.0, 1.0)          # bought from the City: buyer only
-        await db.user_devices.insert_many([{"user_id": "b", "kind": "id", "dev": "d"}, {"user_id": "c", "kind": "id", "dev": "d"}])
-        await se.on_market(db, "t3", "c", "b", 5.0, 5.0)                    # one device on both sides: nothing
-        await se.on_market(db, "t4", "a", "a", 5.0, 5.0)                    # oneself: nothing
-        assert (await row(db, "a"))["by_source"] == {"market_buy": 140}
-        assert (await row(db, "b"))["by_source"] == {"market_sell": 40}
-        assert await row(db, "c") == {}
+        await se.on_market(db, {"id":"t1", "status":"pending"})
+        assert not await se.add_points(db, "a", "market_buy", 1, "tampered")
+        assert await row(db,"a") == {}
     run(go())
 
 
@@ -107,7 +107,7 @@ def test_nothing_counts_before_the_start_or_after_the_end():
         await db.seasons.update_one({"id": "s1"}, {"$set": {"starts_at": (NOW - timedelta(days=9)).isoformat(),
                                                               "ends_at": (NOW - timedelta(seconds=1)).isoformat()}})
         se._forget_active()
-        await se.on_market(db, "t9", "a", "b", 1.0, 1.0)
+        await se.on_market(db, {"tx_type":"market_purchase", "status":"completed", "id":"t9"})
         assert await row(db, "a") == {}
     run(go())
 
@@ -165,6 +165,7 @@ def test_payout_by_places_to_the_main_balance_with_minimum_skin_and_exclusion():
         await settle()
         await end_now(db)
         await db.season_points.update_one({"season_id": "s1", "user_id": "d"}, {"$set": {"disq": True}})
+        await review(db)
         rep = await se.pay(db, "s1", "admin")
         # charges 5.9 GRAM → pool 10 + 1.18; d is excluded: a 1st, b 2nd, c 3rd (30 points < 50: no prize)
         pool = 10 + 0.2 * 5.9
@@ -214,17 +215,14 @@ def test_public_view_shows_my_place_prize_and_distance_to_the_prize_zone():
     run(go())
 
 
-def test_deals_with_one_player_count_without_a_limit_and_a_sale_is_not_spending():
+def test_manual_review_required_even_in_auto_mode():
     async def go():
-        db = await _db({"pair_cap_ton": 1.0})                                # an old season's cap is ignored
-        await se.on_market(db, "p1", "a", "b", 0.8, 0.8)
-        await se.on_market(db, "p2", "b", "a", 0.5, 0.5)                    # back the other way: counts
-        await se.on_market(db, "p2", "b", "a", 0.5, 0.5)                    # the same deal twice: not again
-        await se.on_market(db, "p3", "a", "b", 1.0, 1.0)                    # past the old cap: still counts
-        a, b = await row(db, "a"), await row(db, "b")
-        assert a["by_source"] == {"market_buy": 180, "market_sell": 50}
-        assert b["by_source"] == {"market_sell": 180, "market_buy": 50}
-        assert abs(b["spent_real_ton"] - 0.5) < 1e-9                         # what b got for sales is not spending
+        db = await _db()
+        await end_now(db)
+        with pytest.raises(HTTPException) as exc:
+            await se.pay(db, "s1", "admin")
+        assert exc.value.status_code == 409
+        assert await se.finish_due(db) == []
     run(go())
 
 
@@ -275,6 +273,7 @@ def test_a_payout_cut_off_by_an_error_can_be_finished_without_paying_twice():
                             raise RuntimeError("mongo went away")
                         return await users.update_one(flt, upd, *a, **k)
                 return Users()
+        await review(db)
         with pytest.raises(RuntimeError):
             await se.pay(Flaky(db), "s1", "admin")
         assert (await db.seasons.find_one({"id": "s1"}))["status"] == "published"
@@ -301,7 +300,7 @@ def test_equal_points_take_the_place_the_payout_gives():
     run(go())
 
 
-def test_at_the_end_time_the_season_counts_results_and_gives_the_prizes_by_itself():
+def test_auto_payout_after_approval():
     async def go():
         db = await _db({"min_points": 0, "cap_to_spend": False, "seed_ton": 10.0,
                         "rewards": [{"from": 1, "to": 1, "pct_each": 30, "skin_group": "winter"},
@@ -318,19 +317,13 @@ def test_at_the_end_time_the_season_counts_results_and_gives_the_prizes_by_itsel
         class Mgr:
             async def broadcast(self, m):
                 sent.append(m)
-        task = asyncio.get_running_loop().create_task(se.run_auto_finish(db, Mgr()))
-        try:
-            await asyncio.sleep(0.6)
-            assert (await db.seasons.find_one({"id": "s1"}))["status"] == "published"      # not before the end
-            for _ in range(40):
-                await asyncio.sleep(0.1)
-                if (await db.seasons.find_one({"id": "s1"}))["status"] == "paid":
-                    break
-        finally:
-            task.cancel()
+        assert await se.finish_due(db) == []
+        await end_now(db)
+        assert await se.finish_due(db) == []
+        await review(db)
+        assert len(await se.finish_due(db, Mgr())) == 1
         s = await db.seasons.find_one({"id": "s1"})
         assert s["status"] == "paid" and s["payout"]["by"] == "auto"
-        assert (to := datetime.fromisoformat(s["paid_at"])) >= end and (to - end).total_seconds() < 1.5   # right at the end
         pool = 10 + 0.2 * 3.0
         a, b = [await db.users.find_one({"id": u}) for u in "ab"]
         assert abs(a["balance_ton"] - round(pool * 0.3, 6)) < 1e-9 and abs(b["balance_ton"] - round(pool * 0.1, 6)) < 1e-9
@@ -409,6 +402,7 @@ def test_a_crash_right_after_the_money_is_credited_does_not_pay_twice():
 
             def __getitem__(self, name):
                 return db[name]
+        await review(db)
         with pytest.raises(RuntimeError):
             await se.pay(Crashy(), "s1", "auto")
         await se.pay(db, "s1", "auto")

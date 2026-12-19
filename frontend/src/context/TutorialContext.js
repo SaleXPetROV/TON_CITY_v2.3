@@ -6,6 +6,31 @@ const API = `${BACKEND_URL}/api`;
 
 const TutorialContext = createContext(null);
 
+const TutorialTour = React.lazy(() => import('@/components/tutorial/TutorialTour'));
+const TutorialStartModal = React.lazy(() => import('@/components/tutorial/TutorialStartModal'));
+const finishComponent = (name) => React.lazy(() => import('@/components/tutorial/TutorialFinishModal')
+  .then(module => ({ default: module[name] })));
+const TutorialFinishConfirm = finishComponent('TutorialFinishConfirm');
+const TutorialCompletedModal = finishComponent('TutorialCompletedModal');
+const TutorialAbandonConfirm = finishComponent('TutorialAbandonConfirm');
+
+// Only the server-assigned cohort loads the interactive tour. The guide and
+// the tutorial must never compete for the same click or show two welcome cards.
+export function TutorialOnboarding({ children }) {
+  const { onboardingMode, active, statusLoaded } = useTutorial();
+  if (!statusLoaded) return null;
+  if (!active && onboardingMode !== 'tutorial') return children;
+  return (
+    <React.Suspense fallback={null}>
+      <TutorialStartModal />
+      <TutorialTour />
+      <TutorialCompletedModal />
+      <TutorialFinishConfirm />
+      <TutorialAbandonConfirm />
+    </React.Suspense>
+  );
+}
+
 export function TutorialProvider({ children, user }) {
   const [active, setActive] = useState(false);
   const [completed, setCompleted] = useState(false);
@@ -30,7 +55,9 @@ export function TutorialProvider({ children, user }) {
   // Finish close silently without forcing the user to pick again.
   const [t3RewardClaimed, setT3RewardClaimed] = useState(false);
   const [statusLoaded, setStatusLoaded] = useState(false);
-  const lastStatusRef = useRef(null);
+  const [onboardingMode, setOnboardingMode] = useState('quests');
+  const statusRequest = useRef(0);
+  const navigate = useNavigate();
 
   const getToken = () => localStorage.getItem('token');
 
@@ -46,46 +73,52 @@ export function TutorialProvider({ children, user }) {
   }, []);
 
   const refreshStatus = useCallback(async () => {
+    const requestId = ++statusRequest.current;
     const token = getToken();
-    if (!token) return null;
+    if (!token) { setStatusLoaded(true); return null; }
     try {
       const res = await fetch(`${API}/tutorial/status`, { headers: { Authorization: `Bearer ${token}` } });
       if (!res.ok) return null;
       const data = await res.json();
+      if (requestId !== statusRequest.current) return null;
+      setOnboardingMode(data.onboarding_mode || 'quests');
+      if (typeof data.t3_reward_claimed === 'boolean') setT3RewardClaimed(data.t3_reward_claimed);
+      if (data.active || data.completed) setShowStartModal(false);
       setActive(!!data.active);
       setCompleted(!!data.completed);
       setCurrentStepId(data.current_step_id);
       setCurrentStep(data.current_step);
       setSteps(data.steps || []);
       setState(data.state || { fake_plots: [], fake_resources: {}, fake_lot_id: null });
-      lastStatusRef.current = data;
-      setStatusLoaded(true);
+
       return data;
     } catch (e) {
       console.warn('[tutorial] status failed', e);
       return null;
+    } finally {
+      if (requestId === statusRequest.current) setStatusLoaded(true);
     }
   }, []);
 
-  // Initial fetch when user is available
+  // Never reuse another account's practice inventory or a late HTTP response.
   useEffect(() => {
-    if (user?.id) {
-      refreshStatus();
-      refreshT3Status();
-    }
+    setStatusLoaded(false);
+    setActive(false);
+    setCompleted(false);
+    setState({});
+    setCurrentStep(null);
+    setCurrentStepId(null);
+    setOnboardingMode('quests');
+    setT3RewardClaimed(false);
+    setShowStartModal(false);
+    setShowFinishConfirm(false);
+    setShowCompletedModal(false);
+    setShowAbandonConfirm(false);
+    if (user?.id) refreshStatus();
+    return () => { ++statusRequest.current; };
   }, [user?.id, refreshStatus]);
 
-  // Auto-show start modal for fresh users (not completed, not active).
-  // Source of truth: DB (`completed` / `active` fields on user). We do NOT
-  // rely on sessionStorage — so that clearing `tutorial_completed` in the DB
-  // (e.g. admin `reset`) immediately re-enables the welcome prompt.
-  //
-  // v2.3.x — if the user has already claimed the one-shot T3 reward in a
-  // previous run, we NEVER auto-prompt again (even if `tutorial_completed`
-  // was flipped back to false by /reset). Prevents "tutorial keeps
-  // reopening after each login" cases reported for TON-wallet-registered
-  // users. Replay is still possible via the explicit sidebar/menu button.
-  // the first-run «Choose your language» window goes first — the tutorial prompt waits for it
+  // Wait for the first language choice before showing the interactive tour.
   const [langPicked, setLangPicked] = useState(() => { try { return localStorage.getItem('ton_city_lang_explicit') === '1'; } catch (_) { return false; } });
   useEffect(() => {
     const on = () => { try { setLangPicked(localStorage.getItem('ton_city_lang_explicit') === '1'); } catch (_) { /* ignore */ } };
@@ -94,34 +127,26 @@ export function TutorialProvider({ children, user }) {
   }, []);
   useEffect(() => {
     if (!user?.id) return;
-    if (!statusLoaded) return;
+    if (!statusLoaded || onboardingMode !== 'tutorial') return;
     if (!(user.language_chosen || langPicked)) return;
     if (active || completed) return; // already in tutorial or already done
     if (t3RewardClaimed) return;      // already got reward — don't auto-prompt
     // Small delay so the UI settles before opening
     const timer = setTimeout(() => setShowStartModal(true), 800);
     return () => clearTimeout(timer);
-  }, [active, completed, t3RewardClaimed, user?.id, statusLoaded, user?.language_chosen, langPicked]);
+  }, [active, completed, t3RewardClaimed, onboardingMode, user?.id, statusLoaded, user?.language_chosen, langPicked]);
 
-  // Manual launcher: used by sidebar/mobile-nav/landing-page tutorial buttons.
-  // ALWAYS resets the backend state first so the user replays the tutorial
-  // from step 1 with a fresh snapshot (no carry-over from previous attempts).
+  // A finished session is terminal. A manual launch can still open the task guide.
   const launch = useCallback(async () => {
-    if (active) return; // already running — tour is on screen
-    const token = getToken();
-    if (token) {
-      try {
-        await fetch(`${API}/tutorial/reset`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        await refreshStatus();
-      } catch (e) {
-        console.warn('[tutorial] reset before launch failed', e);
-      }
+    if (active) return;
+    const session = await refreshStatus();
+    if (!session || session.active) return;
+    if (session.completed || session.onboarding_mode === 'quests') {
+      navigate('/tasks');
+      return;
     }
     setShowStartModal(true);
-  }, [active, refreshStatus]);
+  }, [active, navigate, refreshStatus]);
 
   // Server-side buy-lot during buy_lot step — wrapper used by TradingPage
   const buyTutorialLot = useCallback(async ({ amount = 5 } = {}) => {
@@ -137,6 +162,7 @@ export function TutorialProvider({ children, user }) {
       await refreshStatus();
       return { ok: true, data };
     }
+    await refreshStatus();
     return { ok: false, error: data.detail || 'Buy lot failed' };
   }, [refreshStatus]);
 
@@ -157,7 +183,7 @@ export function TutorialProvider({ children, user }) {
   }, []);
 
   // Mark tutorial as completed/skipped on the backend without actually running it.
-  // Used when the user presses "Skip (can start later)" on the welcome modal —
+  // Used when the user presses Skip on the welcome modal —
   // this persists the choice in DB so we don't prompt again on next login.
   // Now also accepts an optional `t3Choice` so the user can claim the one-shot
   // T3 reward without going through the full tutorial.
@@ -172,6 +198,10 @@ export function TutorialProvider({ children, user }) {
         body: JSON.stringify({ t3_choice: t3Choice }),
       });
       const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        await refreshStatus();
+        return { ok: false, error: data.detail };
+      }
       if (data?.t3_reward) {
         try {
           window.localStorage.setItem('tutorial_reward_banner', data.t3_reward);
@@ -187,12 +217,12 @@ export function TutorialProvider({ children, user }) {
       }
       // Synchronously flip the local "claimed" flag so the CompletedModal
       // chain doesn't reopen the picker (see same note in `finish`).
-      if (t3Choice || data?.t3_reward) {
+      if (data?.t3_reward || data?.t3_already_claimed) {
         setT3RewardClaimed(true);
       }
       await refreshStatus();
       await refreshT3Status();
-      return { ok: true, data };
+      return { ok: !t3Choice || !!data.t3_reward, data };
     } catch (e) {
       console.warn('[tutorial] mark-skipped failed', e);
       return { ok: false, error: e?.message };
@@ -244,7 +274,7 @@ export function TutorialProvider({ children, user }) {
     }
     await refreshStatus();
     await refreshT3Status();
-    // Balance is rolled back to pre-tutorial value — propagate to App state.
+    // Refresh the header with changes that occurred during practice.
     try {
       const meRes = await fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
       if (meRes.ok) {
@@ -269,6 +299,7 @@ export function TutorialProvider({ children, user }) {
         await refreshStatus();
         return { ok: true, data };
       }
+      await refreshStatus();
       return { ok: false, error: data.detail || 'Advance failed' };
     } catch (e) {
       return { ok: false, error: e.message };
@@ -323,7 +354,7 @@ export function TutorialProvider({ children, user }) {
     return { ok: false, error: data.detail || 'Fake grant failed' };
   }, [refreshStatus]);
 
-  const createTutorialLot = useCallback(async ({ resource_type = 'neuro_core', amount = 5, price_per_unit = 1.0 }) => {
+  const createTutorialLot = useCallback(async ({ resource_type = 'neuro_core', amount = 4, price_per_unit = 1.0 }) => {
     const token = getToken();
     if (!token) return { ok: false };
     const res = await fetch(`${API}/tutorial/create-lot`, {
@@ -375,7 +406,7 @@ export function TutorialProvider({ children, user }) {
         // Synchronously flip the local "claimed" flag BEFORE closing the
         // modals so subsequent re-opens (e.g. legacy auto-open paths) read
         // the fresh value and don't loop.
-        if (t3Choice || data?.t3_reward) {
+        if (data?.t3_reward || data?.t3_already_claimed) {
           setT3RewardClaimed(true);
         }
         // v2.2.X: previously this opened `CompletedModal` AFTER the T3 picker
@@ -388,7 +419,7 @@ export function TutorialProvider({ children, user }) {
         setShowCompletedModal(false);
         await refreshStatus();
         await refreshT3Status();
-        // Tutorial restores pre-tutorial balance — propagate to App state.
+        // Refresh the header with changes that occurred during practice.
         try {
           const meRes = await fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
           if (meRes.ok) {
@@ -396,7 +427,7 @@ export function TutorialProvider({ children, user }) {
             window.dispatchEvent(new CustomEvent('balanceUpdate', { detail: { balance: me.balance_ton, bonus_balance: me.bonus_balance } }));
           }
         } catch (_) { /* best-effort */ }
-        return { ok: true, data };
+        return { ok: !t3Choice || !!data.t3_reward, data };
       }
       return { ok: false, error: data.detail || 'finish-failed' };
     } finally {
@@ -424,7 +455,7 @@ export function TutorialProvider({ children, user }) {
 
   const value = {
     active, completed, currentStepId, currentStep, steps, state, loading,
-    statusLoaded,
+    statusLoaded, onboardingMode,
     showStartModal, setShowStartModal,
     showFinishConfirm, setShowFinishConfirm,
     showCompletedModal, setShowCompletedModal,

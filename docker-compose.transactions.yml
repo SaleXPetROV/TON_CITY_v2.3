@@ -1,0 +1,39 @@
+# Explicitly select this overlay for a new instance or a rehearsed migration.
+# Never connect legacy standalone writers to a migrated instance.
+services:
+  mongo:
+    entrypoint: ["bash", "/opt/gram/transactions-mongo.sh"]
+    volumes:
+      - mongo_rs_key:/data/rs-key
+      - ./deploy/transactions-mongo.sh:/opt/gram/transactions-mongo.sh:ro
+    healthcheck:
+      # Hostname avoids the image's temporary loopback-only initialization server.
+      test: ["CMD", "mongosh", "--quiet", "--norc", "--host", "mongo:27017", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 5s
+      timeout: 8s
+      retries: 20
+
+  mongo-primary:
+    image: mongo:7
+    restart: "no"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks: [db]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?set MONGO_ROOT_PASSWORD in .env}
+    volumes:
+      - ./deploy/transactions-init.js:/opt/gram/transactions-init.js:ro
+    entrypoint: ["mongosh", "--quiet", "--norc", "mongodb://mongo:27017/admin?directConnection=true", "/opt/gram/transactions-init.js"]
+
+  backend:
+    environment:
+      MONGO_URL: mongodb://${MONGO_APP_USER:-gramcity}:${MONGO_APP_PASSWORD}@mongo:27017/${DB_NAME:-ton_city}?authSource=${DB_NAME:-ton_city}&replicaSet=gramRs
+    depends_on:
+      mongo-primary:
+        condition: service_completed_successfully
+
+volumes:
+  mongo_rs_key: {}
+

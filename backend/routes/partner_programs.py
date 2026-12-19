@@ -38,12 +38,79 @@ import io
 
 logger = logging.getLogger(__name__)
 
-_LAND_TX_MATCH = {
-    "$or": [
-        {"type": "land_purchase"},                                  # map buy (history record)
-        {"tx_type": {"$in": ["purchase_plot", "land_purchase", "resale_plot"]}},  # map + marketplace/resale
-    ]
-}
+async def activate_partner(db, program, uid):
+    """The existing contract pays once per user over the lifetime of a program."""
+    from core import atomic, wallet
+    from core.money import number, micros
+    from core.referral_qualification import relationship
+    from pymongo.errors import DuplicateKeyError
+    import ledger
+
+    pid, rid = program["id"], program["referrer_user_id"]
+    key = wallet.key("partner_activation", pid, uid)
+    match = {"program_id": pid, "user_id": uid}
+    already = {"credited": 0.0}
+
+    async def execute(store):
+        history = await store.partner_program_progress.find(match).limit(2).to_list(2)
+        if len(history) > 1:
+            raise HTTPException(409, "partner_history_requires_audit")
+        if history and history[0].get("reversed_at"):
+            return {**already, "pending": True}
+        if history and history[0].get("activated"):
+            return already
+        active = await store.partner_programs.find_one({"id": pid, "active": {"$ne": False}})
+        if not active or any(active.get(k) != program.get(k) for k in (
+                "api_key", "referrer_user_id", "per_active_user_city", "require_land", "min_market_spend_city",
+                "require_business_upgrade", "upgrade_from_level", "upgrade_to_level")):
+            raise HTTPException(409, "program_changed")
+        actor = await store.users.find_one({"id": uid})
+        partner = await store.users.find_one({"id": rid})
+        if not actor or not partner or str(rid) not in user_referrer_ids(actor) or await relationship(store, actor, partner):
+            raise HTTPException(409, "partner_attribution_review")
+        amount = number(active.get("per_active_user_city") or 0) / 1000
+        paid_city = float(amount * 1000)
+        receipt = None
+        stamp = wallet.utc()
+        if amount:
+            micros(amount)
+            eligibility = {"referrer_id": rid, "user_id": uid, "type": "qualified_referral",
+                           "partner": True, "reversed": {"$ne": True}, "real": {"$gt": 0}}
+            if actor.get("partner_joined_at"):
+                eligibility["created_at"] = {"$gte": actor["partner_joined_at"]}
+            proof = await store.qualified_referrals.find_one(eligibility, sort=[("created_at", -1)])
+            if not proof:
+                return {**already, "pending": True}
+            receipt = proof["_id"]
+            valid = await store.transactions.update_one({"id": receipt, "user_id": uid,
+                "qualification_state": "qualified", "status": "completed", "refunded": {"$ne": True},
+                "chargeback": {"$ne": True}, "reversed": {"$ne": True}, "partner_activation": {"$exists": False}},
+                {"$set": {"partner_activation": key}})
+            if not valid.modified_count:
+                return {**already, "pending": True}
+            await wallet.transfer(store, key, "real", "pool:partner-" + pid, wallet.user(rid), amount,
+                                  "partner_commission", pid, {"receipt": receipt, "period": "lifetime"})
+            await store.users.update_one({"id": rid}, {"$inc": {"b2b_earned_city": paid_city}})
+            await ledger.record(store, "partner_commission", float(amount), user_id=rid, ref=key,
+                                note=f"program={pid} period=lifetime receipt={receipt}")
+            await store.transactions.insert_one({"_id": key, "id": key, "user_id": rid, "program_id": pid,
+                "type": "partner_commission", "tx_type": "partner_commission", "reversible": True, "status": "completed",
+                "amount_ton": float(amount), "created_at": stamp, "receipt": receipt})
+        await store.partner_programs.update_one({"id": pid}, {"$inc": {"paid_city_total": paid_city}})
+        row = {**match, "activated": True, "activated_at": stamp, "earning_id": key,
+               "period_id": "lifetime", "paid_city": paid_city, "receipt": receipt}
+        if history:
+            await store.partner_program_progress.update_one({"_id": history[0]["_id"]}, {"$set": row})
+        else:
+            await store.partner_program_progress.insert_one({"_id": key, **row})
+        return {"credited": paid_city}
+
+    try:
+        return await atomic.run(db, execute)
+    except DuplicateKeyError:
+        if await db.partner_program_progress.find_one({"earning_id": key, "activated": True}):
+            return already
+        raise
 
 
 def _now_iso() -> str:
@@ -187,26 +254,16 @@ async def market_spend_city(db, uid: str, since: Optional[str] = None) -> float:
 
 
 async def land_purchase_count(db, uid: str, since: Optional[str] = None) -> int:
-    """Number of REAL land-purchase events by the user (fact of purchase) from
-    the MAP or the MARKETPLACE. Trial-center 'businesses' are NOT land purchases
-    and are explicitly excluded.
-
-    When `since` (an ISO `created_at` timestamp) is given, ONLY purchases made
-    at/after that moment count — so land bought BEFORE the user joined via the
-    partner does not satisfy the partner task."""
-    and_conds = [
-        _LAND_TX_MATCH,
-        {"$or": [{"user_id": uid}, {"buyer_id": uid}, {"from_address": uid}]},
-        {"is_trial": {"$ne": True}},
-        {"business_type": {"$ne": "trial_center"}},
-    ]
-    if since:
-        and_conds.append({"created_at": {"$gte": since}})
-    q = {"$and": and_conds}
-    try:
-        return await db.transactions.count_documents(q)
-    except Exception:
+    """Only mature qualifications attributed to the same partner after joining."""
+    from core.dtutils import to_aware
+    from core.referral_qualification import referring
+    rid = referring(await db.users.find_one({"id": uid}) or {})
+    if not rid or (since and not to_aware(since)):
         return 0
+    q = {"user_id": uid, "referrer_id": rid, "type": "qualified_referral", "reversed":{"$ne":True}}
+    if since:
+        q["created_at"] = {"$gte": to_aware(since).isoformat()}
+    return await db.qualified_referrals.count_documents(q)
 
 
 async def business_upgrade_count(db, uid: str, to_level: int, since: Optional[str] = None) -> int:
@@ -575,7 +632,7 @@ def create_partner_admin_router(db, admin_dependency, backend_url: str):
         if not p:
             raise HTTPException(status_code=404, detail="Программа не найдена")
         await db.partner_programs.delete_one({"id": program_id})
-        await db.partner_program_progress.delete_many({"program_id": program_id})
+        # Keep paid activation records for reconciliation after program retirement.
         # If this referrer has no other active program, remove the partner flag.
         rid = p.get("referrer_user_id")
         if rid and not await db.partner_programs.find_one({"referrer_user_id": rid}):
@@ -852,35 +909,19 @@ def create_partner_public_router(db):
         success = len(missing) == 0
         result_code = 200 if success else 402
 
-        # First-time activation → pay the partner the per-active-user reward.
         credited = 0.0
         if success:
-            prog = await db.partner_program_progress.find_one(
-                {"program_id": program["id"], "user_id": uid}, {"_id": 0})
-            if not prog or not prog.get("activated"):
-                res = await db.partner_program_progress.update_one(
-                    {"program_id": program["id"], "user_id": uid, "activated": {"$ne": True}},
-                    {"$set": {"program_id": program["id"], "user_id": uid,
-                              "activated": True, "activated_at": _now_iso()}},
-                    upsert=True,
-                )
-                if res.modified_count or res.upserted_id:
-                    per = float(program.get("per_active_user_city") or 0)
-                    if per > 0:
-                        ton = per / 1000.0
-                        await db.users.update_one(
-                            {"id": program["referrer_user_id"]},
-                            {"$inc": {"balance_ton": ton, "b2b_earned_city": per}},
-                        )
-                        await db.partner_programs.update_one(
-                            {"id": program["id"]}, {"$inc": {"paid_city_total": per}})
-                        credited = per
+            outcome = await activate_partner(db, program, uid)
+            credited = outcome["credited"]
+            if outcome.get("pending"):
+                success, result_code = False, 402
+                missing.append("qualified_purchase")
+                checks["qualified_purchase"] = {"ok": False}
 
         # Log every call
         await db.partner_verify_logs.insert_one({
             "id": str(uuid.uuid4()),
             "program_id": program["id"],
-            "api_key": api_key,
             "user_id": str(user_id),
             "resolved_user_id": uid if user else None,
             "username": (user or {}).get("username"),

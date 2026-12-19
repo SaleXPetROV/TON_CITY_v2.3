@@ -1,3 +1,4 @@
+import { useMarketPurchase } from '@/lib/useMarketPurchase';
 import { formatErrorDetail } from '@/lib/apiErrors';
 import CityBuyoutLine, { CITY_BUYOUT_TXT } from '@/components/spot/CityBuyoutLine';
 import { subscribeUserSocket } from '@/lib/userSocket';
@@ -96,19 +97,26 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
   useEffect(() => { const id = setInterval(() => setNowMs(Date.now()), fastTick ? 1000 : 20000); return () => clearInterval(id); }, [fastTick]);
   const tutorial = useTutorial();
   const [listings, setListings] = useState([]);
-  const [myListings, setMyListings] = useState([]);
+  // During practice never expose a player's real stock or orders to this form.
+  const practice = !!tutorial?.active;
+  const practiceLot = tutorial?.state?.fake_listing;
+  const [realListings, setMyListings] = useState([]);
+  const myListings = useMemo(() => practice ? (practiceLot ? [practiceLot] : []) : realListings,
+    [practice, practiceLot, realListings]);
   useEffect(() => {
     const soonest = Math.min(Infinity, ...myListings.map((l) => (l.city_buyout?.eta_at ? new Date(l.city_buyout.eta_at).getTime() - nowMs : Infinity)));
     setFastTick(soonest > -5000 && soonest < 90000);
   }, [myListings, nowMs]);
-  const [slotInfo, setSlotInfo] = useState({ used: 0, max: 0, business_count: 0, trade_attache_bonus: 0 });
+  const [realSlots, setSlotInfo] = useState({ used: 0, max: 0, business_count: 0, trade_attache_bonus: 0 });
+  const slotInfo = practice ? { used: myListings.length, max: 1 } : realSlots;
   // no (non-tutorial) business → at most this many units in one lot (backend NO_BUSINESS_LOT_CAP)
   const lotCap = Number(slotInfo?.lot_cap) > 0 ? Number(slotInfo.lot_cap) : null;
   const lotCapText = lotCap ? String(t('lotCapNoBusiness') || '').replace('{n}', lotCap) : '';
-  const [myResources, setMyResources] = useState({});
+  const [realResources, setMyResources] = useState({});
+  const myResources = practice ? (tutorial.state?.granted_resources || {}) : realResources;
   const [infoRes, setInfoRes] = useState(null);      // tier-3 resource window (buff) opened from a listing card
   const [isLoading, setIsLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState(() => {
+  const [realTab, setActiveTab] = useState(() => {
     try {
       const sp = new URLSearchParams(window.location.search);
       const tab = sp.get('tab');
@@ -116,6 +124,9 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
     } catch {}
     return 'spot';                                   // «Торговля»: the spot book (it replaced «Купить» and «Мои»)
   });
+  const activeTab = practice
+    ? (['create_lot', 'observe_listing', 'go_businesses_check'].includes(tutorial.currentStepId) ? 'my' : 'buy')
+    : realTab;
   // a link to another tab while this page is open (notification «Open offers» → ?tab=operations&sub=…)
   const _loc = useLocation();
   useEffect(() => {
@@ -266,7 +277,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
   // Level-0 (test business) seller: fixed system price, price field is read-only.
   const [level0Info, setLevel0Info] = useState({ is_level0_seller: false, price_city: 0 });
   useEffect(() => {
-    if (!showSellModal || !sellResource) return;
+    if (practice || !showSellModal || !sellResource) return;
     let cancelled = false;
     (async () => {
       try {
@@ -286,13 +297,27 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
       } catch (_) { /* noop */ }
     })();
     return () => { cancelled = true; };
-  }, [showSellModal, sellResource]); // eslint-disable-line
+  }, [showSellModal, sellResource, practice]); // eslint-disable-line
   
   // Buy modal
   const [showBuyModal, setShowBuyModal] = useState(false);
+  const buyResource = useMarketPurchase();
   const [selectedListing, setSelectedListing] = useState(null);
   const [buyAmount, setBuyAmount] = useState('');
   const [isBuying, setIsBuying] = useState(false);
+  const wasPracticing = useRef(practice);
+  useEffect(() => {
+    if (practice === wasPracticing.current) return;
+    wasPracticing.current = practice;
+    // A modal opened in one mode must never submit into the other.
+    setShowBuyModal(false);
+    setShowSellModal(false);
+    setSelectedListing(null);
+    setSellResource('');
+    setSellAmount('');
+    setSellPrice('');
+    setBuyAmount('');
+  }, [practice]);
 
   // Active credits — used to surface the per-sale credit repayment notice
   // in the listing-confirmation panel. Total deduction percent is the sum
@@ -481,11 +506,8 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
   }, [tutorial?.active, tutorial?.currentStepId]);
 
   const filteredListings = useMemo(() => {
+    if (practice) return seedLot ? [seedLot] : [];
     let result = [...listings];
-    // Prepend tutorial bot lot if visible for current step
-    if (seedLot) {
-      result = [seedLot, ...result.filter(l => l.id !== seedLot.id)];
-    }
     
     // Exclude own listings - user should not see their own items
     if (user?.id) {
@@ -530,7 +552,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
     }
     
     return result;
-  }, [listings, filters, seedLot, user?.id]);
+  }, [listings, filters, seedLot, user?.id, practice]);
 
   // Get available resources for selling. Tutorial-reward variants
   // (`<res>_tutorial`) are stored under a separate key in `resources` and are
@@ -566,6 +588,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
 
   // Handle sell
   const handleSell = async () => {
+    if (practice && !isTutorialCreateLotStep) return;
     if (!sellResource || !sellAmount || !sellPrice) {
       toast.error(t('fillAllFieldsCredit'));
       return;
@@ -611,33 +634,16 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
     
     setIsSelling(true);
     try {
-      // Tutorial: intercept create_lot step and use tutorial create-lot endpoint instead
-      if (tutorial?.active && tutorial?.currentStepId === 'create_lot') {
-        const res = await fetch(`${API}/tutorial/create-lot`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`
-          },
-          body: JSON.stringify({
-            resource_type: sellResource,
-            amount: amountFinal,
-            price_per_unit: pricePerUnitTon
-          })
+      if (isTutorialCreateLotStep) {
+        const res = await tutorial.createTutorialLot({
+          resource_type: sellResource, amount: amountFinal, price_per_unit: pricePerUnitTon,
         });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err.detail || t('loadingDataError'));
-        }
+        if (!res.ok) throw new Error(t('loadingDataError'));
         toast.success('🎓 ' + t('resourcesListedMsg'));
         setShowSellModal(false);
         setSellResource('');
         setSellAmount('');
         setSellPrice('');
-        if (tutorial?.refreshStatus) await tutorial.refreshStatus();
-        refreshBalance?.();
-        fetchData();
-        setIsSelling(false);
         return;
       }
 
@@ -675,6 +681,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
 
   // Handle buy
   const handleBuy = async () => {
+    if (practice !== !!selectedListing?.tutorial || (practice && tutorial.currentStepId !== 'buy_lot')) return;
     if (!selectedListing || !buyAmount) {
       toast.error(t('loadingDataError'));
       return;
@@ -700,29 +707,16 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
         if (!res.ok) {
           throw new Error(res.error || 'Tutorial buy failed');
         }
-        toast.success('🎓 +' + amount + ' Neuro Core');
+        toast.success('🎓 +' + amount + ' ' + getResourceName('neuro_core', language));
         setShowBuyModal(false);
         setSelectedListing(null);
         setBuyAmount('');
         setSeedLot(null);
-        if (tutorial?.refreshStatus) await tutorial.refreshStatus();
-        fetchData();
-        setIsBuying(false);
         return;
       }
 
-      const res = await fetch(`${API}/market/buy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          listing_id: selectedListing.id,
-          amount
-        })
-      });
-      
+      const res = await buyResource(API, token, selectedListing.id, amount);
+      if (!res) return;
       if (!res.ok) {
         let errDetail = t('loadingDataError');
         try {
@@ -1313,7 +1307,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
 
   // Demo (Sandbox): trading is limited to Quick Sell/Buy with the system bot.
   // The P2P tabs (Contracts / Offers / market listings) are hidden entirely.
-  if (getGameMode() === 'demo') {
+  if (!practice && getGameMode() === 'demo') {
     return (
       <div className="flex min-h-screen bg-void">
         <Sidebar user={user} />
@@ -1361,6 +1355,20 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
           {/* Tabs Row - responsive grid (вкладка «Офферы» убрана по запросу;
               «Контракты» на мобильной — на всю ширину) */}
           <div className="grid grid-cols-2 gap-2 pb-3 lg:pb-4 shrink-0" data-testid="trading-tabs">
+            {practice ? (
+              <>
+                <Button variant={activeTab === 'buy' ? 'default' : 'outline'} disabled>
+                  {t('buyTab')}
+                </Button>
+                <Button data-testid="tutorial-trading-tab-my"
+                  variant={activeTab === 'my' ? 'default' : 'outline'}
+                  disabled={tutorial.currentStepId !== 'go_trading_my'}
+                  onClick={() => tutorial.advance('go_trading_my')}>
+                  {t('myTab')}
+                </Button>
+              </>
+            ) : (
+              <>
             <Button
               data-testid="spot-tab"
               onClick={() => setActiveTab('spot')}
@@ -1379,6 +1387,8 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
               <Handshake className="w-4 h-4 mr-1.5" />
               {t('contractsTab')} ({coopCount})
             </Button>
+              </>
+            )}
           </div>
 
           <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain -mx-4 px-4 lg:-mx-6 lg:px-6 pt-1 pb-bottom-nav lg:pb-6" data-testid="trading-scroll">
@@ -1389,7 +1399,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
 
           {/* Buy tab: the selected filters and «Фильтры» on ONE row, fitting the screen width —
               the chips start at the left edge, right under «Контракты»; the button stays on the right */}
-          {activeTab === 'buy' && (() => {
+          {activeTab === 'buy' && !practice && (() => {
             const chips = [
               filters.resource !== 'all' && { k: 'resource', res: filters.resource, label: getResource(filters.resource, language).name, clear: { resource: 'all' } },
               (filters.minPrice || filters.maxPrice) && { k: 'price', label: `${filters.minPrice || 0}–${filters.maxPrice || '∞'} $CITY`, clear: { minPrice: '', maxPrice: '' } },
@@ -1453,7 +1463,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
                   // Touch on a tutorial lot is always allowed (even without
                   // owning a real business), otherwise the buy_lot step is
                   // impossible to complete for a fresh user.
-                  const canClickThisLot = userHasBusinesses || isTutorialLot;
+                  const canClickThisLot = practice ? isTutorialLot && tutorial.currentStepId === 'buy_lot' : userHasBusinesses;
                   return (
                     <Card 
                       key={listing.id} 
@@ -1471,7 +1481,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
                       <CardContent className="p-4">
                         {/* Resource header */}
                         <div className="flex items-center gap-3 mb-3">
-                          {resource.tier === 3 ? (
+                          {resource.tier === 3 && !practice ? (
                             <button
                               type="button"
                               onClick={(e) => { e.stopPropagation(); setInfoRes(listing.resource_type); }}
@@ -1539,8 +1549,8 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
                 // /api/tutorial/create-lot endpoint enforces its own (single
                 // listing) limit. Outside tutorial: only show if there's a
                 // free slot AND the user actually has a business.
-                const showButton = isTutorialCreateLotStep
-                  ? (slotInfo.used < Math.max(1, slotInfo.max))
+                const showButton = practice
+                  ? isTutorialCreateLotStep && !practiceLot
                   : (canTrade && slotInfo.used < slotInfo.max);
                 const sellButton = (
                   <Button
@@ -1579,7 +1589,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
                         <Card key={listing.id} className={`bg-void border ${resource.borderColor}`}>
                           <CardContent className="p-3 sm:p-4" data-testid={`my-lot-${listing.id}`}>
                            <div className="flex items-center gap-3 sm:gap-4">
-                            {resource.tier === 3 ? (
+                            {resource.tier === 3 && !practice ? (
                               <button type="button" onClick={() => setInfoRes(listing.resource_type)}
                                 className="w-12 h-12 rounded-lg res-legendary flex items-center justify-center text-2xl shrink-0 active:scale-95">
                                 <ResIcon id={listing.resource_type} size="2.4rem" />
@@ -1638,8 +1648,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
                             </div>
                            </div>
                               <CityBuyoutLine info={listing.city_buyout} lang={language} nowMs={nowMs} id={listing.id} />
-                              <div className="flex gap-2 justify-end mt-2.5 pt-2.5 border-t border-white/5" data-testid={`my-lot-actions-${listing.id}`}>
-                                {!listing.tutorial && (
+                              {!listing.tutorial && <div className="flex gap-2 justify-end mt-2.5 pt-2.5 border-t border-white/5" data-testid={`my-lot-actions-${listing.id}`}>
                                   <Button
                                     size="sm"
                                     variant="outline"
@@ -1649,7 +1658,6 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
                                   >
                                     <Pencil className="w-3 h-3 mr-1" /> {t('lotEdit')}
                                   </Button>
-                                )}
                                 <Button
                                   size="sm"
                                   variant="outline"
@@ -1658,7 +1666,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
                                 >
                                   <X className="w-3 h-3 mr-1" /> {t('cancelAction')}
                                 </Button>
-                              </div>
+                              </div>}
                           </CardContent>
                         </Card>
                       );
@@ -2991,6 +2999,7 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
               disabled={
                 isBuying
                 || !buyAmount
+                || (practice && parseInt(buyAmount || '0', 10) < 2)
                 || parseInt(buyAmount || '0', 10) <= 0
                 || (!userHasBusinesses && !(tutorial?.active
                       && tutorial?.currentStepId === 'buy_lot'

@@ -33,6 +33,8 @@ export default function AdminPromoRally() {
   const [prize2, setPrize2] = useState(50);
   const [prize3, setPrize3] = useState(20);
   const [perActive, setPerActive] = useState(1.5);
+  const [minReal, setMinReal] = useState(1.5);
+  const [holdDays, setHoldDays] = useState(7);
   const [starting, setStarting] = useState(false);
 
   // broadcast confirmation modal
@@ -96,6 +98,7 @@ export default function AdminPromoRally() {
           ends_at: toIsoMskFromLocal(endsAtLocal),
           prizes_ton: [Number(prize1), Number(prize2), Number(prize3)],
           per_active_ton: Number(perActive),
+          min_real_ton: Number(minReal), hold_days: Number(holdDays),
         }),
       });
       const data = await res.json();
@@ -290,6 +293,7 @@ export default function AdminPromoRally() {
               </div>
               <div className="text-xs text-text-muted">
                 Призы: <span className="text-yellow-300 font-mono">{current.config.prizes_ton.join(' / ')} GRAM</span> ·
+                <div>Порог реальной оплаты {current.config.min_real_ton ?? 1.5} GRAM · проверка {current.config.hold_days ?? 7} дн.</div>
                 за активного: <span className="text-yellow-300 font-mono ml-1">{current.config.per_active_ton} GRAM</span>
               </div>
             </div>
@@ -373,6 +377,14 @@ export default function AdminPromoRally() {
                 <label className="text-xs text-text-muted">Бонус за активного, GRAM</label>
                 <Input type="number" step="0.1" value={perActive} onChange={(e) => setPerActive(e.target.value)}
                   className="bg-white/5 border-white/10 text-white" data-testid="rally-per-active-input" />
+              </div>
+              <div>
+                <label className="text-xs text-text-muted" htmlFor="min-real">Минимум реальными, GRAM</label>
+                <Input id="min-real" type="number" step="0.1" min={perActive} value={minReal} onChange={(e) => setMinReal(e.target.value)} />
+              </div>
+              <div>
+                <label className="text-xs text-text-muted" htmlFor="hold-days">Проверка покупки, 7–14 дней</label>
+                <Input id="hold-days" type="number" min="7" max="14" value={holdDays} onChange={(e) => setHoldDays(e.target.value)} />
               </div>
               <div>
                 <label className="text-xs text-text-muted">🥇 1 место, GRAM</label>
@@ -628,10 +640,7 @@ export default function AdminPromoRally() {
                     </div>
                   </div>
                   <div className="text-xs text-text-muted">
-                    Эти значения ПЕРЕЗАПИШУТ реальные данные пользователя во всём приложении:
-                    админ-топ, рейтинг рефералов, top-3 в рассылке, фиксация призёров.
-                    Сохраняются в поля <code>referral_override_active</code> / <code>referral_override_total</code>{' '}
-                    в коллекции <code>users</code> MongoDB.
+                    Это служебная пометка. Рейтинг и призы рассчитываются по подтверждённым покупкам.
                   </div>
                 </div>
               )}

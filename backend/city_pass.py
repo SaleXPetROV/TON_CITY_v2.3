@@ -508,8 +508,9 @@ async def buy_premium(db, uid: str) -> Dict[str, Any]:
     if lock.modified_count == 0:
         raise HTTPException(status_code=409, detail="Премиум уже куплен")
     if True:
-        paid = await db.users.update_one({"id": uid, "balance_ton": {"$gte": price}}, {"$inc": {"balance_ton": -price}})
-        if paid.modified_count == 0:
+        from core.balance import debit_user_split
+        paid = await debit_user_split(db, {"id": uid}, price, use_bonus=False)
+        if not paid["ok"]:
             await db.city_pass_progress.update_one({"user_id": uid, "season_id": cfg["season_id"]},
                                                    {"$set": {"premium": False}, "$unset": {"premium_at": ""}})
             raise HTTPException(status_code=400, detail=f"Недостаточно средств на реальном балансе: нужно {round(price * 1000, 2):g} $CITY")

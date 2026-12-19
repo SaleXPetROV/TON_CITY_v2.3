@@ -50,10 +50,11 @@ def test_level0_idle_without_shift(monkeypatch):
     asyncio.run(go())
 
 
-def test_level0_produces_during_shift(monkeypatch):
+def test_legacy_level0_without_a_grant_cannot_create_tradable_goods(monkeypatch):
     async def go():
         db = await _world(monkeypatch, shift=True)
         await bt.economic_tick()
         b = await db.businesses.find_one({"id": "b0"})
-        assert b["is_active"] is True and await _energy(db) > 0
+        assert b["is_active"] is False and await _energy(db) == 0
+        assert b["work_status_reason"] == "zero_trial_empty"
     asyncio.run(go())

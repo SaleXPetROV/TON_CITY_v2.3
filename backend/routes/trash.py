@@ -337,46 +337,71 @@ def create_trash_router(db):
         inventory (subject to warehouse capacity; 50 for no-business players),
         then delete the pile so the cell is free again.
         """
-        pile = await db[COLLECTION].find_one({"id": pile_id}, {"_id": 0})
-        if not pile:
-            raise HTTPException(404, "Pile not found")
-        if pile.get("user_id") != current_user.id:
-            raise HTTPException(403, "This pile belongs to another player")
-        if pile.get("status") not in ("processing", "ready"):
-            raise HTTPException(409, "Pile is not in a collectable state")
-        if _compute_status(pile) != "ready":
-            raise HTTPException(425, "Scan is still in progress")
+        from core import wallet
+        operation = wallet.key("trash-collect", pile_id)
 
-        user_doc = await db.users.find_one({"id": current_user.id}, {"_id": 0})
-        if not user_doc:
-            raise HTTPException(404, "User not found")
+        async def collect(cmd):
+            pile = await db[COLLECTION].find_one({"id": pile_id}, session=cmd.session)
+            if not pile:
+                raise HTTPException(404, "Pile not found")
+            if pile.get("user_id") != current_user.id:
+                raise HTTPException(403, "This pile belongs to another player")
+            if pile.get("status") not in ("processing", "ready"):
+                raise HTTPException(409, "Pile is not in a collectable state")
+            if _compute_status(pile) != "ready":
+                raise HTTPException(425, "Scan is still in progress")
 
-        resource = pile["reward_resource"]
-        qty = int(pile["reward_qty"])
-        added_weight = get_warehouse_weight(resource) * qty
-        capacity, used = await _capacity_and_used(db, user_doc)
-        if used + added_weight > capacity:
-            raise HTTPException(409, {
-                "code": "warehouse_full",
-                "message": "Warehouse is full",
-                "used": used,
-                "capacity": capacity,
-                "needed": added_weight,
+            user_doc = await db.users.find_one({"id": current_user.id}, {"_id": 0}, session=cmd.session)
+            if not user_doc:
+                raise HTTPException(404, "User not found")
+
+            resource = pile["reward_resource"]
+            qty = pile["reward_qty"]
+            if resource not in RESOURCE_TYPES or type(qty) is not int or qty not in (1, 2):
+                raise HTTPException(409, "invalid_trash_reward")
+            added_weight = get_warehouse_weight(resource) * qty
+            capacity, used = await _capacity_and_used(db, user_doc)
+            if used + added_weight > capacity:
+                raise HTTPException(409, {
+                    "code": "warehouse_full",
+                    "message": "Warehouse is full",
+                    "used": used,
+                    "capacity": capacity,
+                    "needed": added_weight,
+                })
+
+            claimed = await db[COLLECTION].find_one_and_update(
+                {"_id": pile["_id"], "user_id": current_user.id, "status": pile["status"]},
+                {"$set": {"status": "claimed", "operation_id": cmd.id}}, session=cmd.session)
+            if not claimed:
+                raise HTTPException(409, "pile_claimed")
+            result = await db.users.update_one({"id": current_user.id},
+                {"$inc": {f"resources.{resource}": qty}}, session=cmd.session)
+            if result.modified_count != 1:
+                raise HTTPException(409, "warehouse_changed")
+            await db.resource_transactions.insert_one({
+                **cmd.common, "_id": cmd.id, "id": cmd.id, "operation_id": cmd.id, "type": "trash_collect",
+                "pile_id": pile_id, "user_id": current_user.id, "resource_type": resource, "amount": qty,
+            }, session=cmd.session)
+            await db[COLLECTION].delete_one({"_id": pile["_id"], "operation_id": cmd.id}, session=cmd.session)
+            return {"success": True, "resource": resource, "qty": qty,
+                    "warehouse_used": used + added_weight, "warehouse_capacity": capacity}
+
+        actor = wallet.user(current_user.id)
+        try:
+            return await wallet.execute(db, operation, actor, "trash-collect", pile_id, {}, collect)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            # A concurrent collector may have removed the pile while this request
+            # was starting. Replay only this exact user's committed receipt.
+            receipt = await db.wallet_operations.find_one({
+                "_id": operation, "actor": actor, "reason": "trash-collect",
+                "reference_id": pile_id, "status": "completed",
             })
-
-        await db.users.update_one(
-            {"id": current_user.id},
-            {"$inc": {f"resources.{resource}": qty}},
-        )
-        await db[COLLECTION].delete_one({"id": pile_id})
-
-        return TrashCollectResponse(
-            success=True,
-            resource=resource,
-            qty=qty,
-            warehouse_used=used + added_weight,
-            warehouse_capacity=capacity,
-        )
+            if receipt:
+                return receipt["result"]
+            raise
 
     @router.post("/spawn/refill")
     async def admin_refill(current_user: User = Depends(get_current_user)):

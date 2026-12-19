@@ -92,7 +92,7 @@ def test_resumes_when_space_frees(monkeypatch):
         assert (await db.businesses.find_one({"id": bid}))["is_active"] is False
         await db.market_listings.update_many({"seller_id": uid}, {"$set": {"status": "cancelled"}})
         await db.businesses.update_one({"id": bid}, {"$set": {"last_tick": _iso(-1)}})
-        await bt.economic_tick()
+        await bt.economic_tick(now=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1))
         b = await db.businesses.find_one({"id": bid})
         assert b["is_active"] is True and b["work_status"] == "active"
         assert await _energy(db, uid) > 10

@@ -1,3 +1,4 @@
+import { BankReserve } from '@/components/LoanTerms';
 import { formatErrorDetail } from '@/lib/apiErrors';
 import { subscribeUserSocket } from '@/lib/userSocket';
 import { useState, useEffect, useRef } from 'react';
@@ -47,6 +48,7 @@ import { getResource, getAllResources, getResourceName } from '@/lib/resourceCon
 import { fetchSkinsIndex, resolveSkinUrl } from '@/lib/skins';
 import { citySpriteUrl } from '@/lib/citySprites';
 import ResIcon from '@/components/ResIcon';
+import { T3_REWARD_INFO, getT3BonusDescription } from '@/lib/t3RewardInfo';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const API = `${BACKEND_URL}/api`;
@@ -122,7 +124,7 @@ const resourceIcons = {
   logistics: '🚚',
   repair_kits: '🔧',
   vr_experience: '🥽',
-  profit_ton: '💰',
+  profit_ton: '🍱',
   shares: '📈',
   ton: '💎',
   // Backward compat
@@ -243,7 +245,9 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
     } catch (e) { /* noop */ }
   };
   
-  const [businesses, setBusinesses] = useState([]);
+  const [realBusinesses, setBusinesses] = useState([]);
+  const practiceBusiness = tutorial?.state?.fake_business;
+  const businesses = isTutorialActive ? (practiceBusiness ? [practiceBusiness] : []) : realBusinesses;
   const [shortageFor, setShortageFor] = useState(null);   // missing inputs shown in the shortage modal
   // Индекс скинов бизнесов (картинки, которые отображаются на карте) —
   // используется для большого изображения на карточке бизнеса.
@@ -271,7 +275,8 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
     setActiveBizIndex(best);
   };
   const [summary, setSummary] = useState({});
-  const [resourcesFromBusinesses, setResourcesFromBusinesses] = useState({});
+  const [realResources, setResourcesFromBusinesses] = useState({});
+  const resourcesFromBusinesses = isTutorialActive ? (tutorial.state?.granted_resources || {}) : realResources;
   const [isLoading, setIsLoading] = useState(true);
   const [selectedBusiness, setSelectedBusiness] = useState(null);
   const [patrons, setPatrons] = useState([]);
@@ -304,7 +309,6 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
   const [isCancelingSale, setIsCancelingSale] = useState(false);
   
   // Loading states
-  const [isCollecting, setIsCollecting] = useState(false);
   const [isUpgrading, setIsUpgrading] = useState(false);
   const [isRepairing, setIsRepairing] = useState(false);
   const [isSelling, setIsSelling] = useState(false);
@@ -353,6 +357,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
       if (res.ok) {
         const data = await res.json();
         setBankSettings({
+          bankId: businessId, reserve: data.reserve,
           interest_rate_percent: String(data.interest_rate_percent ?? ''),
           instant_fee_percent: String(data.instant_fee_percent ?? ''),
         });
@@ -706,6 +711,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
 
   // Activate a T3 resource as a buff (consumes 1 unit, lasts N days)
   const handleActivateResourceBuff = async (resourceId) => {
+    if (isTutorialActive) return;
     {
       const base = String(resourceId).replace(/_tutorial$/, '');
       const act = (resourceBuffsData?.active || []).map((a) => String(a.resource_id || a.resource || '').replace(/_tutorial$/, ''));
@@ -796,77 +802,6 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
     });
     return () => { unsubscribe(); if (statusTick) clearInterval(statusTick); };
   }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Collect all income
-  const handleCollectAll = async () => {
-    setIsCollecting(true);
-    try {
-      const res = await fetch(`${API}/my/collect-all`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      
-      if (!res.ok) throw new Error('Ошибка сбора');
-      
-      const data = await res.json();
-      
-      // Мгновенное отображение начисления
-      toast.success(
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2">
-            <span className="text-2xl animate-bounce">💰</span>
-            <span className="text-lg font-bold text-green-400">+{formatCity(tonToCity(data.total_player_income))} $CITY</span>
-          </div>
-          <div className="text-xs text-gray-400">Собрано с {data.businesses_collected} бизнесов</div>
-          <div className="text-xs text-amber-400">Налог: -{formatCity(tonToCity(data.total_tax_paid))} $CITY</div>
-        </div>,
-        { duration: 5000 }
-      );
-      
-      // Update global balance
-      if (refreshBalance) refreshBalance();
-      if (updateBalance && data.new_balance !== undefined) {
-        updateBalance(data.new_balance);
-      }
-      
-      setLastUpdate(new Date());
-      fetchData();
-    } catch (error) {
-      toast.error(error.message);
-    } finally {
-      setIsCollecting(false);
-    }
-  };
-
-  // Collect single business
-  const handleCollect = async (businessId) => {
-    try {
-      const res = await fetch(`${API}/business/${businessId}/collect`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      
-      if (!res.ok) {
-        const err = await res.json();
-        throw new Error(formatErrorDetail(err.detail) || 'Ошибка сбора');
-      }
-      
-      const data = await res.json();
-      
-      // Мгновенное визуальное начисление
-      toast.success(
-        <div className="flex items-center gap-2">
-          <span className="text-xl animate-bounce">💰</span>
-          <span className="font-bold text-green-400">+{formatCity(tonToCity(data.player_receives))} $CITY</span>
-        </div>,
-        { duration: 3000 }
-      );
-      
-      fetchData();
-    } catch (error) {
-      toast.error(error.message);
-    }
-  };
 
   // Upgrade business
   const handleUpgrade = async () => {
@@ -1507,7 +1442,22 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                          : _bizStatus === 'idle' ? (t('idle') || 'Idle') : t('stopped')}
                       </Badge>
                     </div>
-                    {/* only the status under the picture; a missing input makes the «per day» chip blink red */}
+                    {biz.tutorial && tutorial.currentStepId === 'explain_t3_buff' && resourcesFromBusinesses.neuro_core > 0 && (
+                      <button type="button" data-testid="resource-card-neuro_core"
+                        className="flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm text-amber-100"
+                        onClick={() => {
+                          const buff = resourceBuffsData.buffs?.find(item => item.resource_id === 'neuro_core');
+                          setSelectedBuffResource({
+                            resource_id: 'neuro_core', quantity: resourcesFromBusinesses.neuro_core,
+                            buff: buff || { duration_days: T3_REWARD_INFO.neuro_core.days,
+                              buff_description: getT3BonusDescription('neuro_core', lang) },
+                          });
+                          setShowResourceBuffModal(true);
+                        }}>
+                        <ResIcon id="neuro_core" size="1.75rem" />
+                        {getResourceName('neuro_core', lang)} × {resourcesFromBusinesses.neuro_core}
+                      </button>
+                    )}
                   </motion.div>
                   );
                 })}
@@ -1754,11 +1704,13 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                 </button>
 
                 {/* НАЧАТЬ СМЕНУ (8 ч) — центральная CTA-кнопка */}
-                <ShiftButton
-                  business={activeBiz}
-                  onChanged={refreshBusinessesSilently}
-                  inline
-                />
+                {activeBiz.tutorial ? (
+                  <span className="flex flex-1 items-center justify-center gap-2 text-sm text-emerald-300">
+                    <ResIcon id="biomass" /> {getResourceName('biomass', lang)} × {resourcesFromBusinesses.biomass || 0}
+                  </span>
+                ) : (
+                  <ShiftButton business={activeBiz} onChanged={refreshBusinessesSilently} inline />
+                )}
 
                 {/* АПГРЕЙД */}
                 <button
@@ -2339,7 +2291,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
 
       {/* Bank commission settings modal (Block A) */}
       <Dialog open={showBankSettingsModal} onOpenChange={setShowBankSettingsModal}>
-        <DialogContent className="bg-void border-cyber-cyan/20 max-w-md" data-testid="bank-settings-modal">
+        <DialogContent className="bg-void border-cyber-cyan/20 max-w-md" data-testid="bank-settings-modal" style={{maxHeight:"90dvh",overflowY:"auto"}}>
           <DialogHeader>
             <DialogTitle className="text-white flex items-center gap-2">
               <Settings2 className="w-5 h-5 text-cyber-cyan" />
@@ -2389,6 +2341,11 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
               </div>
             </div>
           </div>
+
+          {selectedBusiness?.business_type === 'gram_bank' && bankSettings.bankId === selectedBusiness.id &&
+            getGameMode() !== 'demo' && <BankReserve key={selectedBusiness.id} initial={bankSettings.reserve}
+              bankId={selectedBusiness.id} api={API} token={token} lang={lang}
+              refresh={() => { refreshBalance?.(); loadBankSettings(selectedBusiness.id); }} />}
 
           <DialogFooter>
             <Button
@@ -2673,7 +2630,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
       {/* === T3 Resource Buff Activation Modal === */}
       {/* Safety net: never render the buff modal in demo mode — T3 resources
           in the sandbox are plain upgrade materials, not buff activators. */}
-      <Dialog open={showResourceBuffModal && getGameMode() !== 'demo'} onOpenChange={setShowResourceBuffModal}>
+      <Dialog open={showResourceBuffModal && (isTutorialActive || getGameMode() !== 'demo')} onOpenChange={setShowResourceBuffModal}>
         <DialogContent className="glass-panel border-purple-500/30 bg-void max-w-md !rounded-2xl" data-testid="resource-buff-modal">
           <DialogHeader>
             <DialogTitle className="text-white flex items-center gap-2">
@@ -2690,7 +2647,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
             const limitReached = activeCount >= 2 && !isActive;
             // v2.1.5: cannot activate without an active (non-tutorial) business
             const noRealBusiness = (businesses || []).filter((bz) => !bz.tutorial).length === 0;
-            const canActivate = qty >= 1 && !isActive && !limitReached && !noRealBusiness;
+            const canActivate = !isTutorialActive && qty >= 1 && !isActive && !limitReached && !noRealBusiness;
             const localizedName = tResourceBuff(selectedBuffResource.resource_id, 'name', lang) || b.buff_name;
             const localizedDescription = tResourceBuff(selectedBuffResource.resource_id, 'description', lang) || b.buff_description;
             const localizedResourceName = tResource(selectedBuffResource.resource_id, lang) || b.resource_name;
@@ -2699,7 +2656,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
               <div className="space-y-4">
                 <div className="p-4 rounded-lg bg-purple-500/10 border border-purple-500/30">
                   <div className="flex items-center gap-3 mb-2">
-                    <div className="text-4xl">{b.buff_icon}</div>
+                    <ResIcon id={selectedBuffResource.resource_id} size="2.5rem" />
                     <div>
                       <div className="font-bold text-white text-lg">{localizedName}</div>
                       <div className="text-xs text-purple-300">{localizedResourceName} · {qty} {t('unitsShort')} {t('inStockLabel') || ''}</div>

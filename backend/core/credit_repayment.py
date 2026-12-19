@@ -134,11 +134,24 @@ async def apply_credit_deduction(
                 continue
 
             raw = gross_amount * pct
-            payment = round(min(raw, remaining), 6)
+            payment = round(min(raw, remaining, gross_amount - total_deducted), 6)
             if payment <= 0.0001:
                 continue
 
             # 1) Debit the borrower (seller)
+            if credit.get("contract_version") == 2:
+                from core.loan_funding import collect
+                if credit["borrower_id"] != seller_id and not (
+                        seller_wallet and seller_wallet == credit.get("borrower_wallet")):
+                    continue
+                receipt = await collect(db,credit,payment,now_iso,source)
+                total_deducted += payment
+                results.append({"credit_id":credit["id"], "amount":payment,
+                    "lender_name":credit["lender_name"], "lender_type":credit["lender_type"],
+                    "deduction_percent":round(pct*100,2),"remaining_after":receipt["remaining"],
+                    "fully_paid":receipt["status"]=="paid"})
+                continue
+
             borrower_filter_or = []
             if credit.get("borrower_id"):
                 borrower_filter_or.append({"id": credit["borrower_id"]})
@@ -146,10 +159,10 @@ async def apply_credit_deduction(
                 borrower_filter_or.append({"wallet_address": credit["borrower_wallet"]})
             if not borrower_filter_or:
                 continue
-            await db.users.update_one(
-                {"$or": borrower_filter_or},
-                {"$inc": {"balance_ton": -payment}},
-            )
+            from core.balance import debit_user_split
+            charge = await debit_user_split(db, {"$or": borrower_filter_or}, payment, use_bonus=False)
+            if not charge["ok"]:
+                continue
 
             # 2) Update the credit document
             new_remaining = round(remaining - payment, 6)
@@ -204,7 +217,9 @@ async def apply_credit_deduction(
                 import ledger as _ledger
                 await _ledger.record(db, "credit_repaid", payment - _bank_part, user_id=credit.get("borrower_id"), ref=credit.get("id"), note="удержание с продажи")
             except Exception:
-                pass
+                from core import atomic
+                if atomic.active():
+                    raise
             # 4) History entry — visible in /api/history/transactions
             tx_doc = {
                 "id": str(uuid.uuid4()),
@@ -247,5 +262,56 @@ async def apply_credit_deduction(
 
         return round(total_deducted, 6), results
     except Exception as exc:  # pragma: no cover - defensive
+        from core import atomic
+        if atomic.active():
+            raise
         logger.exception("apply_credit_deduction failed: %s", exc)
         return 0.0, []
+
+
+async def daily_charge(db, cid, uid, requested, now):
+    """Bank receives only accrued interest. A daily worker retry cannot charge twice."""
+    from core import atomic, balance
+    from core.money import credit
+    import ledger
+    day = now.date().isoformat()
+
+    async def apply(store):
+        loan = await store.credits.find_one({"id": cid, "status": {"$in": ["active", "overdue"]},
+                                             "charged_day": {"$ne": day}})
+        if not loan or (loan.get("borrower_id") and loan["borrower_id"] != uid):
+            return 0
+        amount = float(credit(min(loan["remaining"], requested)))
+        if loan.get("contract_version") == 2:
+            from core.loan_funding import collect
+            await collect(store,loan,amount,now.isoformat(),"daily",day=day)
+            return amount
+        charge = await balance.debit_user_split(store, {"id": uid}, amount, use_bonus=False)
+        if not charge["ok"]:
+            return 0
+        left = round(loan["remaining"] - amount, 6)
+        changes = {"charged_day": day, "remaining": left, "last_payment": now.isoformat(),
+                   "status": "paid" if left == 0 else "active", "is_doubled_rate": False, "overdue_since": None}
+        await store.credits.update_one({"_id":loan["_id"]}, {"$inc":{"paid":amount}, "$set": changes})
+        interest = 0
+        lender = loan.get("lender_id")
+        if lender and loan.get("lender_type") == "bank":
+            owed = (loan.get("amount") or 0) * (loan.get("interest_rate") or 0) - (loan.get("paid") or 0)
+            interest = round(max(0, min(amount, owed)), 6)
+            if interest:
+                result = await store.users.update_one({"$or":[{"id":lender},{"wallet_address":lender}]},
+                                                      {"$inc":{"balance_ton":interest}})
+                if not result.matched_count:
+                    raise ValueError("missing_lender")
+        await ledger.record(store, "credit_repaid", amount-interest, user_id=uid, ref=cid)
+        await store.transactions.insert_one({"id": str(uuid.uuid4()), "tx_type":"credit_payment",
+            "type":"credit_payment", "user_id":uid, "credit_id":cid, "amount_ton":-amount,
+            "bank_interest":interest, "status":"completed", "created_at":now.isoformat()})
+        return amount
+    from fastapi import HTTPException
+    try:
+        return await atomic.run(db, apply)
+    except HTTPException as exc:
+        if exc.detail == "insufficient_available_balance":
+            return 0
+        raise

@@ -60,3 +60,22 @@ def pytest_collection_modifyitems(config, items):
         mark = pytest.mark.skip(reason="needs a live MongoDB at MONGO_URL")
         for it in live:
             it.add_marker(mark)
+
+
+# Motor mocks have no transactions. Only in unit tests with an explicit
+# mongomock client, let the callback run for its business assertions. Real
+# concurrency and rollback cases always use the driver's transaction path.
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def mock_only_wallet_session(monkeypatch):
+    from core import wallet
+    real = wallet.transact
+
+    async def dispatch(db, callback):
+        if any(c.__module__ == "mongomock_motor" for c in type(db.client).__mro__):
+            return await callback(None)
+        return await real(db, callback)
+
+    monkeypatch.setattr(wallet, "transact", dispatch)

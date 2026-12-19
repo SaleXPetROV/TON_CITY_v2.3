@@ -63,7 +63,7 @@ import BlackoutPill from '@/components/blackout/BlackoutPill';
 import TelegramBridge from '@/components/TelegramBridge';
 import ReferralRallyModal from '@/components/ReferralRallyModal';
 import TelegramChoiceModal from '@/components/TelegramChoiceModal';
-import { TutorialProvider } from '@/context/TutorialContext';
+import { TutorialProvider, TutorialOnboarding } from '@/context/TutorialContext';
 import Guide from '@/guide/Guide';
 import { ensureTgWriteAccess } from '@/lib/tgWriteAccess';
 import { prepareDailyAd, warmNetworks } from '@/lib/adsWarm';
@@ -658,8 +658,12 @@ function App() {
       }
     };
     window.addEventListener('balanceUpdate', handleBalanceUpdate);
-    return () => window.removeEventListener('balanceUpdate', handleBalanceUpdate);
-  }, []);
+    window.addEventListener('balanceRefresh', refreshBalance);
+    return () => {
+      window.removeEventListener('balanceUpdate', handleBalanceUpdate);
+      window.removeEventListener('balanceRefresh', refreshBalance);
+    };
+  }, [refreshBalance]);
 
   const checkAuth = async () => {
     let token = localStorage.getItem('token');
@@ -1093,9 +1097,8 @@ function App() {
               {/* Mobile Bottom Navigation */}
               <BottomNav user={user} />
 
-              {/* Tutorial overlays */}
-              {/* the in-game guide (62 steps) — replaces the old sandbox tutorial */}
-              <Guide user={user} />
+              {/* The interactive sandbox is opt-in. The default cohort keeps the regular guide. */}
+              <TutorialOnboarding><Guide user={user} /></TutorialOnboarding>
               {/* «Справочник → Показать на деле»: frames the real buttons of a screen */}
               <WikiShow />
 

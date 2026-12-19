@@ -44,11 +44,15 @@ function PayoutForm({ h, token, onDone }) {
   const send = async () => {
     const a = Number(String(amount).replace(',', '.'));
     if (!a) return;
+    if (note.trim().length < 8) { toast.error('Укажите причину от 8 символов'); return; }
     if (!window.confirm(a > 0 ? `Зачислить ${a} GRAM на реальный баланс @${h.username}?` : `Списать ${-a} GRAM с реального баланса @${h.username} (корректировка)?`)) return;
     setBusy(true);
     try {
-      await axios.post(`${API}/holdings/${h.id}/payout`, { amount: a, note }, { headers: { Authorization: `Bearer ${token}` } });
-      toast.success(a > 0 ? 'Выплата зачислена на реальный баланс' : 'Корректировка проведена');
+      const ticket = window.prompt('Номер обращения');
+      const code = window.prompt('Код 2FA');
+      if (!ticket || !code) return;
+      await axios.post(`${API}/holdings/${h.id}/payout`, { amount: a, note, ticket }, { headers: { Authorization: `Bearer ${token}`, 'X-Admin-TOTP': code } });
+      toast.success('Заявка направлена второму администратору в карточку игрока');
       setAmount(''); setNote(''); onDone();
     } catch (e) { toast.error(e?.response?.data?.detail || 'Ошибка'); } finally { setBusy(false); }
   };

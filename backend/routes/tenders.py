@@ -161,6 +161,8 @@ async def _compute_seller_free_capacity(seller_id: str, resource_type: str) -> d
     produces_resource = []
     daily = 0.0
     async for biz in biz_cursor:
+        if biz.get("level") == 0 or biz.get("is_zero_business") or biz.get("is_trial") or biz.get("tutorial"):
+            continue
         btype = biz.get("business_type")
         cfg = resolve_business_config(btype) or {}
         if cfg.get("produces") != resource_type:
@@ -825,84 +827,15 @@ async def accept_offer(contract_id: str, current_user: User = Depends(get_curren
     if contract["status"] != "PROPOSED":
         raise HTTPException(status_code=409, detail=await _closed_offer_detail(contract_id, current_user.id))
 
-    daily_cost_city = _daily_cost_city(contract["daily_amount"], contract["price_per_unit"])
-    seller_reserve_city = daily_cost_city * SELLER_ESCROW_DAYS
-    seller_reserve_ton = seller_reserve_city / CITY_PER_TON
-    buyer_reserve_city = daily_cost_city * BUYER_ESCROW_DAYS
-    buyer_reserve_ton = buyer_reserve_city / CITY_PER_TON
-
-    # Verify buyer has 2-day escrow
-    buyer = await _user_by_id(current_user.id)
-    buyer_balance = float((buyer or {}).get("balance_ton", 0) or 0)
-    buyer_frozen_city = float((buyer or {}).get("frozen_city_for_tenders", 0) or 0)
-    buyer_available_ton = buyer_balance - (buyer_frozen_city / CITY_PER_TON)
-    if buyer_available_ton < buyer_reserve_ton - 1e-9:
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"Недостаточно средств для заключения контракта. "
-                f"Требуется заморозить {buyer_reserve_ton:.4f} GRAM "
-                f"({daily_cost_city:.2f} $CITY × {BUYER_ESCROW_DAYS} дн.: 1 день на оплату + 1 день резерва). "
-                f"Пополните баланс."
-            ),
-        )
-
-    # Verify seller has 1-day reserve still available
+    from core import tender_escrow
+    result, committed = await tender_escrow.accept(db, contract_id, current_user.id)
+    if result["status"] != "accepted":
+        raise HTTPException(409, detail=result["status"])
+    if not committed:
+        raise HTTPException(409, detail=await _closed_offer_detail(contract_id, current_user.id))
     seller = await _user_by_id(contract["seller_id"])
-    if not seller:
-        raise HTTPException(status_code=400, detail="Seller not found")
-    seller_balance = float(seller.get("balance_ton", 0) or 0)
-    seller_frozen_city = float(seller.get("frozen_city_for_tenders", 0) or 0)
-    seller_available_ton = seller_balance - (seller_frozen_city / CITY_PER_TON)
-    if seller_available_ton < seller_reserve_ton - 1e-9:
-        # Seller insolvent at accept time → mark BROKEN (by seller) so the audit
-        # trail is unambiguous, and bubble the error back to the buyer.
-        await db.tender_contracts.update_one(
-            {"id": contract_id, "status": "PROPOSED"},
-            {"$set": {
-                "status": "BROKEN",
-                "broken_by": "seller",
-                "break_reason": "seller_insufficient_escrow",
-                "broken_at": _now().isoformat(),
-            }},
-        )
-        raise HTTPException(status_code=400, detail="У продавца не хватает средств на эскроу")
-
-    # Activate the contract FIRST and only if it is still PROPOSED: the seller may have withdrawn it, the 72 h expiry
-    # may have closed it, or a second tap may be racing this one — exactly one of them wins, escrow is frozen once.
-    now_iso = _now().isoformat()
-    claimed = await db.tender_contracts.update_one(
-        {"id": contract_id, "status": "PROPOSED"},
-        {"$set": {
-            "status": "ACTIVE",
-            "accepted_at": now_iso,
-            "escrow_deposit": seller_reserve_city,
-            "buyer_escrow_deposit": buyer_reserve_city,
-            "next_payout_at": now_iso,  # will be processed on next clearing tick
-        }},
-    )
-    if not getattr(claimed, "modified_count", 0):
-        raise HTTPException(status_code=409, detail=await _closed_offer_detail(contract_id, current_user.id))
-
-    # Freeze on seller
-    await db.users.update_one(
-        {"id": seller["id"]},
-        {"$inc": {"frozen_city_for_tenders": seller_reserve_city}},
-    )
-    # Freeze on buyer
-    await db.users.update_one(
-        {"id": buyer["id"]},
-        {"$inc": {"frozen_city_for_tenders": buyer_reserve_city}},
-    )
-    await db.tenders.update_one(
-        {"id": contract["tender_id"]},
-        {"$inc": {"current_filled_amount": contract["daily_amount"]},
-         "$set": {"updated_at": now_iso}},
-    )
-    tender = await db.tenders.find_one({"id": contract["tender_id"]}, {"_id": 0})
-    if tender and tender["current_filled_amount"] + 1e-9 >= tender["total_amount_needed"]:
-        # only an open tender becomes FILLED: an EXPIRED one never comes back to «Контракты»
-        await db.tenders.update_one({"id": tender["id"], "status": "OPEN"}, {"$set": {"status": "FILLED"}})
+    seller_reserve_city = result["seller_escrow_city"]
+    buyer_reserve_city = result["buyer_escrow_city"]
 
     await _emit_ws(contract["seller_id"], {
         "type": "tender_contract_accepted",
@@ -1031,7 +964,7 @@ async def propose_mutual_break(
         "status": "PENDING",
     }
     await db.tender_contracts.update_one(
-        {"id": contract_id},
+        {"id": contract_id, "status": contract["status"], "break_request.status": {"$ne": "PENDING"}},
         {"$set": {"break_request": request_doc}},
     )
 
@@ -1237,70 +1170,12 @@ async def accept_amendment(
 
     new_daily_amount = float(amendment["new_daily_amount"])
     new_price = float(amendment["new_price_per_unit"])
-    buyer_delta_city = float(amendment.get("buyer_delta_city", 0) or 0)
-    seller_delta_city = float(amendment.get("seller_delta_city", 0) or 0)
-    buyer_delta_ton = buyer_delta_city / CITY_PER_TON
-    seller_delta_ton = seller_delta_city / CITY_PER_TON
-
-    # Re-validate that both parties have funds for any positive delta (escrow top-up).
-    buyer = await _user_by_id(contract["buyer_id"])
-    seller = await _user_by_id(contract["seller_id"])
-    if buyer_delta_city > 0:
-        b_avail = float(buyer.get("balance_ton", 0) or 0) - (float(buyer.get("frozen_city_for_tenders", 0) or 0) / CITY_PER_TON)
-        if b_avail < buyer_delta_ton - 1e-9:
-            raise HTTPException(status_code=400, detail=f"У покупателя не хватает средств: требуется ещё {buyer_delta_ton:.4f} GRAM")
-    if seller_delta_city > 0:
-        s_avail = float(seller.get("balance_ton", 0) or 0) - (float(seller.get("frozen_city_for_tenders", 0) or 0) / CITY_PER_TON)
-        if s_avail < seller_delta_ton - 1e-9:
-            raise HTTPException(status_code=400, detail=f"У продавца не хватает средств: требуется ещё {seller_delta_ton:.4f} GRAM")
-
-    # Claim the amendment atomically: the proposer may have withdrawn it, the expiry may have closed it, or a second
-    # tap may race this one — escrow deltas are applied exactly once.
-    claimed = await db.tender_contracts.update_one(
-        {"id": contract_id, "pending_amendment.id": amendment_id, "pending_amendment.status": "PENDING"},
-        {"$set": {"pending_amendment.status": "APPLYING"}},
-    )
-    if not getattr(claimed, "modified_count", 0):
-        raise HTTPException(status_code=409, detail=await _closed_amendment_detail(current_user.id))
-
-    # Apply delta to escrows (positive = freeze more, negative = release some)
-    if abs(buyer_delta_city) > 1e-9:
-        await db.users.update_one(
-            {"id": contract["buyer_id"]},
-            {"$inc": {"frozen_city_for_tenders": buyer_delta_city}},
-        )
-    if abs(seller_delta_city) > 1e-9:
-        await db.users.update_one(
-            {"id": contract["seller_id"]},
-            {"$inc": {"frozen_city_for_tenders": seller_delta_city}},
-        )
-
-    # Apply new terms and stamp amendment as ACCEPTED.
-    new_buyer_escrow = float(contract.get("buyer_escrow_deposit", 0) or 0) + buyer_delta_city
-    new_seller_escrow = float(contract.get("escrow_deposit", 0) or 0) + seller_delta_city
-    await db.tender_contracts.update_one(
-        {"id": contract_id},
-        {"$set": {
-            "daily_amount": new_daily_amount,
-            "price_per_unit": new_price,
-            "payment_hour": int(amendment.get("new_payment_hour", contract.get("payment_hour")) or 0),
-            "buyer_escrow_deposit": round(new_buyer_escrow, 4),
-            "escrow_deposit": round(new_seller_escrow, 4),
-            "pending_amendment.status": "ACCEPTED",
-            "pending_amendment.resolved_at": _now().isoformat(),
-        }},
-    )
-    # Reflect new daily commitment on the parent tender (current_filled_amount).
-    delta_units = new_daily_amount - float(amendment["old_daily_amount"])
-    if abs(delta_units) > 1e-9:
-        await db.tenders.update_one(
-            {"id": contract["tender_id"]},
-            {"$inc": {"current_filled_amount": delta_units},
-             "$set": {"updated_at": _now().isoformat()}},
-        )
-        # Both sides agreed to MORE than the tender asked for: the tender's daily need grows with it, otherwise the
-        # tender reads «10 ед./сутки» while it really receives 30 («Заполнено 100% (30/10)»).
-        await sync_tender_total(contract["tender_id"])          # + FILLED / OPEN again
+    from core import tender_escrow
+    result, committed = await tender_escrow.amend(db, contract_id, amendment_id, current_user.id)
+    if not committed:
+        raise HTTPException(409, detail=await _closed_amendment_detail(current_user.id))
+    buyer_delta_city = result["buyer_change"] / 1000
+    seller_delta_city = result["seller_change"] / 1000
 
     # Notify both parties of the accepted change.
     for uid in (contract["buyer_id"], contract["seller_id"]):
@@ -1394,12 +1269,7 @@ async def accept_mutual_break(
     if req.get("requested_by_id") == current_user.id:
         raise HTTPException(status_code=400, detail="Нельзя принять собственный запрос")
 
-    await _do_break(contract, broken_by="mutual", reason="mutual_agreement")
-    await db.tender_contracts.update_one(
-        {"id": contract_id},
-        {"$set": {"break_request.status": "ACCEPTED",
-                  "break_request.resolved_at": _now().isoformat()}},
-    )
+    await _do_break(contract, broken_by="mutual", reason="mutual_agreement", actor=current_user.id)
 
     # Notify both parties: which resource, how much a day, with whom
     buyer = await _user_by_id(contract["buyer_id"])
@@ -1428,7 +1298,7 @@ async def reject_mutual_break(
         raise HTTPException(status_code=400, detail="Нельзя отклонить собственный запрос")
 
     await db.tender_contracts.update_one(
-        {"id": contract_id},
+        {"id": contract_id, "break_request.status": "PENDING", "break_request.id": req["id"]},
         {"$set": {"break_request.status": "REJECTED",
                   "break_request.resolved_at": _now().isoformat()}},
     )
@@ -1445,91 +1315,17 @@ async def reject_mutual_break(
 # ─────────────────────────── Clearing / Penalty internals ────────────────────────────
 
 
-async def _do_break(contract: dict, broken_by: str, reason: str) -> None:
-    """Penalize the party at fault (50% to partner, 50% burned), unfreeze escrow.
-
-    Escrow semantics (NEW):
-      • frozen_city_for_tenders is a *claim* against balance_ton (not a separate
-        bucket). On accept we INCREMENT frozen; on break/clear we DECREMENT it.
-      • balance_ton is never moved at accept — it just becomes partially
-        un-withdrawable. So unfreezing is just decrementing the counter.
-    """
-    daily_cost_city = _daily_cost_city(contract["daily_amount"], contract["price_per_unit"])
-    daily_cost_ton = daily_cost_city / CITY_PER_TON
-
-    # Unfreeze seller reserve
-    seller_id = contract["seller_id"]
-    seller_escrow = float(contract.get("escrow_deposit", 0) or 0)
-    if seller_escrow > 0:
-        await db.users.update_one(
-            {"id": seller_id},
-            {"$inc": {"frozen_city_for_tenders": -seller_escrow}},
-        )
-    # Unfreeze buyer reserve
-    buyer_id_local = contract["buyer_id"]
-    buyer_escrow = float(contract.get("buyer_escrow_deposit", 0) or 0)
-    if buyer_escrow > 0:
-        await db.users.update_one(
-            {"id": buyer_id_local},
-            {"$inc": {"frozen_city_for_tenders": -buyer_escrow}},
-        )
-
-    # Charge penalty to the at-fault party (skip for mutual termination)
-    paid = 0.0
-    partner_share = 0.0
-    burned_share = 0.0
-    if broken_by != "mutual":
-        culprit_id = seller_id if broken_by == "seller" else contract["buyer_id"]
-        partner_id = contract["buyer_id"] if broken_by == "seller" else seller_id
-        culprit = await _user_by_id(culprit_id)
-        if culprit:
-            bal = float(culprit.get("balance_ton", 0) or 0)
-            paid = min(bal, daily_cost_ton)
-            if paid > 0:
-                await db.users.update_one({"id": culprit["id"]}, {"$inc": {"balance_ton": -paid}})
-            debt = daily_cost_ton - paid
-            if debt > 0:
-                await db.users.update_one(
-                    {"id": culprit["id"]}, {"$inc": {"tender_debt_ton": debt}}
-                )
-
-        # Distribute to partner and treasury
-        partner_share = round(paid * PENALTY_TO_PARTNER_FRACTION, 6)
-        burned_share = round(paid - partner_share, 6)
-        if partner_share > 0:
-            await db.users.update_one({"id": partner_id}, {"$inc": {"balance_ton": partner_share}})
-        if burned_share > 0:
-            await db.admin_stats.update_one(
-                {"type": "treasury"},
-                {"$inc": {"tender_penalty_burn_ton": burned_share, "total_tax": burned_share}},
-                upsert=True,
-            )
-            try:
-                import ledger as _ledger
-                await _ledger.record(db, "tender_penalty", burned_share, user_id=culprit.get("id") if culprit else None, ref=contract.get("id"))
-            except Exception:
-                pass
-
-    # Update contract + tender
-    now_iso = _now().isoformat()
-    await db.tender_contracts.update_one(
-        {"id": contract["id"]},
-        {"$set": {
-            "status": "BROKEN",
-            "broken_by": broken_by,
-            "broken_at": now_iso,
-            "break_reason": reason,
-            "escrow_deposit": 0.0,
-            "buyer_escrow_deposit": 0.0,
-        }},
+async def _do_break(contract: dict, broken_by: str, reason: str, *, actor=None) -> None:
+    from core import tender_escrow
+    result, committed = await tender_escrow.terminate(
+        db, contract["id"], broken_by, reason, actor=actor or contract[broken_by + "_id"],
+        mutual_request=(contract.get("break_request") or {}).get("id") if broken_by == "mutual" else None,
+        expected_pending=(contract["status"], contract.get("pending_since")) if reason == "pending_timeout" else None,
     )
-    await db.tenders.update_one(
-        {"id": contract["tender_id"]},
-        {"$inc": {"current_filled_amount": -float(contract["daily_amount"])},
-         "$set": {"updated_at": now_iso}},
-    )
-    await refresh_tender_status(contract["tender_id"])
-
+    if not committed:
+        raise HTTPException(409, "tender_already_broken")
+    paid = result["paid_micro"] / 1_000_000
+    partner_share = result["partner_micro"] / 1_000_000
     await _emit_ws(contract["buyer_id"], {
         "type": "tender_contract_broken", "contract_id": contract["id"],
         "broken_by": broken_by, "penalty_ton_paid": paid,
@@ -1576,7 +1372,9 @@ async def _process_tick(contract: dict) -> None:
     gross_ton = gross_city / CITY_PER_TON
 
     seller_stock = float((seller.get("resources") or {}).get(contract["resource_type"], 0) or 0)
-    buyer_ton = float(buyer.get("balance_ton", 0) or 0)
+    from core import tender_escrow
+    gross_ton = tender_escrow.daily(contract) / 1_000_000
+    buyer_ton = (tender_escrow.cash(buyer) - tender_escrow.verified_counter(buyer)) / 1_000_000
 
     now = _now()
     # The buyer's warehouse must take the whole daily delivery — a warehouse never goes over its capacity.
@@ -1586,18 +1384,21 @@ async def _process_tick(contract: dict) -> None:
             from core import warehouse as _wh
             buyer_room_ok = (await _wh.room_for(db, buyer, contract["resource_type"])) + 1e-9 >= daily_amount
         except Exception as _e:
-            logger.debug(f"tender buyer warehouse check failed: {_e}")
+            raise HTTPException(503, "warehouse_unavailable") from _e
     if seller_stock < daily_amount or buyer_ton < gross_ton or not buyer_room_ok:
         # Set/keep pending
         new_status = ("PENDING_RESOURCES" if seller_stock < daily_amount
                       else "PENDING_FUNDS" if buyer_ton < gross_ton else "PENDING_STORAGE")
         was_active = contract.get("status") == "ACTIVE"
         pending_since = contract.get("pending_since") or now.isoformat()
-        await db.tender_contracts.update_one(
-            {"id": contract["id"]},
+        changed = await db.tender_contracts.update_one(
+            {"id": contract["id"], "status": contract["status"], "last_payout_at": contract.get("last_payout_at"),
+             "daily_amount": contract["daily_amount"], "price_per_unit": contract["price_per_unit"]},
             {"$set": {"status": new_status, "pending_since": pending_since},
              "$inc": {"ticks_failed": 1}},
         )
+        if not changed.modified_count:
+            return
         # Notify (in-app + telegram) once on transition into pending
         if was_active:
             # in-game name, not the id («Холод», not «cooling»); the text is Russian and auto-translated per player
@@ -1659,7 +1460,7 @@ async def _process_tick(contract: dict) -> None:
                 since_dt = since_dt.replace(tzinfo=timezone.utc)
             if (now - since_dt) >= timedelta(hours=PENDING_TIMEOUT_HOURS):
                 refreshed = await db.tender_contracts.find_one({"id": contract["id"]}, {"_id": 0})
-                if refreshed:
+                if refreshed and refreshed.get("status") == new_status and refreshed.get("pending_since") == pending_since:
                     blame = "seller" if seller_stock < daily_amount else "buyer"
                     await _do_break(refreshed, broken_by=blame, reason="pending_timeout")
         except Exception:
@@ -1668,93 +1469,15 @@ async def _process_tick(contract: dict) -> None:
         await _emit_ws(contract["seller_id"], {"type": "tender_contract_pending", "contract_id": contract["id"], "reason": new_status})
         return
 
-    # Successful tick — move goods and money
-    tax_city = round(gross_city * float(contract["tax_rate"]), 4)
-    net_city = round(gross_city - tax_city, 4)
-    tax_ton = tax_city / CITY_PER_TON
-    net_ton = net_city / CITY_PER_TON
-
-    await db.users.update_one(
-        {"id": seller["id"]},
-        {"$inc": {f"resources.{contract['resource_type']}": -daily_amount, "balance_ton": net_ton}},
-    )
-    await db.users.update_one({"id": buyer["id"]}, {"$inc": {"balance_ton": -gross_ton}})
-    # The goods go on the road: a truck drives from the supplier's business to the buyer's along the streets and
-    # unloads on arrival (deliveries.py). With deliveries switched off the buyer gets them at once, as before.
-    _shipment = None
-    try:
-        import deliveries as _dl
-        _shipment = await _dl.dispatch(db, contract, daily_amount, now)
-    except Exception as _de:
-        logger.warning(f"delivery dispatch failed, goods credited at once: {_de}")
-    if _shipment is None:
-        await db.users.update_one({"id": buyer["id"]}, {"$inc": {f"resources.{contract['resource_type']}": daily_amount}})
-    else:
-        await db.tender_contracts.update_one({"id": contract["id"]}, {"$set": {"last_shipment_id": _shipment["id"]}})
-    await db.admin_stats.update_one(
-        {"type": "treasury"},
-        {"$inc": {"tender_tax_ton": tax_ton, "total_tax": tax_ton}},
-        upsert=True,
-    )
-    try:
-        import ledger as _ledger
-        await _ledger.record(db, "tender_tax", tax_ton, user_id=buyer.get("id"), ref=contract.get("id"))
-    except Exception:
-        pass
-    next_payout = (now + timedelta(hours=24)).isoformat()
-    await db.tender_contracts.update_one(
-        {"id": contract["id"]},
-        {"$set": {
-            "status": "ACTIVE",
-            "pending_since": None,
-            "last_payout_at": now.isoformat(),
-            "next_payout_at": next_payout,
-        },
-         "$inc": {
-             "ticks_completed": 1,
-             "total_paid_city": gross_city,
-             "total_delivered_units": daily_amount,
-         }},
-    )
-
-    # Transaction trail — store TWO entries so each user sees the correct
-    # amount in their own history:
-    #   buyer: -gross_city (in TON), as "contract_payment_out"
-    #   seller: +net_city  (in TON), as "contract_payment_in"
-    tx_common = {
-        "contract_id": contract["id"],
-        "resource_type": contract["resource_type"],
-        "resource_amount": daily_amount,
-        "gross_city": gross_city,
-        "tax_city": tax_city,
-        "net_city": net_city,
-        "tier": contract.get("tier"),
-        "buyer_id": buyer["id"],
-        "seller_id": seller["id"],
-        "buyer_username": contract.get("buyer_username"),
-        "seller_username": contract.get("seller_username"),
-        "created_at": now.isoformat(),
-        "status": "completed",
-    }
-    await db.transactions.insert_one({
-        **tx_common,
-        "id": str(uuid_mod.uuid4()),
-        "type": "contract_payment_out",
-        "user_id": buyer["id"],
-        "amount": -gross_ton,
-        "amount_ton": -gross_ton,
-        "amount_city": -gross_city,
-    })
-    await db.transactions.insert_one({
-        **tx_common,
-        "id": str(uuid_mod.uuid4()),
-        "type": "contract_payment_in",
-        "user_id": seller["id"],
-        "amount": net_ton,
-        "amount_ton": net_ton,
-        "amount_city": net_city,
-        "tax": tax_ton,
-    })
+    settlement, committed = await tender_escrow.clear_delivery(db, contract, now)
+    if not committed:
+        return
+    gross_city, net_city = settlement["gross_city"], settlement["net_city"]
+    if settlement.get("shipment_id"):
+        import deliveries
+        shipment = await db.shipments.find_one({"id": settlement["shipment_id"]}, {"_id": 0})
+        if shipment:
+            await deliveries._ws(shipment, "shipment_departed")
 
     try:
         import market_analytics as _mka

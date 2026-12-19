@@ -69,10 +69,7 @@ function DailyBars({ series }) {
   );
 }
 
-// limits that work only with «Лимиты на игрока» on (owner, 20 Nov 2026: by default the City is limited only by the
-// table — «Выкуп в сутки» and «Лимит запаса»; these made the book show its price above a lot it did not buy)
-const PLAYER_LIMIT_KEYS = new Set(['daily_budget_ton', 'bonus_daily_cap_city', 'per_newbie_daily_cap_city', 'min_lot_age_min',
-  'newbie_delay_min', 'newbie_max_units', 'auto_price_delay_min', 'player_daily_cap_ton', 'player_daily_cap_units', 'max_player_share_pct']);
+const PLAYER_LIMIT_KEYS = new Set(['min_lot_age_min', 'newbie_delay_min', 'auto_price_delay_min']);
 
 const FIELDS = [
   { key: 'daily_budget_ton', label: 'Дневной бюджет выкупа за реальные деньги (GRAM)', step: '0.1' },
@@ -422,11 +419,9 @@ export default function MarketMakerPanel({ token }) {
           <label className="flex items-start gap-2 text-xs rounded-lg border border-white/10 bg-black/30 p-2.5">
             <Switch checked={!!form.player_limits_enabled} disabled={busy} onCheckedChange={(v) => save({ player_limits_enabled: v })} data-testid="mm-player-limits" />
             <span>
-              <b className={form.player_limits_enabled ? 'text-amber-300' : 'text-white'}>Лимиты на игрока и ожидание</b>
+              <b className={form.player_limits_enabled ? 'text-amber-300' : 'text-white'}>Ожидание перед выкупом</b>
               <span className="block text-text-muted mt-0.5">
-                {form.player_limits_enabled
-                  ? 'Включены: бюджет, лимиты на игрока и новичка, доля игрока и время ожидания лота действуют. В стакане ордер Города показывает, сколько он купит у каждого игрока.'
-                  : 'Выключены: Город сразу покупает любой лот по своей цене или дешевле. Ограничивают только «Выкуп в сутки» (таблица ресурсов) и «Макс. запас города на ресурс». Поля, отмеченные «выкл.», не действуют.'}
+                Бюджет, резерв казны, лимиты на игрока и склад действуют всегда. Без ожидания подходящие лоты могут быть выкуплены сразу.
               </span>
             </span>
           </label>

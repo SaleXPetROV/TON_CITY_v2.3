@@ -161,21 +161,44 @@ async def frozen_for_renter(db, user_id: str) -> Dict[str, Any]:
     return {"ton": round(total, 9), "count": n}
 
 
+async def _take_frozen(db, r, amount, refund=0):
+    row = await db.users.find_one({"id":r["renter_id"]},{"frozen_ton":1})
+    if not row or round(row.get("frozen_ton",0),9)<amount:
+        raise HTTPException(409,"rental_escrow_shortfall")
+    changed = await db.users.update_one({"_id":row["_id"], "frozen_ton":row["frozen_ton"]},
+        {"$set":{"frozen_ton":round(row["frozen_ton"]-amount,9)}, "$inc":{"balance_ton":refund}})
+    if not changed.matched_count:
+        raise HTTPException(409,"rental_balance_changed")
+
+
 async def _release(db, r: Dict[str, Any], days_due: int) -> float:
-    """Pay the owner for `days_due` total days (idempotent: only the difference)."""
+    from core import atomic
+    async def pay(store, op):
+        fresh = await store.rentals.find_one({"id":r["id"],"status":"active"})
+        if not fresh:
+            return 0.0
+        return await _release_due(store,fresh,days_due,op)
+    if days_due <= 0 or days_due <= r.get("released_days",0):
+        return 0.0
+    return await atomic.once(db,"rental_day",r["id"],str(days_due),{},pay)
+
+
+async def _release_due(db, r, days_due, op):
     days_due = min(int(r["days"]), max(0, int(days_due)))
     new = days_due - int(r.get("released_days", 0))
     if new <= 0:
         return 0.0
     # atomic step: only one settler can move released_days from N to N+new
-    res = await db.rentals.update_one({"id": r["id"], "released_days": int(r.get("released_days", 0))},
-                                      {"$set": {"released_days": days_due}})
+    res = await db.rentals.update_one({"_id":r["_id"], "status":"active", "released_days":r.get("released_days")},
+                                      {"$set":{"released_days":days_due,"release_operation":op},"$inc":{"version":1}})
     if not res.modified_count:
         return 0.0
     gross = round(new * r["price_per_day_ton"], 9)
     fee = round(gross * r["commission_pct"] / 100, 9)
-    await db.users.update_one({"id": r["renter_id"]}, {"$inc": {"frozen_ton": -gross}})          # taken from the frozen money
-    await db.users.update_one({"id": r["owner_id"]}, {"$inc": {"balance_ton": gross - fee, "total_income": gross - fee}})
+    await _take_frozen(db, r, gross)
+    received = await db.users.update_one({"id":r["owner_id"]},{"$inc":{"balance_ton":gross-fee,"total_income":gross-fee}})
+    if not received.matched_count:
+        raise HTTPException(409,"rental_owner_missing")
     await db.admin_stats.update_one({"type": "treasury"}, {"$inc": {"rental_commission": fee, "total_tax": fee,
                                                                     "rental_paid_total": gross - fee}}, upsert=True)
     await db.rentals.update_one({"id": r["id"]}, {"$inc": {"released_ton": gross - fee, "commission_ton": fee}})
@@ -186,15 +209,24 @@ async def _release(db, r: Dict[str, Any], days_due: int) -> float:
         import ledger as _ledger
         await _ledger.record(db, "rental_commission", fee, user_id=r.get("renter_id"), ref=r.get("id"))
     except Exception:
-        pass
+        raise
     r["released_days"] = days_due
     return gross
 
 
 async def _finish(db, r: Dict[str, Any], reason: str) -> None:
-    """Return the business to its owner, settle the deposit and any refund."""
-    if (await db.rentals.update_one({"id": r["id"], "status": "active"}, {"$set": {"status": "finishing"}})).modified_count == 0:
-        return
+    from core import atomic
+    async def finish(store, op):
+        fresh = await store.rentals.find_one_and_update({"id":r["id"],"status":"active"},
+            {"$set":{"status":"finishing","finish_operation":op},"$inc":{"version":1}},return_document=True)
+        if fresh:
+            await _finish_current(store, fresh, reason)
+        return {"ended":True}
+    return await atomic.once(db,"rental_finish",r["id"],"end",{},finish)
+
+
+async def _finish_current(db, r, reason):
+    from core import atomic
     biz = await db.businesses.find_one({"id": r["business_id"]}, {"_id": 0, "durability": 1}) or {}
     lost = float(r.get("start_durability", 100)) - float(biz.get("durability", 100) or 0)
     cfg_wear = float(r.get("deposit_wear_points", 20))
@@ -204,7 +236,7 @@ async def _finish(db, r: Dict[str, Any], reason: str) -> None:
     to_owner = deposit if lost > cfg_wear else 0.0
     to_renter = refund + (deposit - to_owner)
     # everything still frozen leaves the freeze: back to the renter (minus a deposit kept for heavy wear)
-    await db.users.update_one({"id": r["renter_id"]}, {"$inc": {"frozen_ton": -(refund + deposit), "balance_ton": to_renter}})
+    await _take_frozen(db, r, round(refund + deposit,9), to_renter)
     if to_renter > 0:
         await _tx(db, "rental_unfreeze", r["renter_id"], to_renter, r)
     if to_owner > 0:
@@ -218,8 +250,8 @@ async def _finish(db, r: Dict[str, Any], reason: str) -> None:
         "deposit_to_owner_ton": to_owner, "durability_lost": round(lost, 2)}})
     try:
         from core.notify import notify_user
-        await notify_user(db, r["owner_id"], "rental_ended", "Аренда закончилась", "Ваш бизнес снова у вас.", {"rental_id": r["id"]})
-        await notify_user(db, r["renter_id"], "rental_ended", "Аренда закончилась", "Арендованный бизнес вернулся владельцу.", {"rental_id": r["id"]})
+        atomic.later(notify_user, db, r["owner_id"], "rental_ended", "Аренда закончилась", "Ваш бизнес снова у вас.", {"rental_id": r["id"]})
+        atomic.later(notify_user, db, r["renter_id"], "rental_ended", "Аренда закончилась", "Арендованный бизнес вернулся владельцу.", {"rental_id": r["id"]})
     except Exception:
         pass
 
@@ -330,9 +362,10 @@ def create_rental_router(db, get_current_user, get_current_admin) -> APIRouter:
         if not (await db.rental_offers.update_one({"id": offer_id, "status": "active"}, {"$set": {"status": "taken"}})).modified_count:
             raise HTTPException(status_code=409, detail="Бизнес только что арендовали")
         # 2) pay from the REAL balance (atomic)
-        paid = await db.users.update_one({"id": me["id"], "balance_ton": {"$gte": total}},
-                                         {"$inc": {"balance_ton": -total, "frozen_ton": total}})   # frozen, still the renter's
-        if not paid.modified_count:
+        from core.balance import debit_user_split
+        paid = await debit_user_split(db, {"id": me["id"]}, total, use_bonus=False,
+                                      extra_update={"$inc": {"frozen_ton": total}})
+        if not paid["ok"]:
             await db.rental_offers.update_one({"id": offer_id}, {"$set": {"status": "active"}})
             raise HTTPException(status_code=400, detail=f"Нужно {total * CITY:,.0f} $CITY на реальном балансе (аренда + залог)".replace(",", " "))
         now = _now()

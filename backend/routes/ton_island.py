@@ -5,6 +5,7 @@ section at lines 1041-1581, ~540 lines).
 """
 from datetime import datetime, timezone
 from core.dtutils import to_aware
+from core.referral_qualification import purchase as referral_purchase
 import logging
 import os
 import uuid
@@ -39,21 +40,19 @@ logger = logging.getLogger(__name__)
 
 
 
-async def _list_zero_business(db, full_business, user_id, user, business_id, plot_id):
-    """Auto-list a freshly claimed level-0 business (map_price × 1.2). The buyer
-    pays real TON and gets it as a normal level-1 business; the claimer loses it
-    (they were warned when claiming). Never breaks the claim itself."""
-    try:
-        import zero_business as _zb2
-        listing_id, _price = await _zb2.create_zero_listing(
-            db, full_business, user_id, (user or {}).get("username"), uuid, datetime, timezone)
-        await db.businesses.update_one({"id": business_id}, {"$set": {"zero_listing_id": listing_id}})
-        await db.plots.update_one({"id": plot_id}, {"$set": {"listing_id": listing_id, "business.zero_listing_id": listing_id}})
-    except Exception as e:  # noqa: BLE001
-        import logging
-        logging.getLogger(__name__).warning(f"zero business auto-listing failed: {e}")
+from core.zero_trial import trial_requested, claim as claim_trial
+
 
 def create_ton_island_router(db):
+    async def register_trial(business, user, session):
+        from zero_business import create_zero_listing
+        lid, _ = await create_zero_listing(db, business, user["id"], user.get("username"), uuid,
+                                           datetime, timezone, session=session)
+        await db.businesses.update_one({"id": business["id"]}, {"$set": {"zero_listing_id": lid}}, session=session)
+        await db.plots.update_one({"id": business["plot_id"]}, {"$set": {
+            "listing_id": lid, "business.zero_listing_id": lid}}, session=session)
+        return lid
+
     router = APIRouter(prefix="/api", tags=["ton-island"])
 
     async def get_user_identifiers(current_user):
@@ -284,7 +283,7 @@ def create_ton_island_router(db):
         return cell
 
     @router.post("/island/buy/{x}/{y}")
-    async def buy_island_plot(x: int, y: int, current_user: User = Depends(get_current_user)):
+    async def buy_island_plot(x: int, y: int, current_user: User = Depends(get_current_user), purchase_mode: str | None = None):
         """
         Buy a plot on GRAM Island.
         Most plots come with pre-assigned businesses.
@@ -360,7 +359,8 @@ def create_ton_island_router(db):
         _uids_buy = {user.get("id"), current_user.wallet_address, user.get("email")}
         if await _zb.has_zero_business(db, _uids_buy):
             raise HTTPException(status_code=423, detail={"code": "zero_locked", "message": "Для покупки новых бизнесов прокачайте свой бизнес до уровня 1"})
-        _zero_stake_buy = bool(cell.get("pre_business")) and not cell.get("is_empty", False) and await _zb.can_stake_zero(db, user, _uids_buy)
+        trial_type = None if cell.get("is_empty") else cell.get("pre_business")
+        trial = await trial_requested(db, user, _uids_buy, trial_type, purchase_mode)
 
         # Check plot limit - 3 plots max for regular users, unlimited for admins
         is_admin = user.get("is_admin", False) or user.get("role") == "ADMIN"
@@ -413,9 +413,8 @@ def create_ton_island_router(db):
         # Get price from cell (includes business price if pre-assigned)
         price_ton = cell.get("price_ton", cell.get("price", 5.0))
         price_city = cell.get("price_city", price_ton * 1000)  # 1 TON = 1000 $CITY
-        if _zero_stake_buy:
-            price_ton = 0.0
-            price_city = 0.0
+        if trial:
+            return await claim_trial(db, user["id"], dict(cell, x=x, y=y), trial_type, price_ton, register_trial)
 
         # Balance is stored as balance_ton, convert to $CITY for comparison.
         # Spend BONUS funds first, then real balance.
@@ -547,16 +546,6 @@ def create_ton_island_router(db):
                         "built_at": datetime.now(timezone.utc).isoformat(),
                         "last_collection": datetime.now(timezone.utc).isoformat(),
                     }
-                    if _zero_stake_buy:
-                        from zero_lease import compute_expires_at as _cea
-                        _exp = _cea()
-                        full_business["level"] = 0
-                        full_business["is_zero_business"] = True
-                        full_business["zero_map_price"] = cell.get("price_ton", cell.get("price", 5.0))
-                        full_business["expires_at"] = _exp
-                        business_data["level"] = 0
-                        business_data["is_zero_business"] = True
-                        business_data["expires_at"] = _exp
                     await db.businesses.insert_one(full_business.copy())
                     # Embed business into plot doc and update its business_id
                     await db.plots.update_one(
@@ -565,14 +554,6 @@ def create_ton_island_router(db):
                     )
                     # Keep user.businesses_owned consistent with db.businesses
                     await db.users.update_one({"id": user_id}, {"$addToSet": {"businesses_owned": business_id}, "$set": {"is_active_investor": True}})
-                    if _zero_stake_buy:
-                        # Level-0 (leased) business: mark it, grant its starter
-                        # consumption, and put it up for sale at map_price × 1.2 —
-                        # another player can buy it out until the owner upgrades
-                        # it to level 1 (owner's decision; re-enabled after v2.3).
-                        await db.plots.update_one({"id": plot_id}, {"$set": {"business.is_zero_business": True}})
-                        await _zb.grant_zero_consumption(db, user_id, full_business.get("business_type"), business_id=business_id)
-                        await _list_zero_business(db, full_business, user_id, user, business_id, plot_id)
         except Exception as e:
             # Rollback the plot claim on any business-creation failure so the
             # cell can be re-bought by someone else.
@@ -585,12 +566,6 @@ def create_ton_island_router(db):
                 pass
             raise HTTPException(status_code=500, detail="Не удалось завершить покупку")
 
-        # Deduct balance (only balance_ton, $CITY is derived) and record plot
-        # ownership on the user document. Pushing to `plots_owned` is required
-        # for the referral rally "active" flag and for promo activation bonus
-        # detection (see promo_service.compute_referrals_leaderboard and
-        # promo_service.maybe_pay_activation_bonus, both of which key off
-        # `plots_owned` array length).
         # Deduct balance — bonus funds are spent FIRST, then real balance_ton.
         # ($CITY is derived from TON; 1 TON = 1000 $CITY.)
         user_filter = {"id": user.get("id") or current_user.id}
@@ -608,15 +583,6 @@ def create_ton_island_router(db):
                 pass
             raise HTTPException(status_code=400, detail=_insuf(_ul(user), price_ton, (await _total_available_ton_live(db, user))))
         from_bonus, from_real = _deb["from_bonus"], _deb["from_real"]
-
-        # Referral Rally: pay 1.5 TON bonus to referrer if active campaign & this
-        # was the buyer's first plot. `maybe_pay_activation_bonus` is idempotent
-        # (guarded by `referral_activation_paid` flag on the buyer).
-        try:
-            from promo_service import maybe_pay_activation_bonus
-            await maybe_pay_activation_bonus(db, user_id)
-        except Exception as _e:
-            logger.debug(f"promo activation bonus (island buy) failed: {_e}")
 
         # Platform ledger («Доходы»): the whole price of a city lot goes to the platform
         try:
@@ -648,6 +614,9 @@ def create_ton_island_router(db):
         tx = {
             "id": str(uuid.uuid4()),
             "type": "land_purchase",
+            **referral_purchase(_deb, "island"),
+            "business_id": business_id,
+            "is_zero_business": False,
             "user_id": user_id,
             "amount_ton": -price_ton,
             "amount_city": -price_city,
@@ -661,7 +630,6 @@ def create_ton_island_router(db):
             "created_at": datetime.now(timezone.utc).isoformat()
         }
         await db.transactions.insert_one(tx)
-
         logger.info(f"Plot purchased: ({x},{y}) by {user.get('username')} for {price_ton} GRAM ({price_city} $CITY)")
 
         # Partner task tracking: a land/business purchase may complete conditions.
@@ -686,7 +654,7 @@ def create_ton_island_router(db):
             "plot": plot,
             "business": business_data,
             "is_empty": is_empty,
-            "is_zero_business": _zero_stake_buy,
+            "is_zero_business": False,
             "new_balance_ton": new_balance_ton,
             "new_balance_city": new_balance_city
         }
@@ -724,7 +692,7 @@ def create_ton_island_router(db):
 
         user_id = user.get("id", str(user.get("_id")))
 
-        if plot["owner"] != user_id and plot["owner"] != current_user.wallet_address:
+        if plot.get("owner") not in {v for v in (user_id, user.get("wallet_address")) if v}:
             raise HTTPException(status_code=403, detail="Это не ваш участок")
 
         if plot.get("business"):
@@ -767,22 +735,18 @@ def create_ton_island_router(db):
         _uids = {user_id, current_user.wallet_address, user.get("email")}
         if await _zb.has_zero_business(db, _uids):
             raise HTTPException(status_code=423, detail={"code": "zero_locked", "message": "Для покупки новых бизнесов прокачайте свой бизнес до уровня 1"})
-        _zero_stake = await _zb.can_stake_zero(db, user, _uids)
+        if await trial_requested(db, user, _uids, business_type, request.get("purchase_mode")):
+            return await claim_trial(db, user_id, plot, business_type, build_cost_ton, register_trial, owned=True)
 
         bonus_ton = float(user.get("bonus_balance", 0) or 0)
         real_ton = float(user.get("balance_ton", 0) or 0)
 
-        if _zero_stake:
-            build_level = 0
-            paid_ton = 0.0
-        else:
-            build_level = 1
-            paid_ton = build_cost_ton
-            from core.balance import total_available_ton as _tat, insufficient_detail as _insuf, total_available_ton_live as _total_available_ton_live
-            from core.notif_i18n import user_lang as _ul
-            if (await _total_available_ton_live(db, user)) * 1000 + 1e-6 < build_cost_city:
-                raise HTTPException(status_code=400, detail=_insuf(_ul(user), build_cost_ton, (await _total_available_ton_live(db, user))))
-
+        build_level = 1
+        paid_ton = build_cost_ton
+        from core.balance import total_available_ton as _tat, insufficient_detail as _insuf, total_available_ton_live as _total_available_ton_live
+        from core.notif_i18n import user_lang as _ul
+        if (await _total_available_ton_live(db, user)) * 1000 + 1e-6 < build_cost_city:
+            raise HTTPException(status_code=400, detail=_insuf(_ul(user), build_cost_ton, (await _total_available_ton_live(db, user))))
         business_id = str(uuid.uuid4())
         _biz_name = biz_config.get("name", {"en": business_type, "ru": business_type})
         _biz_icon = biz_config.get("icon", "🏢")
@@ -834,14 +798,6 @@ def create_ton_island_router(db):
         if plot.get("city_slot_id") is not None:
             full_business.update({"city_island_id": "city_v1", "city_slot_id": plot["city_slot_id"],
                                   "district_id": plot.get("district"), "footprint": {"w": plot.get("w", 1), "h": plot.get("h", 1)}})
-        if _zero_stake:
-            from zero_lease import compute_expires_at as _cea
-            _exp = _cea()
-            full_business["is_zero_business"] = True
-            full_business["zero_map_price"] = build_cost_ton
-            full_business["expires_at"] = _exp
-            business["is_zero_business"] = True
-            business["expires_at"] = _exp
         await db.businesses.insert_one(full_business.copy())
 
         # Update plot with business
@@ -850,14 +806,6 @@ def create_ton_island_router(db):
             {"$set": {"business": business, "business_id": business_id, "is_empty": False}}
         )
 
-        # Level-0 (leased) business: grant the daily consumption norm and put it
-        # up for sale at map_price × 1.2 — another player can buy it out until the
-        # owner upgrades it to level 1 (owner's decision; re-enabled after v2.3).
-        if _zero_stake:
-            await _zb.grant_zero_consumption(db, user_id, business_type, business_id=business_id)
-            await _list_zero_business(db, full_business, user_id, user, business_id, plot["id"])
-
-        # Deduct balance — bonus first, then real (skipped for a free level-0 claim)
         user_filter = {"id": user.get("id") or current_user.id}
         if paid_ton > 0:
             from core.balance import debit_user_split as _split
@@ -883,7 +831,7 @@ def create_ton_island_router(db):
             "business_type": business_type,
             "plot_id": plot["id"],
             "plot_coords": f"[{x}, {y}]",
-            "description": f"{'Застолбление' if _zero_stake else 'Строительство'} {_biz_icon} {_biz_name.get('ru', business_type)}",
+            "description": f"Строительство {_biz_icon} {_biz_name.get('ru', business_type)}",
             "status": "completed",
             "created_at": _now_iso
         }
@@ -897,7 +845,7 @@ def create_ton_island_router(db):
             "status": "built",
             "business": business,
             "level": build_level,
-            "is_zero_business": _zero_stake,
+            "is_zero_business": False,
             "new_balance_ton": new_balance_city / 1000,
             "new_balance_city": new_balance_city
         }

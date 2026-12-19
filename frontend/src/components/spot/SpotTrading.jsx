@@ -1,3 +1,4 @@
+import { useTradeRequest } from '../../lib/useTradeRequest';
 /** Торговля → спот: a resource's order book like a crypto exchange's spot screen.
  *  Left (60%): Buy / Sell, what is available (+ top-up on Buy), Market / Limit, price, amount, order value (all three
  *  recount each other as you type), max buy / sell (money, warehouse room, stock), the button.
@@ -261,14 +262,19 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
     };
     return m[code] || s;
   };
+  const trade = useTradeRequest();
   const submit = async () => {
     if (!amt) { toast.error(T.needAmount); return; }
     if (otype === 'limit' && !(priceC > 0)) { toast.error(T.needPrice); return; }
     setBusy(true);
     try {
       const body = { resource_id: res, side, order_type: otype, amount: amt, ...(otype === 'limit' ? { price: centsStr(priceC) } : {}) };
-      const r = await fetch(`${API}/market/order`, { method: 'POST', headers: H(), body: JSON.stringify(body) });
-      const d = await r.json().catch(() => ({}));
+      const response = await trade(body, async payload => {
+        const r = await fetch(`${API}/market/order`, { method: 'POST', headers: H(), body: JSON.stringify(payload) });
+        return { status: r.status, r, d: await r.json() };
+      });
+      if (!response) return;
+      const { r, d } = response;
       if (!r.ok) { toast.error(errText(d.detail?.message || d.detail)); return; }
       if (d.filled >= d.requested) toast.success(f(side === 'buy' ? T.doneBuy : T.doneSell, { n: d.filled, p: d.avg_price }));
       else if (d.filled > 0) toast.success(otype === 'market' ? f(side === 'buy' ? T.doneBuy : T.doneSell, { n: d.filled, p: d.avg_price })

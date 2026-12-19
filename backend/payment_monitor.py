@@ -106,6 +106,12 @@ class TONPaymentMonitor:
                 return
 
             from ton_integration import ton_client
+            from core import deposits
+            if settings.get("network") not in deposits.HOST:
+                raise ValueError("network_required")
+            async for row in self.db.chain_events.find({"state":{"$in":["detected","confirming","confirmed"]},
+                    "network":settings["network"],"recipient":deposits.raw(receiver_address)}).sort("checked_at",1).limit(50):
+                await self._process_event(settings, row["_id"])
             receiver_raw = to_raw(receiver_address)
 
             # Per-receiver cursor — persisted in the same game_settings doc so
@@ -124,7 +130,7 @@ class TONPaymentMonitor:
                 # same lt/hash cursor (some providers normalise addresses).
                 async def _fetch(addr):
                     return await ton_client.get_transaction_history(
-                        addr, limit=self.page_size, lt=page_lt, hash_=page_hash,
+                        addr, limit=self.page_size, lt=page_lt, hash_=page_hash, network=settings["network"],
                     )
 
                 try:
@@ -187,8 +193,7 @@ class TONPaymentMonitor:
                             "amount": value,
                             "utime": tx.get("utime", 0),
                         }
-                        await self.process_incoming_payment(tx_data)
-                        total_processed += 1
+                        total_processed += int(bool(await self.process_incoming_payment(tx_data, settings)))
                     else:
                         logger.debug(f"Платеж от неизвестного адреса: {sender_address}")
 
@@ -232,161 +237,26 @@ class TONPaymentMonitor:
         except Exception as e:
             logger.error(f"❌ Error in monitor: {e}")
     
-    async def process_incoming_payment(self, transaction):
-        """
-        Process an incoming TON payment
-        
-        Args:
-            transaction: Transaction data from blockchain
-        """
-        try:
-            tx_hash = transaction.get("hash")
-            sender = transaction.get("sender")
-            sender_raw = transaction.get("sender_raw") or to_raw(sender)
-            amount = transaction.get("amount", 0)
-            amount_ton = amount / 1_000_000_000  # Convert from nanotons
-            tx_utime = transaction.get("utime", 0)  # Transaction timestamp
-            
-            # Find user by wallet address
-            user = await self.db.users.find_one({
-                "$or": [
-                    {"wallet_address": sender},
-                    {"raw_address": sender},
-                    {"wallet_address": sender_raw},
-                    {"raw_address": sender_raw},
-                ]
-            })
-            
-            if not user:
-                logger.warning(f"⚠️  Payment from unknown user: {sender}")
-                # Create pending deposit
-                await self.db.deposits.insert_one({
-                    "tx_hash": tx_hash,
-                    "sender": sender,
-                    "sender_raw": sender_raw,
-                    "amount_ton": amount_ton,
-                    "status": "pending",
-                    "created_at": datetime.now(timezone.utc).isoformat()
-                })
-                return
-            
-            # Check if already processed
-            existing = await self.db.deposits.find_one({"tx_hash": tx_hash})
-            if existing:
-                logger.debug(f"Transaction {tx_hash} already processed")
-                return
-            
-            # PROBLEM #4 FIX: Check if transaction is AFTER wallet was linked
-            # This prevents crediting old transactions when reconnecting wallet
-            wallet_linked_at = user.get("wallet_linked_at")
-            if wallet_linked_at and tx_utime > 0:
-                from dateutil import parser as date_parser
-                try:
-                    linked_time = date_parser.isoparse(wallet_linked_at)
-                    tx_time = datetime.fromtimestamp(tx_utime, tz=timezone.utc)
-                    
-                    if tx_time < linked_time:
-                        logger.info(f"⏭️ Skipping old transaction from {tx_time} (wallet linked at {linked_time})")
-                        # Record as skipped so we don't check it again
-                        await self.db.deposits.insert_one({
-                            "tx_hash": tx_hash,
-                            "sender": sender,
-                            "sender_raw": sender_raw,
-                            "amount_ton": amount_ton,
-                            "status": "skipped_old",
-                            "reason": "Transaction before wallet_linked_at",
-                            "tx_time": tx_time.isoformat(),
-                            "linked_time": linked_time.isoformat(),
-                            "created_at": datetime.now(timezone.utc).isoformat()
-                        })
-                        return
-                except Exception as parse_err:
-                    logger.warning(f"Could not parse dates: {parse_err}")
-            
-            # NOTE: a time-based skip on `last_deposit_processed_at` used to sit
-            # here. Toncenter lists transactions NEWEST first, so when one poll
-            # held two deposits of the same player, the older one was dropped
-            # forever (its chain time is before the moment the newer one was
-            # processed) and the cursor moved past it. Duplicates are prevented
-            # by the unique tx_hash claim below instead.
-            user_id = user.get("id", str(user["_id"]))
+    async def process_incoming_payment(self, transaction, settings=None):
+        from core import deposits
+        settings = settings or await self.get_game_settings()
+        sender = transaction["sender"]
+        addresses = [sender, deposits.raw(sender)]
+        users = await self.db.users.find({"$or":[{"wallet_address":{"$in":addresses}},
+            {"raw_address":{"$in":addresses}}]}, {"id":1}).limit(2).to_list(2)
+        if len(users)!=1:
+            return False
+        eid = await deposits.detect(self.db, settings, transaction, users[0]["id"])
+        return await self._process_event(settings, eid)
 
-            # Claim the transaction BEFORE crediting: a unique index on
-            # deposits.tx_hash means two pollers / a retried poll can never
-            # credit the same transaction twice. If the process dies between
-            # this claim and the credit, the deposit stays in status
-            # "crediting" and shows up in the reconciliation report — it is
-            # never credited twice automatically.
-            deposit_id = str(uuid.uuid4())
-            try:
-                await self.db.deposits.insert_one({
-                    "id": deposit_id, "tx_hash": tx_hash, "user_id": user_id,
-                    "amount_ton": amount_ton, "status": "crediting",
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                })
-            except DuplicateKeyError:
-                logger.debug(f"Transaction {tx_hash} already claimed")
-                return
-            
-            # Credit user balance and update last_deposit_processed_at
-            current_time = datetime.now(timezone.utc).isoformat()
-            await self.db.users.update_one(
-                {"_id": user["_id"]},
-                {
-                    "$inc": {
-                        "balance_ton": amount_ton,
-                        "total_deposited": amount_ton
-                    },
-                    "$set": {
-                        "last_deposit_processed_at": current_time
-                    }
-                }
-            )
-            
-            # Complete the claimed deposit record
-            await self.db.deposits.update_one({"id": deposit_id}, {"$set": {
-                "tx_hash": tx_hash,
-                "user_id": user_id,
-                "wallet_address": user.get("wallet_address"),
-                "raw_address": user.get("raw_address"),
-                "amount_ton": amount_ton,
-                "status": "completed",
-                "credited_at": datetime.now(timezone.utc).isoformat(),
-            }})
-            
-            # ===== ЗАПИСЫВАЕМ В ИСТОРИЮ ТРАНЗАКЦИЙ =====
-            transaction_record = {
-                "id": str(uuid.uuid4()),
-                "type": "deposit",
-                "tx_type": "deposit",
-                "user_id": user_id,
-                "user_username": user.get("username"),
-                "user_wallet": user.get("wallet_address"),
-                "amount": amount_ton,  # Положительное для пополнения
-                "amount_ton": amount_ton,
-                "from_address": sender,
-                "to_address": user.get("wallet_address"),
-                "description": f"Пополнение баланса +{amount_ton:.4f} GRAM",
-                "status": "completed",
-                "blockchain_hash": tx_hash,
-                "deposit_id": deposit_id,
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "completed_at": datetime.now(timezone.utc).isoformat()
-            }
-            await self.db.transactions.insert_one(transaction_record)
-            
-            # Update stats
-            await self.db.admin_stats.update_one(
-                {"type": "treasury"},
-                {
-                    "$inc": {
-                        "total_deposits": amount_ton,
-                        "deposits_count": 1
-                    }
-                },
-                upsert=True
-            )
-            
+    async def _process_event(self, settings, eid):
+        from core import deposits, wallet
+        try:
+            await deposits.confirm(self.db, settings, eid)
+            result = await deposits.credit(self.db, eid)
+            if not result:
+                return False
+            amount_ton, tx_hash, user_id = result["amount"], result["hash"], result["user_id"]
             # ===== РАЗДЕЛЕНИЕ СРЕДСТВ НА КОШЕЛЬКИ АДМИНИСТРАТОРОВ =====
             await self.distribute_deposit_to_wallets(amount_ton, tx_hash, user_id)
             
@@ -411,12 +281,16 @@ class TONPaymentMonitor:
             except Exception as in_err:
                 logger.warning(f"deposit notify failed: {in_err}")
             
-            logger.info(f"✅ Credited {amount_ton} GRAM to {user.get('username', 'User')}")
-            logger.info(f"   TX: {tx_hash}")
-            
-        except Exception as e:
-            logger.error(f"❌ Error processing payment: {e}")
-    
+            return True
+        except Exception as exc:
+            from fastapi import HTTPException
+            changes = {"checked_at":wallet.utc(), "last_error":type(exc).__name__}
+            if isinstance(exc,HTTPException) and exc.status_code < 500:
+                changes.update(state="review",last_error=exc.detail)
+            await self.db.chain_events.update_one({"_id":eid,"state":{"$ne":"credited"}},{"$set":changes})
+            logger.warning("Deposit event %s awaiting review or retry: %s", eid, type(exc).__name__)
+            return False
+
     async def distribute_deposit_to_wallets(self, amount_ton: float, tx_hash: str, user_id: str):
         """
         Разделить входящий депозит между кошельками админов согласно процентам
@@ -500,6 +374,8 @@ class TONPaymentMonitor:
     
     async def ensure_indexes(self):
         """One deposit record per blockchain transaction (idempotent crediting)."""
+        await self.db.chain_events.create_index([("network",1),("tx_hash",1),("event_index",1)],unique=True)
+        await self.db.chain_events.create_index([("state",1),("checked_at",1)])
         try:
             await self.db.deposits.create_index(
                 "tx_hash", unique=True, name="uniq_tx_hash",

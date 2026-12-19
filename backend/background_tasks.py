@@ -1,60 +1,26 @@
-"""
-GRAM-City Background Tasks V2.0 - Complete Economic Tick Engine
-Handles: Auto-collection, Midnight Decay, Durability Wear,
-NPC Interventions, Price Updates, Bankruptcy Checks, Events
+"""GRAM City background jobs.
 
-TICK ORDER:
-1. Production
-2. Resource purchasing (consumption)
-3. Maintenance deduction
-4. Profit calculation
-5. Income tax
-6. Turnover tax
-7. NPC consumption
-8. Price updates
-9. Monopoly check
-10. Inflation
-11. Bankruptcy check
-12. Events
-13. Save snapshot
-
-DURABILITY RULES:
-- 50-100%: 100% production
-- 1-50%: 80% production
-- 0%: Business stops
+The production entry point delegates to core.production_tick. The minute
+writer owns inventory, production carry, wear and the period summary. Market
+prices stay fixed. Taxes and maintenance in snapshots are reference values.
 """
 import asyncio
 import logging
-import random
 import uuid
 from datetime import datetime, timezone, timedelta
 from core.dtutils import to_aware
-import skin_perks as _skin_perks
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import UpdateOne
-from pymongo.errors import BulkWriteError
 import os
 from dotenv import load_dotenv
 from pathlib import Path
 
 load_dotenv(Path(__file__).parent / '.env')
 
-from business_config import (
-    BUSINESSES, BUSINESS_KEY_MAP, TIER_TAXES, MAINTENANCE_COSTS, RESOURCE_TYPES,
-    BUSINESS_LEVELS, MIDNIGHT_DECAY_RATE,
-    NPC_PRICE_FLOOR, NPC_PRICE_CEILING, MONOPOLY_THRESHOLD,
-    get_production, get_consumption, get_consumption_breakdown,
-    calculate_effective_production, get_daily_wear, get_storage_capacity,
-    TIER3_BUFFS, get_warehouse_weight,
-)
-from game_systems import (
-    BusinessEconomics, TaxSystem, NPCMarketSystem, WarehouseSystem,
-    InflationSystem, BankruptcySystem, EventsSystem, EconomicTickEngine,
-    IncomeCollector, resolve_business_buff, buff_multiplier, _is_contract_active,
-)
+from business_config import BUSINESSES, TIER_TAXES, MAINTENANCE_COSTS, get_production, get_consumption
 
 # Resource name translations for notifications
 RESOURCE_NAMES = {
@@ -174,1447 +140,116 @@ from core.business_rules import shift_is_active  # noqa: E402,F401  (re-exported
 
 
 async def _ensure_economic_tick_indexes(db) -> None:
-    """Create the indexes economic_tick relies on. Idempotent — safe to call
-    on every startup. Missing indexes turn every per-tick lookup/update into a
-    full collection scan, which is the #1 reason a 1000-business tick takes
-    75+ seconds instead of ~200 ms."""
-    try:
-        # businesses.id is used by every update_one filter.
-        # (the UNIQUE index on id is made by core/plots.ensure_business_ids — don't add a 2nd one on the same key)
+    """Preserve existing unique indexes and continue if one legacy index conflicts."""
+    specs = {
+        "businesses": [[("id", 1)], [("owner", 1)], [("owner", 1), ("id", 1)], [("paused_reason", 1)]],
+        "users": [[(key, 1)] for key in ("id", "email", "wallet_address", "email_bidx", "wallet_address_bidx")],
+        "contracts": [[("vassal_business_id", 1), ("status", 1)], [("id", 1)]],
+        "notifications": [[("user_id", 1), ("type", 1), ("telegram_sent", 1)], [("type", 1), ("created_at", 1)]],
+        "market_listings": [[("seller_id", 1), ("status", 1)], [("seller_email", 1), ("status", 1)]],
+        "supply_contracts": [[("status", 1), ("id", 1)]],
+        "tender_contracts": [[("buyer_id", 1), ("status", 1)]],
+        "production_retries": [[("period_id", 1), ("status", 1)]],
+        "resource_transactions": [[("user_id", 1), ("period_id", 1)]],
+    }
+    for name, indexes in specs.items():
+        coll = db[name]
         try:
-            _ix = [i async for i in db.businesses.list_indexes()]
-            if not any(list((i.get("key") or {}).keys()) == ["id"] for i in _ix):
-                await db.businesses.create_index("id", background=True)
+            existing = {tuple(i["key"].items()) async for i in coll.list_indexes()}
         except Exception:
-            pass
-        # businesses.owner drives the group-by-user pass over storage.
-        await db.businesses.create_index("owner", background=True)
-        # Fast filter for the initial tick query and expiration checks.
-        await db.businesses.create_index("paused_reason", background=True)
-        # users.id / users.wallet_address are used as bulk_write filter keys.
-        await db.users.create_index("id", background=True)
-        await db.users.create_index("wallet_address", background=True)
-        # Contract lookup by vassal + status (used by prefetch and per-biz).
-        await db.contracts.create_index(
-            [("vassal_business_id", 1), ("status", 1)], background=True
-        )
-        await db.contracts.create_index("id", background=True)
-        # notifications.user_id for pending-notification scans. Uses the
-        # unified `telegram_sent` field (previously the low-resource batch
-        # used a separate `tg_sent` field which caused duplicate deliveries).
-        await db.notifications.create_index(
-            [("user_id", 1), ("type", 1), ("telegram_sent", 1)], background=True
-        )
-        # Supply contracts by status.
-        await db.supply_contracts.create_index("status", background=True)
-        logger.info("✅ Economic tick indexes ensured")
-    except Exception as e:
-        logger.warning(f"[economic-tick] index creation failed (non-fatal): {e}")
+            existing = set()
+        for fields in indexes:
+            if tuple(fields) in existing:
+                continue
+            try:
+                await coll.create_index(fields)
+            except Exception:
+                logger.warning("Economic tick index unavailable: %s %s", name, fields, exc_info=True)
 
 
 # ==================== MAIN ECONOMIC TICK ====================
 
-async def economic_tick():
-    """
-    Main economic tick - runs every hour.
-    Processes all active businesses through the 13-step pipeline.
-    """
-    try:
-        logger.info("⚙️ === ECONOMIC TICK STARTED ===")
-        
-        db = _get_shared_db()
-        
-        now = datetime.now(timezone.utc)
-        
-        # Get ALL businesses (except bankrupt). is_active is re-evaluated each tick.
-        # Trial Centers have their OWN wear/production model (routes/trial_center.py
-        # _accrue, exactly 50%/day) — exclude them here to avoid double wear.
-        businesses = await db.businesses.find({"paused_reason": {"$ne": "bankruptcy"}, "is_trial": {"$ne": True}}).to_list(length=None)
-        
-        if not businesses:
-            logger.info("📊 No active businesses - tick skipped")
-            # (shared client — no per-job close)
-            pass
-            return
-        
-        # Get current market prices — FIXED to configured base prices (the
-        # pricing table). Always use base so business income and market use the
-        # same fixed per-unit values.
-        market_prices = {r: d["base_price"] for r, d in RESOURCE_TYPES.items()}
-        await db.market_prices.update_one(
-            {"type": "current"},
-            {"$set": {"prices": market_prices, "updated_at": now.isoformat()}},
-            upsert=True
-        )
-        
-        # Get all users - index by both id AND wallet_address
-        users = {}
-        users_cursor = db.users.find({})
-        async for user in users_cursor:
-            uid = user.get("id")
-            wallet = user.get("wallet_address")
-            if uid:
-                users[uid] = user
-            if wallet:
-                users[wallet] = user
-            _em = user.get("email")
-            if _em and _em not in users:
-                users[_em] = user
+async def economic_tick(*, now=None, dry_run=False):
+    """One idempotent UTC minute. A dry run performs no economic writes."""
+    from core import production_tick
+    from core.pii_crypto import EncryptedDatabase, cipher_from_env
 
-        # === PERFORMANCE: BULK WRITE ACCUMULATORS ==========================
-        # Every per-business/per-user Mongo write below is appended to these
-        # lists and then flushed in ONE bulk_write per collection at the end
-        # of the tick. Previous implementation did 3–6 round-trips PER
-        # business (=> N+1 explosion at ~1k businesses -> 75 s ticks). Now
-        # the entire tick is bounded by O(businesses) CPU work + O(1)
-        # network I/O.
-        businesses_bulk: list = []
-        users_bulk: list = []
-        notifications_batch: list = []
-        contracts_bulk: list = []
-        pending_tg_tasks: list = []  # (coroutine_factory,) — fired at end
+    db = _get_shared_db()
+    if not isinstance(db, EncryptedDatabase):
+        cipher = cipher_from_env()
+        if cipher:
+            db = EncryptedDatabase(db, cipher)
+    if dry_run:
+        return await production_tick.preview(db, now=now)
+    result = await production_tick.run_tick(db, now=now)
+    if result["status"] != "completed" or not TELEGRAM_ENABLED:
+        return result
 
-        def _schedule_tg(coro_fn):
-            """Queue a Telegram/HTTP side-effect to run AFTER the tick
-            writes so slow network calls never block the DB pass."""
-            try:
-                pending_tg_tasks.append(coro_fn)
-            except Exception:
-                pass
-
-        def _user_filter(owner_key):
-            """Prefer the fast primary-key filter when we know it, otherwise
-            fall back to the legacy $or. `users` was prefetched above by
-            both `id` and `wallet_address`, so we can pick whichever field
-            the owner string actually indexes into."""
-            u = users.get(owner_key)
-            if u is not None:
-                # Native _id is the fastest single-field index in Mongo.
-                if "_id" in u:
-                    return {"_id": u["_id"]}
-                if u.get("id") == owner_key:
-                    return {"id": owner_key}
-                if u.get("wallet_address") == owner_key:
-                    return {"wallet_address": owner_key}
-            return {"$or": [{"wallet_address": owner_key}, {"id": owner_key}]}
-
-        
-        # Track totals
-        total_tax_collected = 0
-        total_maintenance_collected = 0
-        total_production = {}
-        total_consumption = {}
-        tick_results = []
-        businesses_processed = 0
-        wear_applied_count = 0
-
-        # === PER-USER RESOURCE BUFFS ===
-        # Pre-compute active resource buffs per user (production_multiplier, consumption_multiplier, crit_chance_bonus)
-        # These are user-activated T3 resource buffs; apply on top of patron/contract buffs.
-        def _compute_user_resource_buffs(user_doc, biz):
-            prod_m, cons_m, crit_p, skin_crit = 1.0, 1.0, 0.0, 0.0
-            if not user_doc:
-                return prod_m, cons_m, crit_p
-            from core.effects import resource_buffs as _resource_buffs     # tier-3 + the skin standing on `biz`
-            for rb in _resource_buffs(user_doc, biz):
-                if not isinstance(rb, dict):
-                    continue
-                et = rb.get("effect_type")
-                ev = rb.get("effect_value")
-                if et is None or ev is None:
-                    continue
-                exp_raw = rb.get("expires_at")
-                if exp_raw:
-                    try:
-                        exp_dt = datetime.fromisoformat(str(exp_raw).replace('Z', '+00:00'))
-                        if exp_dt <= now:
-                            continue
-                    except (ValueError, TypeError):
-                        continue
-                try:
-                    fv = float(ev)
-                except (TypeError, ValueError):
-                    continue
-                if et == "production_multiplier":
-                    prod_m *= fv
-                elif et == "consumption_multiplier":
-                    cons_m *= fv
-                elif et == "crit_chance_bonus" and rb.get("source") == "skin":
-                    skin_crit += fv           # a skin chance adds to the tier-3 one (skin_perks.py)
-                elif et == "crit_chance_bonus":
-                    crit_p = max(crit_p, fv)  # keep the best single chance
-            crit_p += skin_crit
-            # the alliance level bonus (+3 % / +5 % production) — alliances.effects_for_level
-            try:
-                prod_m *= float((user_doc.get("alliance_effects") or {}).get("production_multiplier") or 1.0)
-            except (TypeError, ValueError):
-                pass
-            return prod_m, cons_m, crit_p
-
-        user_resource_buffs = {}  # (owner_id, business id if a buffed skin stands on it) -> (prod_m, cons_m, crit_p)
-
-        # === Блэкаут острова: a district lit by the players shines (+%), one left dark works slower (−%) ===
+    # Notifications are dispatched only after the owner transactions commit.
+    async def _send_low_resource_tg_batch():
         try:
-            import blackout as _blackout
-            district_mult = await _blackout.district_multipliers(db)
-        except Exception as _bke:
-            logger.debug(f"blackout multipliers unavailable: {_bke}")
-            district_mult = {}
+            pending_notifs = await db.notifications.find(
+                {"type": "low_resource", "telegram_sent": {"$ne": True}},
+                {"_id": 0}
+            ).sort("created_at", 1).to_list(200)
 
-        # === PRE-COMPUTE PER-USER STORAGE FULLNESS ===
-        # If a user's total warehouse (personal resources + business storage) is full,
-        # all their businesses go idle until space frees up.
-        # We also track *running* used/cap per user so that within a tick we can
-        # detect overflow caused by THIS tick's production and block the next
-        # business in line — preventing any over-cap accumulation (fix #5).
-        user_storage_full = {}
-        user_storage_used = {}
-        user_storage_cap = {}
-        user_businesses_map = {}
+            _public_base = os.environ.get("PUBLIC_APP_URL", "https://gramcity.games").rstrip("/")
+            _app_url = f"{_public_base}/trading"
 
-        def _canon(owner_key):
-            """One key per player. A player's businesses may be owned by id,
-            wallet or e-mail (legacy data); grouping by the raw string split
-            one warehouse into several and under-counted capacity/usage."""
-            if not owner_key:
-                return owner_key
-            return (users.get(owner_key) or {}).get("id") or owner_key
+            user_notifs: dict = {}
+            for n in pending_notifs:
+                uid = n.get("user_id", "")
+                if uid not in user_notifs:
+                    user_notifs[uid] = []
+                user_notifs[uid].append(n)
 
-        for biz in businesses:
-            owner = biz.get("owner")
-            if owner:
-                user_businesses_map.setdefault(_canon(owner), []).append(biz)
-
-        # Pre-fetch active contracts for all vassal businesses (one query).
-        biz_ids = [b["id"] for b in businesses if b.get("id")]
-        active_contracts_by_biz = {}
-        if biz_ids:
-            async for c in db.contracts.find(
-                {"vassal_business_id": {"$in": biz_ids}, "status": "active"}, {"_id": 0}
-            ):
-                active_contracts_by_biz[c["vassal_business_id"]] = c
-
-        # Cache patron businesses lookups
-        patron_biz_cache = {}
-
-        async def _get_patron_biz(pid):
-            if not pid:
-                return None
-            if pid in patron_biz_cache:
-                return patron_biz_cache[pid]
-            doc = await db.businesses.find_one({"id": pid}, {"_id": 0})
-            patron_biz_cache[pid] = doc
-            return doc
-
-        # Resolve active buff for each business
-        biz_buff_map = {}
-        for biz in businesses:
-            contract_doc = active_contracts_by_biz.get(biz.get("id"))
-            patron_doc = await _get_patron_biz(biz.get("patron_id")) if biz.get("patron_id") else None
-            biz_buff_map[biz["id"]] = resolve_business_buff(biz, contract_doc, patron_doc)
-
-        # Resources listed on the market still occupy the warehouse until they
-        # are sold or the lot is cancelled. The UI (/my/businesses) and
-        # /market/buy count them; the tick did not, so it thought there was
-        # free space and kept businesses producing over a full warehouse.
-        listed_weight = {}
-        from core import warehouse as _wh
-        try:
-            async for _lst in db.market_listings.find(
-                {"status": "active", "is_bot": {"$ne": True}},
-                {"_id": 0, "seller_id": 1, "seller_email": 1, "resource_type": 1, "amount": 1},
-            ):
-                _w = _wh.used_by_listing(_lst)
-                if _w <= 0:
+            for uid, notifs in user_notifs.items():
+                chat_id = await get_user_telegram_chat_id(db, uid)
+                if not chat_id:
+                    # Still mark them so we don't keep scanning forever
+                    _mark_ops = [UpdateOne({"id": n["id"]}, {"$set": {"telegram_sent": True}}) for n in notifs]
+                    if _mark_ops:
+                        try:
+                            await db.notifications.bulk_write(_mark_ops, ordered=False)
+                        except Exception:
+                            pass
                     continue
-                _u = users.get(_lst.get("seller_id")) or users.get(_lst.get("seller_email"))
-                if not _u or not _u.get("id"):
-                    continue
-                listed_weight[_u["id"]] = listed_weight.get(_u["id"], 0) + _w
-        except Exception as _le:
-            logger.warning(f"tick: could not load market listings for warehouse usage: {_le}")
 
-        for owner, owner_bizs in user_businesses_map.items():
-            user = users.get(owner, {})
-            # Personal resources count
-            user_resources = user.get("resources", {})
-            # Same rule as the UI and the market (core/warehouse.py)
-            personal_used = _wh.used_by_resources(user_resources)
-            # Business storage items are NOT added here — they're already in user.resources.
-            # Active market listings DO occupy space (same as the UI).
-            total_biz_used = listed_weight.get(user.get("id") or owner, 0)
-            total_used = personal_used + total_biz_used
-            # Total capacity: buffed storage of all the player's businesses (min 50)
-            total_cap = _wh.total_capacity(owner_bizs, biz_buff_map, user)
-            # Storage is full if used >= capacity (and capacity > 0)
-            user_storage_full[owner] = (total_cap > 0 and total_used >= total_cap)
-            user_storage_used[owner] = total_used
-            user_storage_cap[owner] = total_cap
-            if user_storage_full[owner]:
-                logger.info(f"⏸️ User {owner[:12]}... storage full ({total_used}/{total_cap}) - all businesses idle")
-
-        # === SMART NOTIFICATIONS: warehouse almost full / full (state machine) ===
-        # Fires on UPWARD transitions only (ok -> almost -> full), deduplicated in
-        # users.smart_state.warehouse, so the player hears about it once per fill.
-        smart_events = []
-        try:
-            import smart_notify as _sn
-            for _owner, _bizs in user_businesses_map.items():
-                _u = users.get(_owner)
-                if not _u or not _u.get("id"):
-                    continue
-                _running = sum(1 for _b in _bizs if shift_is_active(_b, now))
-                _new_state, _kind = _sn.warehouse_event(
-                    _u, user_storage_used.get(_owner, 0), user_storage_cap.get(_owner, 0), _running)
-                if _new_state != (_u.get("smart_state") or {}).get("warehouse", "ok"):
-                    await db.users.update_one({"id": _u["id"]}, {"$set": {"smart_state.warehouse": _new_state}})
-                    _u.setdefault("smart_state", {})["warehouse"] = _new_state
-                if _kind:
-                    _cap = user_storage_cap.get(_owner, 0) or 1
-                    smart_events.append((_u, _kind, {
-                        "count": _running,
-                        "pct": int(min(100, round(100.0 * user_storage_used.get(_owner, 0) / _cap))),
-                    }, "warehouse"))
-        except Exception as _se:
-            logger.warning(f"smart warehouse notifications skipped: {_se}")
-
-        # === SMART NOTIFICATIONS: shift finished → "come back and start a shift" ===
-        # One message per player for all businesses whose shift ended since the
-        # last tick (persistent dedupe: businesses.shift_end_notified = the
-        # shift_ends_at already reported). Shifts that ended long ago (e.g. on
-        # first deploy) are only marked, never notified.
-        # === AUTO-SHIFT (booster from the City Pass) ===
-        # While users.auto_shift_until is in the future the shift follows the
-        # business's ability to work:
-        #   • it can work (inputs for at least an hour, warehouse not full,
-        #     durability > 0)  -> a finished shift starts again right away;
-        #   • it cannot      -> no shift is started, and a shift that was
-        #     auto-started is stopped, so the business idles WITHOUT wearing
-        #     down; `auto_wait_reason` tells the player why. As soon as the
-        #     problem is fixed, the next tick (1 min) starts the shift.
-        # The business dicts are shared with the loop below.
-        # + contract deliveries: a business whose every input is covered by the owner's active contracts runs the
-        #   same way (only that business, not the whole account).
-        auto_owners = set()
-        try:
-            import deliveries as _dlv
-            _route_fed = await _dlv.contract_fed_business_ids(db)
-        except Exception as _sre:
-            logger.debug(f"contract-fed auto-shift skipped: {_sre}")
-            _route_fed = set()
-        try:
-            from boosters import auto_shift_active as _auto_on
-            from core.business_rules import SHIFT_DURATION_HOURS as _SHIFT_H
-            _auto_ops = []
-            for _owner, _bizs in user_businesses_map.items():
-                _u = users.get(_owner)
-                if not _u:
-                    continue
-                if not _auto_on(_u, now):
-                    _bizs = [_b for _b in _bizs if _b.get("id") in _route_fed]
-                    if not _bizs:
-                        continue
-                else:
-                    auto_owners.add(_owner)
-                _res = (_u.get("resources") or {})
-                _full = bool(user_storage_full.get(_owner))
-                for _b in _bizs:
-                    if (_b.get("on_sale") or _b.get("status") == "on_sale") and not _b.get("is_zero_business"):
-                        continue
-                    if _b.get("tutorial") or _b.get("is_trial"):
-                        continue
-                    # the auto-shift booster works on EVERY business of the player, level 0 included
-                    # (without the booster a level-0 business starts only by «Начать смену»)
-                    _reason = None
-                    if float(_b.get("durability", 100) or 0) <= 0:
-                        _reason = "durability_zero"
-                    elif _full:
-                        _reason = "storage_full"
-                    else:
-                        _ct = BUSINESS_KEY_MAP.get(_b.get("business_type"), _b.get("business_type"))
-                        for _inp, _per_day in (get_consumption_breakdown(_ct, _b.get("level", 1)) or {}).items():
-                            if float(_res.get(_inp, 0) or 0) < float(_per_day) / 24.0:
-                                _reason = "no_resources"
-                                break
-                    _running = shift_is_active(_b, now)
-                    _set = {}
-                    if _reason:
-                        if _running and _b.get("shift_auto_started"):
-                            _b["shift_ends_at"] = now.isoformat()        # stop: idle without wear
-                            _set["shift_ends_at"] = now.isoformat()
-                        if _b.get("auto_wait_reason") != _reason:
-                            _set["auto_wait_reason"] = _reason
-                        _b["auto_wait_reason"] = _reason
-                    else:
-                        if not _running:
-                            _ns, _ne = now.isoformat(), (now + timedelta(hours=_SHIFT_H)).isoformat()
-                            _b["shift_started_at"], _b["shift_ends_at"] = _ns, _ne
-                            _b["shift_auto_started"] = True
-                            _set.update({"shift_started_at": _ns, "shift_ends_at": _ne, "shift_auto_started": True})
-                        if _b.get("auto_wait_reason"):
-                            _set["auto_wait_reason"] = None
-                        _b["auto_wait_reason"] = None
-                    if _set:
-                        _auto_ops.append(UpdateOne({"id": _b.get("id")}, {"$set": _set}))
-            if _auto_ops:
-                await db.businesses.bulk_write(_auto_ops, ordered=False)
-        except Exception as _ase:
-            logger.warning(f"auto-shift skipped: {_ase}")
-
-        try:
-            from core.business_rules import auto_operates as _auto_op
-            from business_config import BUSINESSES as _BIZ_CFG
-            from core.notif_i18n import user_lang as _ulang2
-            _mark_ops = []
-            for _owner, _bizs in user_businesses_map.items():
-                _u = users.get(_owner)
-                if not _u or not _u.get("id") or _owner in auto_owners:
-                    continue
-                _fresh, _ids, _latest = [], [], ""
-                for _b in _bizs:
-                    _se_at = _b.get("shift_ends_at")
-                    if not _se_at or _auto_op(_b) or _b.get("shift_end_notified") == _se_at:
-                        continue
-                    try:
-                        _se_dt = datetime.fromisoformat(str(_se_at).replace("Z", "+00:00"))
-                        if _se_dt.tzinfo is None:
-                            _se_dt = _se_dt.replace(tzinfo=timezone.utc)
-                    except ValueError:
-                        continue
-                    if _se_dt > now:
-                        continue                     # shift still running
-                    _mark_ops.append(UpdateOne({"id": _b.get("id")}, {"$set": {"shift_end_notified": _se_at}}))
-                    if (now - _se_dt).total_seconds() > 2 * 3600:
-                        continue                     # ended long ago: mark only
-                    _lang2 = _ulang2(_u)
-                    _nm = (_BIZ_CFG.get(_b.get("business_type"), {}) or {}).get("name", {}) or {}
-                    _fresh.append(_nm.get(_lang2) or _nm.get("en") or _b.get("business_type") or "?")
-                    _ids.append(_b.get("id"))
-                    _latest = max(_latest, str(_se_at))
-                if _fresh:
-                    smart_events.append((_u, "shift_ended", {
-                        "names": ", ".join(_fresh[:5]) + ("…" if len(_fresh) > 5 else ""),
-                        "count": len(_fresh), "business_ids": ",".join(_ids),
-                    }, f"shift:{_latest}"))
-            if _mark_ops:
-                await db.businesses.bulk_write(_mark_ops, ordered=False)
-        except Exception as _she:
-            logger.warning(f"shift-ended notifications skipped: {_she}")
-        
-        # === PROCESS EACH BUSINESS (Steps 1-6) ===
-        for business in businesses:
-            try:
-                business_id = business.get("id")
-                owner = business.get("owner")
-                business_type = business.get("business_type")
-                level = business.get("level", 1)
-                durability = business.get("durability", 100)
-                
-                # Пропускаем бизнес, выставленный на продажу — без производства и износа.
-                # ИСКЛЮЧЕНИЕ: арендованный бизнес 0-го уровня (is_zero_business) с
-                # действующей арендой продолжает производить ресурсы, пока владелец
-                # им владеет. Он авто-листится на маркетплейсе с рождения, но это не
-                # должно останавливать его производство до конца аренды/выкупа/изъятия.
-                _zero_active_lease = (
-                    business.get("is_zero_business")
-                    and int(business.get("level", 1) or 0) == 0
-                    and not business.get("is_seized")
+                user_doc = await db.users.find_one(
+                    {"$or": [{"id": uid}, {"wallet_address": uid}]},
+                    {"_id": 0, "language": 1},
                 )
-                if (business.get("on_sale") or business.get("status") == "on_sale") and not _zero_active_lease:
-                    continue
-
-                # === WORK SHIFT GATE (8h) ===
-                # If the business's shift is not running it is idle: no
-                # production and NO durability wear. We advance the wear/tick
-                # clocks to `now` so restarting the shift never triggers a
-                # backlogged wear/production burst.
-                if not shift_is_active(business, now):
-                    businesses_bulk.append(UpdateOne(
-                        {"id": business_id},
-                        {"$set": {
-                            "is_active": False,
-                            "work_status": "idle",
-                            "work_status_reason": business.get("auto_wait_reason") or "shift_ended",
-                            "last_wear_update": now.isoformat(),
-                            "last_tick": now.isoformat(),
-                        }}
-                    ))
-                    continue
-
-                # Resolve alias (e.g. cold_storage → hydro_cooling)
-                canonical_type = BUSINESS_KEY_MAP.get(business_type, business_type)
-                config = BUSINESSES.get(canonical_type, {})
-                tier = config.get("tier", 1)
-                
-                # === STEP 1: DURABILITY WEAR (independent timer) ===
-                # Wear MUST use its own clock (last_wear_update), NOT last_tick/
-                # last_collection — those are reset by income-collection endpoints,
-                # which previously caused some businesses (e.g. quartz_mine on the
-                # island) to never wear. Fallback to legacy timers only on first run.
-                wear_ref = (business.get("last_wear_update")
-                            or business.get("last_tick")
-                            or business.get("last_collection"))
-                wear_hours = 1.0
-                if wear_ref:
-                    try:
-                        wref_dt = datetime.fromisoformat(str(wear_ref).replace('Z', '+00:00'))
-                        wear_hours = max(0.0, (now - wref_dt).total_seconds() / 3600)
-                    except (ValueError, TypeError):
-                        wear_hours = 1.0 / 1440
-                old_durability = business.get("durability", 100)
-                wear_result = BusinessEconomics.apply_wear(business, wear_hours)
-                new_durability = wear_result["durability"]
-                wear_applied_count += 1
-                
-                # Unknown/legacy business types: still apply wear, then skip production.
-                if not business_type or (business_type not in BUSINESSES and business_type not in BUSINESS_KEY_MAP):
-                    businesses_bulk.append(UpdateOne(
-                        {"id": business_id},
-                        {"$set": {"durability": new_durability, "last_wear_update": now.isoformat()}}
-                    ))
-                    continue
-                
-                # Calculate time since last tick (PRODUCTION timer)
-                last_tick = business.get("last_tick") or business.get("last_collection")
-                hours_passed = 1.0  # Default to 1 hour
-                if last_tick:
-                    try:
-                        last_dt = datetime.fromisoformat(str(last_tick).replace('Z', '+00:00'))
-                        hours_passed = (now - last_dt).total_seconds() / 3600
-                    except (ValueError, TypeError):
-                        hours_passed = 1.0 / 1440  # fallback: 1 minute
-                
-                # Skip PRODUCTION if less than 30 seconds since last tick,
-                # but STILL persist the wear computed above.
-                if hours_passed < 0.008:  # ~30 seconds
-                    businesses_bulk.append(UpdateOne(
-                        {"id": business_id},
-                        {"$set": {"durability": new_durability, "last_wear_update": now.isoformat()}}
-                    ))
-                    continue
-                
-                # Skip production if user's total warehouse is full
-                storage_blocked = user_storage_full.get(_canon(owner), False)
-                
-                # --- DURABILITY NOTIFICATIONS (smart: in-app + Telegram) ---
-                # One alert when a business drops below 20%, one when it stops
-                # at 0%; re-armed after repair (>= 50%). Flags are stored on the
-                # business (persistent — survives restarts, unlike the old
-                # in-memory Telegram-only alerts at 50/20/10/0%). Delivery,
-                # daily cap and quiet hours are handled by smart_notify.
-                _smart_flags = None
-                _penalty_event = None
+                ulang = ((user_doc or {}).get("language") or "en").lower()
+                from core.notif_i18n import label as _lbl, norm_lang as _nl
+                ulang = _nl(ulang)
+                heading = _lbl("low_res_heading", ulang)
+                btn_text = _lbl("buy_resources", ulang)
+                lines = [heading]
+                for n in notifs:
+                    lines.append(f"• {n.get('message', '')}")
+                lines.append(_lbl("low_res_footer", ulang))
                 try:
-                    import smart_notify as _sn
-                    _dkind, _dflags = _sn.durability_event(business, old_durability, new_durability)
-                    if _dflags != (business.get("smart_notified") or {}):
-                        _smart_flags = _dflags
-                    if _dkind:
-                        _cached_user = users.get(owner) or {}
-                        from core.notif_i18n import user_lang as _ulang
-                        _lang = _ulang(_cached_user)
-                        _names = config.get("name", {}) or {}
-                        biz_name = _names.get(_lang) or _names.get("en") or _names.get("ru") or business_type
-                        if _cached_user.get("id"):
-                            if _dkind == "durability_penalty":
-                                # needs the output numbers — sent below, once production is known
-                                _penalty_event = (_cached_user, biz_name)
-                            else:
-                                smart_events.append((_cached_user, _dkind,
-                                                     {"name": biz_name, "pct": int(max(0, new_durability))}, business_id))
-                except Exception as _de:
-                    logger.debug(f"smart durability notify skipped: {_de}")
-
-                # --- Get durability multiplier ---
-                durability_mult = get_durability_multiplier(new_durability)
-                
-                # If business is stopped (0% durability), skip production
-                if durability_mult == 0:
-                    # Update only durability, no production. Stamp when durability
-                    # first hit 0 so the seizure job can enforce the 7-day rule.
-                    _zero_set = {"durability": 0, "status": "stopped",
-                                 "work_status": "stopped", "work_status_reason": "durability_zero",
-                                 "is_active": False,
-                                 "last_tick": now.isoformat(), "last_wear_update": now.isoformat()}
-                    if not business.get("zero_durability_since"):
-                        _zero_set["zero_durability_since"] = now.isoformat()
-                    if _smart_flags is not None:
-                        _zero_set["smart_notified"] = _smart_flags
-                    businesses_bulk.append(UpdateOne({"id": business_id}, {"$set": _zero_set}))
-                    continue
-                
-                # --- Step 1b: Production ---
-                business_copy = {**business, "durability": new_durability}
-                # Legacy patron-type bonus (Bank +5%, Validator +5..15%) disabled per spec.
-                # The only patron value comes from the chosen TIER3_BUFFS (Стахановец etc.).
-                patron_bonus = 1.0
-
-                # Resolve active buff (contract_buff if contract is still active; else patron's patron_buff)
-                active_buff = biz_buff_map.get(business_id, {}) or {}
-                buff_effect = active_buff.get("effect", {}) if active_buff else {}
-                buff_type = buff_effect.get("type", "")
-                buff_value = buff_effect.get("value", 1.0)
-                
-                effective_prod = calculate_effective_production(
-                    canonical_type, level, new_durability, patron_bonus
-                )
-                produces = config.get("produces")
-                
-                # Apply Стахановец buff (+7% production) from patron/contract
-                if buff_type == "production_multiplier":
-                    effective_prod = effective_prod * buff_value
-
-                # === USER RESOURCE BUFFS (owner-level) ===
-                _bkey = _skin_perks.buff_key(owner, users.get(owner), business)
-                if _bkey not in user_resource_buffs:
-                    user_resource_buffs[_bkey] = _compute_user_resource_buffs(users.get(owner), business)
-                u_prod_m, u_cons_m, u_crit_p = user_resource_buffs[_bkey]
-
-                # Разгон системы (neuro_core +8%)
-                if u_prod_m != 1.0:
-                    effective_prod = effective_prod * u_prod_m
-
-                # Блэкаут: the district's light (or darkness)
-                if district_mult:
-                    try:
-                        _dm = district_mult.get(int(business.get("district_id") or 0))
-                    except (TypeError, ValueError):
-                        _dm = None
-                    if _dm:
-                        effective_prod = effective_prod * _dm
-
-                # Durability fell below the penalty threshold this tick: tell the player how much
-                # the business gives now (80%) vs at full durability. Per hour, before random crits.
-                if _penalty_event:
-                    try:
-                        _now_h = effective_prod / 24.0
-                        _full_h = _now_h / max(0.01, durability_mult)
-                        _icon = (RESOURCE_TYPES.get(produces) or {}).get("icon") or ("💎" if produces == "ton" else "")
-                        smart_events.append((_penalty_event[0], "durability_penalty", {
-                            "name": _penalty_event[1], "pct": int(max(0, new_durability)),
-                            "threshold": _sn.DURABILITY_PENALTY,
-                            "now": f"{_now_h:.2f}", "full": f"{_full_h:.2f}", "icon": _icon}, business_id))
-                    except Exception as _pe:
-                        logger.debug(f"durability penalty notify skipped: {_pe}")
-
-                # Apply Сенсорный контроль (patron crit_chance_bonus) + Фортуна (resource crit_chance_bonus)
-                # Independent chances. If either succeeds, production x2 once.
-                # F21: use CSPRNG (SystemRandom) so a player with local access
-                # can't predict/replay crit rolls that produce free resources.
-                import secrets as _secrets_crit
-                _rng_crit = _secrets_crit.SystemRandom()
-                patron_crit_p = buff_value if buff_type == "crit_chance_bonus" else 0.0
-                crit_hit = False
-                if patron_crit_p > 0 and _rng_crit.random() < patron_crit_p:
-                    crit_hit = True
-                if not crit_hit and u_crit_p > 0 and _rng_crit.random() < u_crit_p:
-                    crit_hit = True
-                if crit_hit:
-                    effective_prod = effective_prod * 2.0
-                    logger.info(f"🎯 CRIT! Business {business_id}: x2 production (patron_p={patron_crit_p}, resource_p={u_crit_p})")
-
-                # Scale production by hours passed (production values are per-tick/day)
-                hourly_fraction = hours_passed / 24.0
-                actual_production = effective_prod * hourly_fraction
-                
-                # --- Step 2: Consumption ---
-                # Formula: daily_consumption / 24 / 60 * minutes_passed
-                # = daily_consumption * hours_passed / 24
-                # Keeps 6 decimal places to avoid rounding error (e.g. 25/1440 = 0.017361, not 0.02)
-                consumption_breakdown = get_consumption_breakdown(canonical_type, level)
-                # Apply consumption multipliers: patron (lean_production -5%) × resource (bio_module -10%)
-                patron_cons_mult = buff_value if buff_type == "consumption_multiplier" else 1.0
-                consumption_multiplier = patron_cons_mult * u_cons_m
-                scaled_consumption = {}
-                for r, daily_amount in consumption_breakdown.items():
-                    fractional = round(daily_amount * hourly_fraction * consumption_multiplier, 6)
-                    scaled_consumption[r] = fractional
-                
-                # Check user's resource inventory
-                user = users.get(owner, {})
-                user_resources = user.get("resources", {})
-                
-                # Второй шанс: 2% chance to skip resource consumption.
-                # F21: CSPRNG for money-relevant probability.
-                import secrets as _secrets_free
-                _rng_free = _secrets_free.SystemRandom()
-                free_cycle = False
-                if buff_type == "free_cycle_chance" and _rng_free.random() < buff_value:
-                    free_cycle = True
-                
-                can_operate = True
-                if consumption_breakdown and not free_cycle:
-                    for resource, required in scaled_consumption.items():
-                        available = user_resources.get(resource, 0)
-                        if required > 0 and available < required:
-                            can_operate = False
-                            logger.info(f"⛔ {business_id} ({business_type}): need {required:.4f} {resource}, have {available:.2f}")
-                            break
-                
-                if not can_operate:
-                    actual_production = 0
-                    # Apply 3x total durability loss when idle (extra 2x on top of normal wear)
-                    from game_systems import get_daily_wear
-                    daily_wear = get_daily_wear(canonical_type, level)
-                    # Idle (insufficient resources): total 45%/day = 30% base
-                    # + 0.5× extra. (spec: active 30%/day, idle 45%/day)
-                    extra_wear = daily_wear * 100 * (hours_passed / 24.0) * 0.5
-                    new_durability = max(0, new_durability - extra_wear)
-                    logger.info(f"⛔ Business {business_id} ({business_type}) idle - insufficient resources, extra wear={extra_wear:.2f}%")
-                
-                # If storage is full - production blocked regardless
-                if storage_blocked:
-                    actual_production = 0
-                    can_operate = False
-                    logger.info(f"📦 Business {business_id} ({business_type}) idle - storage full")
-
-                # Running cap check (fix #5): even if pre-tick snapshot said
-                # there's space, this tick's accumulating production from
-                # earlier businesses could push the user over capacity. Block
-                # this business's production+consumption when adding the
-                # produced units would exceed the user's total warehouse cap.
-                if (not storage_blocked) and can_operate and actual_production > 0 and produces and produces != "ton":
-                    import math as _math
-                    _ck = _canon(owner)
-                    cap_for_owner = user_storage_cap.get(_ck, 0)
-                    used_for_owner = user_storage_used.get(_ck, 0)
-                    weight_per_unit = get_warehouse_weight(produces)
-                    # Round the weighted contribution UP. Per-tick production is
-                    # fractional (<1 unit) on a 1-minute tick, so the previous
-                    # int() floored it to 0 and the check was a no-op — letting
-                    # every business overflow the warehouse a little each tick.
-                    # ceil() guarantees a full warehouse blocks the business
-                    # instead of silently over-filling it.
-                    incoming_weight = _math.ceil(actual_production * weight_per_unit)
-                    if cap_for_owner > 0 and (used_for_owner + incoming_weight) > cap_for_owner:
-                        actual_production = 0
-                        can_operate = False
-                        storage_blocked = True
-                        user_storage_full[_ck] = True
-                        logger.info(
-                            f"📦 Business {business_id} ({business_type}) idle - "
-                            f"would overflow storage ({used_for_owner}+{incoming_weight} > {cap_for_owner})"
-                        )
-                    else:
-                        # Reserve the slots so subsequent businesses for this
-                        # owner see the running used.
-                        user_storage_used[_ck] = used_for_owner + incoming_weight
-                
-                # --- Step 3: Maintenance ---
-                maintenance = MAINTENANCE_COSTS.get(tier, {}).get(level, 0.05)
-                maintenance_cost = maintenance * hourly_fraction
-                
-                # --- Step 4: Profit ---
-                if produces in ("ton", "profit_ton"):
-                    gross_profit = actual_production * 0.01
-                elif produces and produces in market_prices:
-                    gross_profit = actual_production * max(0.01, market_prices.get(produces, 0.01))
-                else:
-                    gross_profit = 0
-                
-                # --- Step 5: Income tax ---
-                tax_rate = TIER_TAXES.get(tier, 0.15)
-                income_tax = gross_profit * tax_rate
-                
-                # --- Step 6: Patron tax ---
-                has_patron = business.get("patron_id") is not None
-                patron_tax = (gross_profit - income_tax) * 0.01 if has_patron else 0
-                
-                # Net income to player
-                net_income = gross_profit - income_tax - patron_tax - maintenance_cost
-                
-                # --- Update business in DB ---
-                # Surface a precise work status so the UI can show why a business
-                # is idle. When the warehouse is 100% full ALL businesses go idle:
-                # they produce nothing AND consume nothing (consumption below is
-                # guarded by `can_operate`, which storage_blocked forces False).
-                if storage_blocked:
-                    _work_status, _work_reason = "idle", "storage_full"
-                elif not can_operate:
-                    _work_status, _work_reason = "idle", "no_resources"
-                else:
-                    _work_status, _work_reason = "active", None
-                update_ops = {
-                    "$set": {
-                        "durability": new_durability,
-                        "last_tick": now.isoformat(),
-                        "last_collection": now.isoformat(),
-                        "last_wear_update": now.isoformat(),
-                        "work_status": _work_status,
-                        "work_status_reason": _work_reason,
-                        "is_active": can_operate and not storage_blocked,
-                    }
-                }
-                # Durability recovered above 0 → cancel the 7-day seizure timer.
-                if new_durability > 0 and business.get("zero_durability_since"):
-                    update_ops["$set"]["zero_durability_since"] = None
-                if _smart_flags is not None:
-                    update_ops["$set"]["smart_notified"] = _smart_flags
-                
-                # Lifetime production statistic of the business. (The real stock lives in
-                # user.resources; the old storage.items counter only ever grew and other
-                # code mistook it for available resources.)
-                if actual_production > 0 and produces and produces != "ton" and can_operate:
-                    update_ops.setdefault("$inc", {})
-                    update_ops["$inc"][f"produced_total.{produces}"] = round(actual_production, 2)
-                    
-                businesses_bulk.append(UpdateOne({"id": business_id}, update_ops))
-                
-                # --- Update user ---
-                user_update = {"$inc": {}}
-                
-                # НЕ добавляем деньги автоматически - только ресурсы!
-                # Деньги получаются только при продаже ресурсов на маркетплейсе
-                
-                # Add produced resources to inventory
-                if can_operate and actual_production > 0 and produces and produces != "ton":
-                    user_update["$inc"][f"resources.{produces}"] = round(actual_production, 2)
-                    # Debug-per-business production log demoted to DEBUG to slash
-                    # log I/O at scale — turn on with LOG_LEVEL=DEBUG when needed.
-                    logger.debug(f"📦 Business {business_id} produced {round(actual_production, 2)} {produces} for {owner}")
-                
-                # Deduct consumed resources
-                if can_operate:
-                    for resource, amount in scaled_consumption.items():
-                        if amount > 0:
-                            user_update["$inc"][f"resources.{resource}"] = -amount
-                
-                if user_update["$inc"]:
-                    users_bulk.append(UpdateOne(_user_filter(owner), user_update))
-                
-                # Track totals
-                total_tax_collected += income_tax + patron_tax
-                total_maintenance_collected += maintenance_cost
-                
-                if produces and actual_production > 0:
-                    total_production[produces] = total_production.get(produces, 0) + actual_production
-                for r, a in scaled_consumption.items():
-                    if can_operate:
-                        total_consumption[r] = total_consumption.get(r, 0) + a
-                
-                tick_results.append({
-                    "business_id": business_id,
-                    "type": business_type,
-                    "owner": owner,
-                    "net_income": round(net_income, 6),
-                    "production": round(actual_production, 2),
-                    "produces": produces,
-                    "maintenance": round(maintenance_cost, 6),
-                    "tax": round(income_tax, 6),
-                    "durability": new_durability,
-                })
-                
-                businesses_processed += 1
-
-                # === CONTRACT EXECUTION ===
-                # Tax Haven is enforced on market sale (server.py) only — NOT per tick (fix #1: no double-charging).
-                # Raw Material transfers a frozen share of produced goods to the patron every tick.
-                # Tech Umbrella has no per-tick action (daily rent in midnight_decay).
-                if can_operate and actual_production > 0:
-                    # Perf: use the already prefetched map instead of a per-biz
-                    # `contracts.find_one`. Falls back to a single query only
-                    # if the map genuinely misses (shouldn't happen at scale).
-                    active_contract = active_contracts_by_biz.get(business_id)
-                    if active_contract:
-                        contract_type = active_contract.get("type")
-                        contract_patron_id = active_contract.get("patron_id")
-                        today_str = now.strftime("%Y-%m-%d")
-                        contract_violation = False
-                        violation_reason_key = None
-
-                        if contract_type == "raw_material":
-                            # Frozen-at-signing share (fix #8); fallback to 15% for legacy contracts.
-                            share = float(active_contract.get("material_share", 0.15))
-                            if produces and produces != "ton":
-                                transfer = round(actual_production * share, 2)
-                                if transfer > 0:
-                                    # The patron's warehouse is never overfilled: only what fits is
-                                    # transferred (the rest stays with the vassal — not a violation).
-                                    import math as _math2
-                                    _pk = _canon(contract_patron_id)
-                                    _pw = get_warehouse_weight(produces) or 1
-                                    if _pk not in user_storage_cap:
-                                        _pu = users.get(_pk) or users.get(contract_patron_id) or {}
-                                        user_storage_cap[_pk] = _wh.PERSONAL_WAREHOUSE_CAPACITY
-                                        user_storage_used[_pk] = (_wh.used_by_resources(_pu.get("resources"))
-                                                                  + listed_weight.get(_pu.get("id") or _pk, 0))
-                                    _room = max(0, user_storage_cap[_pk] - user_storage_used[_pk]) / _pw
-                                    transfer = max(0.0, min(transfer, _math2.floor(_room * 100) / 100))
-                                    if transfer > 0:
-                                        user_storage_used[_pk] = user_storage_used.get(_pk, 0) + _math2.ceil(transfer * _pw)
-                                        users_bulk.append(UpdateOne(
-                                            _user_filter(owner),
-                                            {"$inc": {f"resources.{produces}": -transfer}}
-                                        ))
-                                        users_bulk.append(UpdateOne(
-                                            _user_filter(contract_patron_id),
-                                            {"$inc": {f"resources.{produces}": transfer}}
-                                        ))
-                                        # Track patron's accumulated raw-material take (units)
-                                        contracts_bulk.append(UpdateOne(
-                                            {"id": active_contract["id"]},
-                                            {"$inc": {"total_patron_income": transfer}},
-                                        ))
-                                else:
-                                    contract_violation = True
-                                    violation_reason_key = "_reason_no_production"
-                            # produces == "ton" or empty → biz physically can't deliver material,
-                            # but it ran legitimately → do NOT punish (fix #2).
-
-                        # tech_umbrella & tax_haven: no per-tick action
-
-                        if contract_violation:
-                            v_days = list(active_contract.get("violation_days", []))
-                            if today_str not in v_days:
-                                v_days.append(today_str)
-                                recent = sorted(v_days)[-3:]
-                                auto_cancel = False
-                                if len(recent) >= 3:
-                                    from datetime import date as _date
-                                    parsed = [_date.fromisoformat(d) for d in recent]
-                                    # Check if last 3 days are consecutive
-                                    if all((parsed[i + 1] - parsed[i]).days <= 1 for i in range(len(parsed) - 1)):
-                                        auto_cancel = True
-                                ct_meta = {
-                                    "raw_material": {"icon": "⚙️", "name_ru": "Сырьевой Придаток",
-                                                     "name_en": "Raw Material"},
-                                    "tax_haven": {"icon": "🏝️", "name_ru": "Налоговая Гавань",
-                                                  "name_en": "Tax Haven"},
-                                    "tech_umbrella": {"icon": "🛡️", "name_ru": "Технологический Зонтик",
-                                                      "name_en": "Tech Umbrella"},
-                                }.get(contract_type, {"icon": "🤝", "name_ru": "Контракт", "name_en": "Contract"})
-                                if auto_cancel:
-                                    contracts_bulk.append(UpdateOne(
-                                        {"id": active_contract["id"]},
-                                        {"$set": {"status": "cancelled", "cancelled_by": "system",
-                                                  "cancelled_at": now.isoformat(), "violation_days": v_days,
-                                                  "auto_cancel_reason": "violations_streak"}}
-                                    ))
-                                    businesses_bulk.append(UpdateOne(
-                                        {"id": business_id},
-                                        {"$unset": {"contract_buff": "", "contract_id": ""}}
-                                    ))
-                                    # Alliance auto-cancel notifs — deferred so
-                                    # slow WS/http side-effects don't block DB.
-                                    _cached_v = users.get(owner) or {}
-                                    _vassal_name = _cached_v.get("username") or "?"
-                                    _contract_id = active_contract["id"]
-                                    _cp_id = contract_patron_id
-                                    _o = owner
-                                    _cm = ct_meta
-                                    _schedule_tg(lambda:
-                                        send_alliance_notification(
-                                            db, _cp_id,
-                                            "alliance_auto_cancelled_patron",
-                                            {"contract_icon": _cm["icon"],
-                                             "contract_name": _cm["name_ru"],
-                                             "vassal_name": _vassal_name},
-                                            extra_fields={"contract_id": _contract_id},
-                                        ))
-                                    _schedule_tg(lambda:
-                                        send_alliance_notification(
-                                            db, _o,
-                                            "alliance_auto_cancelled_vassal",
-                                            {"contract_icon": _cm["icon"],
-                                             "contract_name": _cm["name_ru"]},
-                                            extra_fields={"contract_id": _contract_id},
-                                        ))
-                                else:
-                                    contracts_bulk.append(UpdateOne(
-                                        {"id": active_contract["id"]},
-                                        {"$set": {"violation_days": v_days}}
-                                    ))
-                                    # Strike warning to vassal (1st/2nd day)
-                                    _o = owner
-                                    _cm = ct_meta
-                                    _contract_id = active_contract["id"]
-                                    _streak = len(recent)
-                                    _reason_key = violation_reason_key or "_reason_no_production"
-                                    _schedule_tg(lambda:
-                                        send_alliance_notification(
-                                            db, _o,
-                                            "alliance_violation_vassal",
-                                            {"contract_icon": _cm["icon"],
-                                             "contract_name": _cm["name_ru"],
-                                             "streak": _streak,
-                                             "reason_key": _reason_key},
-                                            extra_fields={"contract_id": _contract_id},
-                                        ))
-
-                # Per-resource low-stock alerts. Thresholds (in order of severity):
-                #   idx 0 → 12h, idx 1 → 3h, idx 2 → 30 min, idx 3 → business STOPPED
-                # We persist the last-sent index PER (business, resource) on the
-                # business document so each threshold fires AT MOST ONCE per
-                # depletion cycle. The index is reset when the resource is
-                # replenished (hours_left > 12).
-                #
-                # Per product spec a user must never receive more than 4 alerts
-                # per (business × resource) per depletion cycle: 12h → 3h →
-                # 30 min → stopped.
-                #
-                # Languages: in-app notifications are stored once with both
-                # `title` and `message` rendered in the user's preferred
-                # language (RU/EN). The Telegram mirror picks the same text up.
-                if consumption_breakdown:
-                    # Perf: use pre-fetched user snapshot instead of a fresh
-                    # `db.users.find_one` per business. Note: `users` was
-                    # loaded at the top of the tick; we accept a slightly
-                    # stale `resources` view here (alert thresholds only —
-                    # they're already best-effort/eventually-consistent).
-                    user_lang_doc = users.get(owner)
-                    if user_lang_doc:
-                        user_res = user_lang_doc.get("resources", {})
-                        from core.notif_i18n import user_lang as _norm_ulang, render as _render_n, fmt_hours_left as _fmt_hl
-                        user_lang = _norm_ulang(user_lang_doc)
-
-                        biz_name_obj = config.get("name", {})
-                        if isinstance(biz_name_obj, dict):
-                            biz_name_str = biz_name_obj.get(user_lang) or biz_name_obj.get("en") or biz_name_obj.get("ru") or business_type
-                        else:
-                            biz_name_str = str(biz_name_obj)
-
-                        # Resource display name in user language
-                        def _res_name(rkey: str) -> str:
-                            try:
-                                from core.notif_i18n import resource_label  # in-game name in all 9 languages
-                                return resource_label(rkey, user_lang, icon=False)
-                            except Exception:
-                                return rkey
-
-                        # Title / template strings.
-                        # Below-1h messages now spell out the exact 30-min
-                        # threshold so users aren't surprised that the
-                        # business stopped just minutes after a "less than 1h"
-                        # banner.
-                        # Existing alert state on the business doc
-                        last_alerts: dict = dict(business.get("low_res_alerts", {}) or {})
-                        updated_alerts = dict(last_alerts)
-
-                        for resource, daily_amount in consumption_breakdown.items():
-                            if daily_amount <= 0:
-                                continue
-                            current = float(user_res.get(resource, 0) or 0)
-                            hours_left = (current / daily_amount) * 24.0
-
-                            # Determine current threshold index.
-                            #   idx 3 — business COULDN'T operate this tick AND this resource was insufficient → STOPPED
-                            #   idx 2 — ≤ 30 min remaining
-                            #   idx 1 — ≤ 3 h remaining
-                            #   idx 0 — ≤ 12 h remaining
-                            new_idx = -1
-                            if (not can_operate) and current < scaled_consumption.get(resource, 0):
-                                new_idx = 3
-                            elif hours_left <= 0.5:
-                                new_idx = 2
-                            elif hours_left <= 3:
-                                new_idx = 1
-                            elif hours_left <= 12:
-                                new_idx = 0
-
-                            # Replenishment: drop the per-resource counter
-                            if new_idx < 0 or hours_left > 12:
-                                if resource in updated_alerts:
-                                    updated_alerts.pop(resource, None)
-                                continue
-
-                            last_idx = int(last_alerts.get(resource, -1))
-                            if new_idx <= last_idx:
-                                # already notified at this (or deeper) severity
-                                continue
-
-                            # Helper to render "Xч Yм" / "Xh Ym" for the
-                            # `hl` placeholder (exact time-left).
-                            hl_str = _fmt_hl(hours_left, user_lang)
-
-                            # Build the message text
-                            _hrs = 3 if new_idx == 1 else 12
-                            _i18n_key = "low_res_stopped" if new_idx == 3 else ("low_res_hours_1" if new_idx == 2 else "low_res_hours_n")
-                            _i18n_vars = {"biz": biz_name_str, "res": _res_name(resource), "h": _hrs, "hl": hl_str}
-                            title, msg = _render_n(_i18n_key, user_lang, **_i18n_vars)
-
-                            notifications_batch.append({
-                                "id": str(uuid.uuid4()),
-                                "user_id": owner,
-                                "type": "low_resource",
-                                "priority": "warning" if new_idx < 3 else "error",
-                                "title": title,
-                                "message": msg,
-                                "payload": {"i18n_key": _i18n_key, "i18n_vars": _i18n_vars},
-                                "resource": resource,
-                                "business_id": business_id,
-                                "threshold_idx": new_idx,
-                                "read": False,
-                                "created_at": now.isoformat(),
-                            })
-                            updated_alerts[resource] = new_idx
-
-                        if updated_alerts != last_alerts:
-                            businesses_bulk.append(UpdateOne(
-                                {"id": business_id},
-                                {"$set": {"low_res_alerts": updated_alerts}}
-                            ))
-                
-            except Exception as e:
-                logger.error(f"❌ Tick error for business {business.get('id')}: {e}")
-                continue
-
-        # === FLUSH BULK WRITES (Businesses/Users/Contracts/Notifications) ===
-        # This is the primary optimization. Prior versions performed 3–6 Mongo
-        # round-trips PER business inside the loop; at ~1000 businesses that
-        # turned each tick into ~75 s of sequential round-trips. Sending a
-        # single bulk_write per collection collapses all of that to ~1 RTT
-        # per collection (ordered=False keeps ops running concurrently).
-        # Smart notifications collected during the tick (warehouse + durability).
-        # Delivered in the background so slow Telegram never delays the tick.
-        try:
-            if smart_events:
-                import smart_notify as _sn
-                if _sn._DB is None:
-                    _sn.init(db)
-                for _u, _kind, _vars, _ref in smart_events:
-                    _sn.send_bg(_u, _kind, _vars, ref=_ref)
-                logger.info(f"🔔 smart notifications queued: {len(smart_events)}")
-        except Exception as _sne:
-            logger.warning(f"smart notifications dispatch failed: {_sne}")
-
-        try:
-            _flush_ts = datetime.now(timezone.utc)
-            if businesses_bulk:
-                try:
-                    await db.businesses.bulk_write(businesses_bulk, ordered=False)
-                except BulkWriteError as bwe:
-                    logger.warning(f"[tick] businesses bulk_write partial: {bwe.details.get('writeErrors', [])[:3]}")
-            if users_bulk:
-                try:
-                    await db.users.bulk_write(users_bulk, ordered=False)
-                except BulkWriteError as bwe:
-                    logger.warning(f"[tick] users bulk_write partial: {bwe.details.get('writeErrors', [])[:3]}")
-            if contracts_bulk:
-                try:
-                    await db.contracts.bulk_write(contracts_bulk, ordered=False)
-                except BulkWriteError as bwe:
-                    logger.warning(f"[tick] contracts bulk_write partial: {bwe.details.get('writeErrors', [])[:3]}")
-            if notifications_batch:
-                try:
-                    await db.notifications.insert_many(notifications_batch, ordered=False)
-                except Exception as ie:
-                    logger.warning(f"[tick] notifications insert_many failed: {ie}")
-            _flush_ms = (datetime.now(timezone.utc) - _flush_ts).total_seconds() * 1000
-            logger.info(
-                f"⚡ Tick bulk flush: biz={len(businesses_bulk)} "
-                f"users={len(users_bulk)} contracts={len(contracts_bulk)} "
-                f"notifs={len(notifications_batch)} in {_flush_ms:.0f}ms"
-            )
-        except Exception as e:
-            logger.error(f"[tick] bulk flush failed: {e}")
-        
-        # === SUPPLY CONTRACTS EXECUTION (Alliance auto-delivery) ===
-        try:
-            active_supply = await db.supply_contracts.find({"status": "active"}).to_list(100)
-            supply_executed = 0
-            for sc in active_supply:
-                try:
-                    seller_id = sc.get("seller_id")
-                    buyer_id = sc.get("buyer_id")
-                    resource = sc.get("resource_type")
-                    daily_amount = sc.get("amount_per_day", 0)
-                    price_per_10 = sc.get("price_per_10", 0)
-                    
-                    if not seller_id or not buyer_id or not resource or daily_amount <= 0:
-                        continue
-                    
-                    # Calculate per-tick delivery (1 tick per minute = 1/1440 of daily)
-                    tick_amount = round(daily_amount / 1440.0, 6)
-                    tick_cost_city = round(tick_amount * price_per_10 / 10.0, 6)
-                    tick_cost_ton = tick_cost_city / 1000.0
-                    
-                    if tick_amount < 0.0001:
-                        continue
-                    
-                    # Check seller has resources
-                    seller = await db.users.find_one(
-                        {"$or": [{"id": seller_id}, {"wallet_address": seller_id}]},
-                        {"_id": 0, "resources": 1, "balance_ton": 1}
-                    )
-                    seller_has = (seller or {}).get("resources", {}).get(resource, 0)
-                    
-                    if seller_has < tick_amount:
-                        # Violation: seller can't deliver
-                        v_days = list(sc.get("violation_days", []))
-                        today_str = now.strftime("%Y-%m-%d")
-                        if today_str not in v_days:
-                            v_days.append(today_str)
-                            if len(v_days) >= 3:
-                                await db.supply_contracts.update_one(
-                                    {"id": sc["id"]},
-                                    {"$set": {"status": "cancelled", "cancelled_by": "system", "cancelled_at": now.isoformat()}}
-                                )
-                                logger.info(f"📦❌ Supply contract {sc['id']} auto-cancelled: 3 violations")
-                            else:
-                                await db.supply_contracts.update_one(
-                                    {"id": sc["id"]},
-                                    {"$set": {"violation_days": v_days}}
-                                )
-                        continue
-                    
-                    # Check buyer has funds
-                    buyer = await db.users.find_one(
-                        {"$or": [{"id": buyer_id}, {"wallet_address": buyer_id}]},
-                        {"_id": 0}
-                    )
-                    buyer_balance = (buyer or {}).get("balance_ton", 0)
-                    
-                    if buyer_balance < tick_cost_ton:
-                        continue  # Skip but no violation for buyer
-
-                    # The buyer's warehouse is never overfilled: a full warehouse takes nothing this minute (the
-                    # seller is not to blame — no violation), a nearly full one takes what fits.
-                    from core import warehouse as _whs
-                    _room = await _whs.room_for(db, buyer, resource)
-                    if _room < tick_amount:
-                        if _room < 0.0001:
-                            continue
-                        tick_amount = round(_room, 6)
-                        tick_cost_city = round(tick_amount * price_per_10 / 10.0, 6)
-                        tick_cost_ton = tick_cost_city / 1000.0
-                    
-                    # Execute transfer: resources seller → buyer, money buyer → seller
-                    await db.users.update_one(
-                        {"$or": [{"id": seller_id}, {"wallet_address": seller_id}]},
-                        {"$inc": {f"resources.{resource}": -tick_amount, "balance_ton": tick_cost_ton}}
-                    )
-                    await db.users.update_one(
-                        {"$or": [{"id": buyer_id}, {"wallet_address": buyer_id}]},
-                        {"$inc": {f"resources.{resource}": tick_amount, "balance_ton": -tick_cost_ton}}
-                    )
-                    
-                    # Track cumulative delivery
-                    await db.supply_contracts.update_one(
-                        {"id": sc["id"]},
-                        {"$inc": {"total_delivered": tick_amount, "total_paid_city": tick_cost_city}}
-                    )
-                    try:
-                        import market_analytics as _mka
-                        await _mka.record_supply(db, contract_id=sc["id"], resource=resource, units=tick_amount,
-                                                 total_city=tick_cost_city, buyer_id=buyer_id, seller_id=seller_id,
-                                                 buyer_name=sc.get("buyer_username") or "", seller_name=sc.get("seller_username") or "")
-                    except Exception:
-                        pass
-                    
-                    supply_executed += 1
-                    
-                    # Check expiry
-                    expires_at = sc.get("expires_at")
-                    if expires_at:
-                        exp_dt = to_aware(expires_at)
-                        if exp_dt and now >= exp_dt:
-                            await db.supply_contracts.update_one(
-                                {"id": sc["id"]},
-                                {"$set": {"status": "completed", "completed_at": now.isoformat()}}
-                            )
-                            logger.info(f"📦✅ Supply contract {sc['id']} completed (expired)")
-                    
-                except Exception as sce:
-                    logger.error(f"❌ Supply contract error {sc.get('id')}: {sce}")
-            
-            if supply_executed > 0:
-                logger.info(f"📦 Supply contracts executed: {supply_executed}")
-        except Exception as e:
-            logger.error(f"❌ Supply contracts batch error: {e}")
-        
-        # === GLOBAL STEPS (7-13) ===
-        
-        # Step 7: NPC consumption
-        total_supply = {}
-        supply_cursor = db.users.aggregate([
-            {"$project": {"resources": 1}},
-        ])
-        async for doc in supply_cursor:
-            for r, a in doc.get("resources", {}).items():
-                total_supply[r] = total_supply.get(r, 0) + a
-        
-        npc_consumed = NPCMarketSystem.calculate_npc_consumption(total_supply)
-        
-        # Step 8: Prices are FIXED to the configured per-unit base prices
-        # (see RESOURCE_TYPES / the pricing table). Dynamic NPC interventions
-        # and inflation-based drift are intentionally disabled so prices never
-        # deviate from the table.
-        interventions = []
-        market_prices = {r: d["base_price"] for r, d in RESOURCE_TYPES.items()}
-        inflation_factor = 1.0
-        
-        # Save fixed prices
-        await db.market_prices.update_one(
-            {"type": "current"},
-            {"$set": {"prices": market_prices, "updated_at": now.isoformat()}},
-            upsert=True
-        )
-        
-        # Step 11: Bankruptcy checks
-        bankruptcies = []
-        async for user in db.users.find({"balance_ton": {"$lt": -10}}):
-            bankruptcy = BankruptcySystem.check_bankruptcy(user)
-            if bankruptcy["is_bankrupt"]:
-                bankruptcies.append({
-                    "user": user.get("wallet_address") or user.get("id"),
-                    "balance": user.get("balance_ton"),
-                    "reason": bankruptcy["reason"],
-                })
-                # Pause all their businesses
-                await db.businesses.update_many(
-                    {"owner": user.get("wallet_address") or user.get("id")},
-                    {"$set": {"is_active": False, "paused_reason": "bankruptcy"}}
-                )
-        
-        # Step 12: Events
-        events = EventsSystem.roll_events()
-        
-        # Step 13: Save snapshot
-        await db.admin_stats.update_one(
-            {"type": "treasury"},
-            {"$inc": {
-                "total_tax": total_tax_collected,
-                "total_maintenance": total_maintenance_collected,
-            }},
-            upsert=True
-        )
-        
-        snapshot = {
-            "type": "tick_snapshot",
-            "timestamp": now.isoformat(),
-            "businesses_processed": businesses_processed,
-            "total_tax_collected": round(total_tax_collected, 4),
-            "total_maintenance_collected": round(total_maintenance_collected, 4),
-            "total_production": {k: round(v, 2) for k, v in total_production.items()},
-            "total_consumption": {k: round(v, 2) for k, v in total_consumption.items()},
-            "npc_consumed": npc_consumed,
-            "npc_interventions": len(interventions),
-            "inflation_factor": round(inflation_factor, 6),
-            "bankruptcies": len(bankruptcies),
-            "events": [e.get("id") for e in events],
-            "market_prices": market_prices,
-        }
-        
-        await db.economic_snapshots.insert_one(snapshot)
-        
-        # Log summary
-        logger.info("✅ TICK COMPLETE:")
-        logger.info(f"   📊 Businesses: {businesses_processed}")
-        logger.info(f"   🩹 Wear applied to: {wear_applied_count} businesses")
-        logger.info(f"   💰 Tax: {total_tax_collected:.4f} GRAM")
-        logger.info(f"   🔧 Maintenance: {total_maintenance_collected:.4f} GRAM")
-        logger.info(f"   📈 Inflation: {inflation_factor:.4f}x")
-        logger.info(f"   ⚠️ Bankruptcies: {len(bankruptcies)}")
-        logger.info(f"   🎲 Events: {len(events)}")
-        
-        # Send consolidated Telegram notifications for low resources.
-        # Dedup key: `telegram_sent` — unified across the codebase (previous
-        # implementation used a separate `tg_sent` field which caused the
-        # generic sender to re-deliver each alert without the inline "💎"
-        # button). This block is spawned as a background task so the tick
-        # returns immediately after the DB flush.
-        async def _send_low_resource_tg_batch():
-            try:
-                pending_notifs = await db.notifications.find(
-                    {"type": "low_resource", "telegram_sent": {"$ne": True}},
-                    {"_id": 0}
-                ).sort("created_at", 1).to_list(200)
-
-                _public_base = os.environ.get("PUBLIC_APP_URL", "https://gramcity.games").rstrip("/")
-                _app_url = f"{_public_base}/trading"
-
-                user_notifs: dict = {}
-                for n in pending_notifs:
-                    uid = n.get("user_id", "")
-                    if uid not in user_notifs:
-                        user_notifs[uid] = []
-                    user_notifs[uid].append(n)
-
-                for uid, notifs in user_notifs.items():
-                    chat_id = await get_user_telegram_chat_id(db, uid)
-                    if not chat_id:
-                        # Still mark them so we don't keep scanning forever
+                    from telegram_bot import get_telegram_bot
+                    tg_bot = get_telegram_bot()
+                    if tg_bot:
+                        keyboard = {"inline_keyboard": [[{"text": btn_text, "url": _app_url}]]}
+                        await tg_bot.send_message(chat_id, "\n".join(lines), reply_markup=keyboard)
                         _mark_ops = [UpdateOne({"id": n["id"]}, {"$set": {"telegram_sent": True}}) for n in notifs]
                         if _mark_ops:
                             try:
                                 await db.notifications.bulk_write(_mark_ops, ordered=False)
                             except Exception:
                                 pass
-                        continue
+                except Exception as tg_err:
+                    logger.debug(f"TG notification failed: {tg_err}")
+        except Exception as e:
+            logger.debug(f"TG notifications batch: {e}")
 
-                    # Pick language from the first notification's user record so the
-                    # bot heading matches the in-app banner. Reuse the tick's
-                    # cached user snapshot when available to avoid an extra RTT.
-                    _cached = users.get(uid) if isinstance(users, dict) else None
-                    if _cached is not None:
-                        ulang = ((_cached.get("language") or "en") or "en").lower()
-                    else:
-                        user_doc = await db.users.find_one(
-                            {"$or": [{"id": uid}, {"wallet_address": uid}]},
-                            {"_id": 0, "language": 1},
-                        )
-                        ulang = ((user_doc or {}).get("language") or "en").lower()
-                    from core.notif_i18n import label as _lbl, norm_lang as _nl
-                    ulang = _nl(ulang)
-                    heading = _lbl("low_res_heading", ulang)
-                    btn_text = _lbl("buy_resources", ulang)
-                    lines = [heading]
-                    for n in notifs:
-                        lines.append(f"• {n.get('message', '')}")
-                    lines.append(_lbl("low_res_footer", ulang))
-                    try:
-                        from telegram_bot import get_telegram_bot
-                        tg_bot = get_telegram_bot()
-                        if tg_bot:
-                            keyboard = {"inline_keyboard": [[{"text": btn_text, "url": _app_url}]]}
-                            await tg_bot.send_message(chat_id, "\n".join(lines), reply_markup=keyboard)
-                            _mark_ops = [UpdateOne({"id": n["id"]}, {"$set": {"telegram_sent": True}}) for n in notifs]
-                            if _mark_ops:
-                                try:
-                                    await db.notifications.bulk_write(_mark_ops, ordered=False)
-                                except Exception:
-                                    pass
-                    except Exception as tg_err:
-                        logger.debug(f"TG notification failed: {tg_err}")
-            except Exception as e:
-                logger.debug(f"TG notifications batch: {e}")
-
-        try:
-            asyncio.create_task(_send_low_resource_tg_batch())
-        except Exception:
-            pass
-
-        # Fire any per-business Telegram/alliance side-effects that were
-        # queued during the loop, all concurrently. Wrapping in `create_task`
-        # so this whole tick returns immediately — no HTTP retries or slow
-        # WS pushes contribute to the reported tick duration.
-        if pending_tg_tasks:
-            async def _run_pending_tg():
-                try:
-                    coros = []
-                    for fn in pending_tg_tasks:
-                        try:
-                            r = fn()
-                            if asyncio.iscoroutine(r):
-                                coros.append(r)
-                        except Exception:
-                            pass
-                    if coros:
-                        await asyncio.gather(*coros, return_exceptions=True)
-                except Exception as e:
-                    logger.debug(f"[tick] pending TG batch failed: {e}")
-            try:
-                asyncio.create_task(_run_pending_tg())
-            except Exception:
-                pass
-        
-        # (shared client — no per-job close)
+    try:
+        asyncio.create_task(_send_low_resource_tg_batch())
+    except Exception:
         pass
-        
-    except Exception as e:
-        logger.error(f"❌ ECONOMIC TICK FAILED: {e}")
-        import traceback
-        logger.error(traceback.format_exc())
+    return result
 
 
 # ==================== MIDNIGHT DECAY ====================
@@ -1646,24 +281,35 @@ async def midnight_decay():
                 rent_city = float(tc.get("daily_rent_city", 100))  # fix #8: frozen rate
                 rent_ton = rent_city / 1000.0
 
-                # Deduct from vassal
-                vassal = await db.users.find_one(
-                    {"$or": [{"id": vassal_id}, {"wallet_address": vassal_id}]},
-                    {"_id": 0, "balance_ton": 1}
-                )
-                if vassal and vassal.get("balance_ton", 0) >= rent_ton:
-                    await db.users.update_one(
-                        {"$or": [{"id": vassal_id}, {"wallet_address": vassal_id}]},
-                        {"$inc": {"balance_ton": -rent_ton}}
-                    )
-                    await db.users.update_one(
+                from core.balance import debit_user_split
+                from core import atomic
+                async def collect_rent(store):
+                    claimed = await store.contracts.update_one(
+                        {"id": tc["id"], "status": "active", "rent_paid_day": {"$ne": today_str}},
+                        {"$set": {"rent_paid_day": today_str}, "$inc": {"total_patron_income": rent_city}})
+                    if not claimed.modified_count:
+                        return None
+                    paid = await debit_user_split(store, {"$or": [{"id": vassal_id}, {"wallet_address": vassal_id}]},
+                                                rent_ton, use_bonus=False)
+                    if not paid["ok"]:
+                        raise InsufficientRent()
+                    received = await store.users.update_one(
                         {"$or": [{"id": patron_id}, {"wallet_address": patron_id}]},
-                        {"$inc": {"balance_ton": rent_ton}}
-                    )
-                    await db.contracts.update_one(
-                        {"id": tc["id"]},
-                        {"$inc": {"total_patron_income": rent_city}}
-                    )
+                        {"$inc": {"balance_ton": paid["from_real"]}})
+                    if not received.matched_count:
+                        raise ValueError("patron_missing")
+                    return True
+
+                class InsufficientRent(Exception):
+                    pass
+
+                try:
+                    charged = await atomic.run(db, collect_rent)
+                except InsufficientRent:
+                    charged = False
+                if charged is None:
+                    continue
+                if charged:
                     # Tx-history for both sides (Tech Umbrella rent)
                     try:
                         import uuid as _uuid
@@ -1784,101 +430,8 @@ async def midnight_decay():
 # ==================== DURABILITY WEAR ====================
 
 async def apply_global_durability_wear():
-    """Apply durability wear to ALL businesses in a single global tick.
-    V4: Applies T3 resource buff (wear_reduction) per owner.
-    """
-    try:
-        logger.info("🔧 Applying global durability wear...")
-        
-        db = _get_shared_db()
-        now = datetime.now(timezone.utc)
-        
-        businesses = await db.businesses.find(
-            {"paused_reason": {"$ne": "bankruptcy"}, "durability": {"$gt": 0}, "is_trial": {"$ne": True}},
-            {"_id": 0, "id": 1, "business_type": 1, "level": 1, "durability": 1, "owner": 1, "last_wear_update": 1, "last_tick": 1, "shift_ends_at": 1, "tutorial": 1, "is_trial": 1, "is_zero_business": 1, "skin_group": 1}
-        ).to_list(length=None)
-        
-        # Cache owner wear reduction buffs
-        owner_wear_mult = {}
-        
-        owner_docs = {}
-
-        async def get_owner_wear_mult(owner_id, biz):
-            if owner_id not in owner_docs:
-                owner_docs[owner_id] = await db.users.find_one(
-                    {"$or": [{"id": owner_id}, {"wallet_address": owner_id}]},
-                    {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "skin_on": 1})
-            user = owner_docs[owner_id]
-            key = _skin_perks.buff_key(owner_id, user, biz)
-            if key in owner_wear_mult:
-                return owner_wear_mult[key]
-            mult, skin_mult = 1.0, 1.0
-            if user:
-                from core.effects import resource_buffs as _resource_buffs     # tier-3 + the skin standing on `biz`
-                for b in _resource_buffs(user, biz):
-                    if b.get("effect_type") == "wear_reduction" and b.get("expires_at"):
-                        try:
-                            exp = datetime.fromisoformat(b["expires_at"].replace('Z', '+00:00'))
-                            if exp > now:
-                                if b.get("source") == "skin":
-                                    skin_mult *= float(b["effect_value"])   # a skin stacks on the tier-3 one
-                                else:
-                                    mult = min(mult, b["effect_value"])  # e.g. 0.75
-                        except (ValueError, TypeError):
-                            pass
-            mult *= skin_mult
-            owner_wear_mult[key] = mult
-            return mult
-        
-        updates = []
-        for biz in businesses:
-            btype = biz.get("business_type", "")
-            level = biz.get("level", 1)
-            cur = biz.get("durability", 100)
-            if cur <= 0:
-                continue
-
-            # Shift gate: idle businesses (shift ended / not started) do NOT wear.
-            if not shift_is_active(biz, now):
-                continue
-            
-            last_update = biz.get("last_wear_update") or biz.get("last_tick")
-            hours_passed = 1.0
-            if last_update:
-                try:
-                    last_dt = datetime.fromisoformat(str(last_update).replace('Z', '+00:00'))
-                    hours_passed = (now - last_dt).total_seconds() / 3600
-                except (ValueError, TypeError):
-                    hours_passed = 1.0
-            
-            canonical = BUSINESS_KEY_MAP.get(btype, btype)
-            if canonical not in BUSINESSES and btype not in BUSINESSES:
-                continue
-            
-            daily_wear = get_daily_wear(canonical, level)
-            wear = daily_wear * 100 * (hours_passed / 24.0)
-            
-            # Apply owner's wear reduction buff
-            owner = biz.get("owner", "")
-            if owner:
-                wmult = await get_owner_wear_mult(owner, biz)
-                wear *= wmult
-            
-            new_dur = max(0, cur - wear)
-            updates.append({"id": biz["id"], "durability": round(new_dur, 2)})
-        
-        # Bulk write
-        if updates:
-            from pymongo import UpdateOne
-            ops = [UpdateOne({"id": u["id"]}, {"$set": {"durability": u["durability"], "last_wear_update": now.isoformat()}}) for u in updates]
-            await db.businesses.bulk_write(ops)
-        
-        logger.info(f"🔧 Global wear: {len(updates)} businesses updated (cached {len(owner_wear_mult)} owners)")
-        # (shared client — no per-job close)
-        pass
-        
-    except Exception as e:
-        logger.error(f"❌ Durability wear failed: {e}")
+    """Compatibility entry point. Production owns the only durability writer."""
+    return {"status": "disabled", "handled_by": "economic_tick"}
 
 
 # ==================== BACKWARD COMPATIBLE FUNCTIONS ====================
@@ -1932,140 +485,100 @@ async def process_credits():
         db = _get_shared_db()
         
         now = datetime.now(timezone.utc)
-        active_credits = await db.credits.find(
-            {"status": {"$in": ["active", "overdue"]}},
-            {"_id": 0}
-        ).to_list(500)
-        
-        logger.info(f"💰 Processing {len(active_credits)} active credits...")
-        
-        for credit in active_credits:
-            credit_id = credit["id"]
-            borrower_id = credit.get("borrower_id", "")
-            borrower_wallet = credit.get("borrower_wallet", "")
-            remaining = credit.get("remaining", 0)
-            deduction_pct = credit.get("salary_deduction_percent", 0.10)
-            
-            if remaining <= 0:
-                await db.credits.update_one({"id": credit_id}, {"$set": {"status": "paid", "remaining": 0}})
-                continue
-            
-            # Find borrower
-            borrower = await db.users.find_one(
-                {"$or": [{"id": borrower_id}, {"wallet_address": borrower_wallet}]},
-                {"_id": 0}
-            )
-            if not borrower:
-                continue
-            
-            # Calculate daily payment from income
-            balance = borrower.get("balance_ton", 0)
-            daily_income = borrower.get("total_income", 0) / max(1, (now - (to_aware(borrower.get("created_at")) or now)).days or 1)
-            
-            # Calculate payment amount
-            payment = round(daily_income * deduction_pct, 4)
-            
-            # If overdue and doubled rate active, double the payment
-            if credit.get("is_doubled_rate"):
-                payment *= 2
-            
-            # Limit payment to available balance and remaining debt
-            payment = min(payment, balance, remaining)
-            
-            if payment > 0.0001:
-                # Deduct from borrower
-                user_filter = {"id": borrower_id} if borrower_id else {"wallet_address": borrower_wallet}
-                await db.users.update_one(user_filter, {"$inc": {"balance_ton": -payment}})
-                
-                new_remaining = round(remaining - payment, 4)
-                new_paid = round(credit.get("paid", 0) + payment, 4)
-                
-                update_set = {
-                    "remaining": max(0, new_remaining),
-                    "paid": new_paid,
-                    "last_payment": now.isoformat(),
-                }
-                
-                if new_remaining <= 0:
-                    update_set["status"] = "paid"
-                    update_set["remaining"] = 0
-                else:
-                    # any payment, however small, takes the credit out of «overdue» (no seizure)
-                    from core.seizure import credit_payment_clears_overdue
-                    update_set.update(credit_payment_clears_overdue(credit, new_remaining))
-                
-                await db.credits.update_one({"id": credit_id}, {"$set": update_set})
-                
-                # Pay to lender if bank
-                if credit.get("lender_type") == "bank" and credit.get("lender_id"):
-                    await db.users.update_one(
-                        {"$or": [{"id": credit["lender_id"]}, {"wallet_address": credit["lender_id"]}]},
-                        {"$inc": {"balance_ton": payment}}
-                    )
-                
-                logger.info(f"  Credit {credit_id[:8]}: payment {payment:.4f} GRAM, remaining {new_remaining:.2f}")
-            
-            # Check overdue status
-            last_payment = credit.get("last_payment")
-            overdue_days = credit.get("overdue_penalty_days", 3)
-            
-            if last_payment:
-                try:
-                    lp = datetime.fromisoformat(last_payment.replace("Z", "+00:00"))
-                    days_since = (now - lp).days
-                except Exception:
-                    days_since = 0
-            else:
-                created = credit.get("created_at", now.isoformat())
-                try:
-                    cr = datetime.fromisoformat(created.replace("Z", "+00:00"))
-                    days_since = (now - cr).days
-                except Exception:
-                    days_since = 0
-            
-            # Activate doubled rate after overdue_penalty_days
-            if days_since >= overdue_days and not credit.get("is_doubled_rate") and payment < 0.0001:
-                await db.credits.update_one({"id": credit_id}, {"$set": {
-                    "status": "overdue",
-                    "is_doubled_rate": True,
-                    "overdue_since": credit.get("overdue_since") or now.isoformat(),
-                }})
-                logger.warning(f"  ⚠️ Credit {credit_id[:8]}: OVERDUE - doubled rate activated")
-                
-                # Send notification
-                from core.notify import notify_user as _nu
-                await _nu(db, borrower_id, title="Кредит просрочен",
-                          message=f"Кредит просрочен! Ставка удвоена. Погасите долг {remaining:.2f} GRAM.",
-                          type_key="credit_overdue", priority="warning",
-                          i18n_key="credit_overdue", i18n_vars={"remaining": f"{remaining:.2f}"})
-            
-            # Seize the collateral: overdue for 7 days with nothing paid since (core.seizure.credit_in_default).
-            # Same path as the daily seizure sweep — GRAM CITY lists the business, the credit keeps its debt
-            # and the sale repays it first (the old inline branch handed the business to «government»
-            # and wrote the debt off).
+        active_credits = db.credits.find({"status":{"$in":["active","overdue"]}}, {"_id":0}).sort("_id",1)
+        async for credit in active_credits:
             try:
-                from core.seizure import credit_in_default, seize_credit_collateral
-                fresh = await db.credits.find_one({"id": credit_id}, {"_id": 0})
-                if fresh and credit_in_default(fresh, now):
-                    listing = await seize_credit_collateral(db, fresh)
-                    if listing:
-                        logger.warning(f"  🏛️ Credit {credit_id[:8]}: collateral seized, listed at {listing.get('price')} GRAM")
-                        try:
-                            await db.transactions.insert_one({
-                                "id": str(uuid.uuid4()), "user_id": borrower_id,
-                                "type": "business_seized", "tx_type": "business_seized",
-                                "amount": 0, "amount_ton": 0, "status": "completed",
-                                "created_at": now.isoformat(), "credit_id": credit_id,
-                                "details": {"lender_type": credit.get("lender_type"), "lender_name": credit.get("lender_name"),
-                                            "business_id": credit.get("collateral_business_id"),
-                                            "business_type": credit.get("collateral_business_type"),
-                                            "remaining_debt": fresh.get("remaining", 0)},
-                            })
-                        except Exception as _seize_e:
-                            logger.warning(f"seize tx insert failed: {_seize_e}")
-            except Exception as _se:
-                logger.error(f"credit seizure failed for {credit_id}: {_se}")
-        
+                credit_id = credit["id"]
+                borrower_id = credit.get("borrower_id", "")
+                borrower_wallet = credit.get("borrower_wallet", "")
+                remaining = credit.get("remaining", 0)
+                deduction_pct = credit.get("salary_deduction_percent", 0.10)
+            
+                if remaining <= 0:
+                    await db.credits.update_one({"id": credit_id}, {"$set": {"status": "paid", "remaining": 0}})
+                    continue
+            
+                # Find borrower
+                identity = {"id": borrower_id} if borrower_id else {"wallet_address": borrower_wallet}
+                if not any(identity.values()):
+                    continue
+                borrower = await db.users.find_one(
+                    identity,
+                    {"_id": 0}
+                )
+                if not borrower:
+                    continue
+            
+                # Calculate daily payment from income
+                balance = borrower.get("balance_ton", 0)
+                daily_income = borrower.get("total_income", 0) / max(1, (now - (to_aware(borrower.get("created_at")) or now)).days or 1)
+            
+                # Calculate payment amount
+                payment = round(daily_income * deduction_pct, 4)
+            
+                # If overdue and doubled rate active, double the payment
+                if credit.get("is_doubled_rate"):
+                    payment *= 2
+            
+                # Limit payment to available balance and remaining debt
+                payment = min(payment, balance, remaining)
+            
+                if payment > 0.0001:
+                    from core.credit_repayment import daily_charge
+                    payment = await daily_charge(db, credit_id, borrower["id"], payment, now)
+                    if payment and credit.get("contract_version") != 2:
+                        continue
+
+                # Check overdue status
+                fresh = await db.credits.find_one({"id":credit_id, "status":{"$in":["active","overdue"]}})
+                if not fresh:
+                    continue
+                field = "last_qualifying_payment" if fresh.get("contract_version") == 2 else "last_payment"
+                last = to_aware(fresh.get(field) or fresh.get("created_at"))
+                if (fresh["status"] == "active" and last and
+                        (now-last).days >= fresh.get("overdue_penalty_days",3)):
+                    changed = await db.credits.update_one({"_id":fresh["_id"], "status":"active",
+                        field:fresh.get(field), "remaining":fresh["remaining"]}, {"$set":{
+                        "status":"overdue","is_doubled_rate":True, "overdue_since":now.isoformat(), "cure_paid":0}})
+                    if not changed.modified_count:
+                        continue
+                    logger.warning(f"  ⚠️ Credit {credit_id[:8]}: OVERDUE - doubled rate activated")
+                
+                    # Send notification
+                    from core.notify import notify_user as _nu
+                    await _nu(db, borrower_id, title="Кредит просрочен",
+                              message=f"Кредит просрочен! Ставка удвоена. Погасите долг {remaining:.2f} GRAM.",
+                              type_key="credit_overdue", priority="warning",
+                              i18n_key="credit_overdue", i18n_vars={"remaining": f"{remaining:.2f}"})
+            
+                # Seize the collateral: overdue for 7 days with nothing paid since (core.seizure.credit_in_default).
+                # Same path as the daily seizure sweep — GRAM CITY lists the business, the credit keeps its debt
+                # and the sale repays it first (the old inline branch handed the business to «government»
+                # and wrote the debt off).
+                try:
+                    from core.seizure import credit_in_default, seize_credit_collateral
+                    fresh = await db.credits.find_one({"id": credit_id}, {"_id": 0})
+                    if fresh and credit_in_default(fresh, now):
+                        listing = await seize_credit_collateral(db, fresh)
+                        if listing:
+                            logger.warning(f"  🏛️ Credit {credit_id[:8]}: collateral seized, listed at {listing.get('price')} GRAM")
+                            try:
+                                await db.transactions.insert_one({
+                                    "id": str(uuid.uuid4()), "user_id": borrower_id,
+                                    "type": "business_seized", "tx_type": "business_seized",
+                                    "amount": 0, "amount_ton": 0, "status": "completed",
+                                    "created_at": now.isoformat(), "credit_id": credit_id,
+                                    "details": {"lender_type": credit.get("lender_type"), "lender_name": credit.get("lender_name"),
+                                                "business_id": credit.get("collateral_business_id"),
+                                                "business_type": credit.get("collateral_business_type"),
+                                                "remaining_debt": fresh.get("remaining", 0)},
+                                })
+                            except Exception as _seize_e:
+                                logger.warning(f"seize tx insert failed: {_seize_e}")
+                except Exception as _se:
+                    logger.error(f"credit seizure failed for {credit_id}: {_se}")
+            except Exception:
+                logger.exception("Credit processing failed for %s", credit.get("id"))
         logger.info("✅ Credit processing complete")
         # (shared client — no per-job close)
         pass
@@ -2616,15 +1129,6 @@ def init_scheduler():
     # (The old 24h auto-buyback of level-0 lots was removed: the City Market
     #  buys them after 30 minutes, with tax, limits and a journal — market_maker.py.)
 
-    # Durability wear - every 6 hours (as backup, main wear happens in tick)
-    scheduler.add_job(
-        apply_global_durability_wear,
-        trigger=IntervalTrigger(hours=6),
-        id="durability_wear",
-        name="Durability Wear Check",
-        replace_existing=True,
-    )
-    
     # Credit processing - daily at 22:00 UTC (01:00 MSK)
     scheduler.add_job(
         process_credits,
@@ -2781,7 +1285,6 @@ def init_scheduler():
     logger.info("✅ Scheduler initialized with V2.0 economic engine")
     logger.info("📅 Economic Tick: Every 1 minute")
     logger.info("📅 Midnight Decay: Daily at 21:00 UTC (00:00 MSK)")
-    logger.info("📅 Durability Wear: Every 6 hours")
     logger.info("📅 Credit Processing: Daily at 22:00 UTC")
     logger.info("📅 Warehouse Spoilage: daily at 21:00 MSK (checked every 5 min)")
     logger.info("📅 Notifications: Every 5 minutes")

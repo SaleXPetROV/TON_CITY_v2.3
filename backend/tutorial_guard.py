@@ -1,20 +1,12 @@
-"""
-Tutorial Guard Middleware
-=========================
-Permissive guard: while tutorial is active, only BLOCKS specific destructive
-writes (withdraw, take loan, buy from real players, send chat message).
-Every other request (reads, navigation, business catalog, security status,
-etc.) is allowed to pass through so the app works normally.
-
-Read-only, non-mutating.
-"""
+"""Restrict economic writes during the interactive tour. Reads bypass this middleware."""
 import logging
+
+from jwt import PyJWTError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
-import jwt  # PyJWT (python-jose: unpatched CVEs and not in requirements)
-from jwt import PyJWTError as JWTError
-from core.auth_tokens import decode_access_token, find_user_by_sub
 
+from auth_cookie import extract_token
+from core.auth_tokens import decode_access_token, find_user_by_sub
 from tutorial_steps import is_write_blocked_during_tutorial
 
 logger = logging.getLogger(__name__)
@@ -28,45 +20,32 @@ class TutorialGuardMiddleware(BaseHTTPMiddleware):
         self.algorithm = algorithm
 
     async def dispatch(self, request, call_next):
-        path = request.url.path
-        method = request.method
-
-        if not path.startswith("/api/"):
+        if not is_write_blocked_during_tutorial(request.method, request.url.path):
             return await call_next(request)
 
-        # Fast path: not a potentially blocked write → pass through
-        if not is_write_blocked_during_tutorial(method, path):
-            return await call_next(request)
-
-        # Only now do we need to authenticate + check tutorial state
-        auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
-        if not auth_header or not auth_header.lower().startswith("bearer "):
-            return await call_next(request)
-
-        token = auth_header.split(" ", 1)[1].strip()
+        # Match CookieOrBearer exactly, including its precedence on mixed requests.
+        token = extract_token(request)
+        if not token:
+            return await call_next(request)  # route authentication handles anonymous clients
         try:
-            payload = decode_access_token(token, self.secret_key, self.algorithm)
-            identifier = payload.get("sub")
-        except JWTError:
-            return await call_next(request)
-
-        if not identifier:
-            return await call_next(request)
-
+            sub = decode_access_token(token, self.secret_key, self.algorithm)["sub"]
+        except PyJWTError:
+            return JSONResponse({"detail": "Invalid token"}, status_code=401)
         try:
-            user_doc = await find_user_by_sub(self.db, identifier, {"_id": 0, "tutorial_active": 1})
-        except Exception as e:
-            logger.warning(f"[tutorial_guard] DB error: {e}")
-            return await call_next(request)
-
-        if not user_doc or not user_doc.get("tutorial_active"):
-            return await call_next(request)
-
-        # Tutorial is active AND this is a blocked write → deny
-        return JSONResponse(
-            status_code=403,
-            content={
+            user = await find_user_by_sub(self.db, sub, {
+                "_id": 0, "tutorial_active": 1, "tutorial_status": 1,
+                "tutorial_legacy_review.pending": 1,
+            })
+        except Exception:
+            logger.exception("Could not verify tutorial state for an economic operation")
+            return JSONResponse({"detail": "tutorial_check_unavailable"}, status_code=503)
+        if user is None:
+            return JSONResponse({"detail": "Invalid session"}, status_code=401)
+        if user.get("tutorial_status") == "in_progress" or user.get("tutorial_active"):
+            return JSONResponse({
                 "detail": "tutorial_action_blocked",
-                "message": "This action is disabled during the tutorial. Finish the tutorial to use it.",
-            },
-        )
+                "message": "Finish the tutorial to use this action.",
+            }, status_code=403)
+        if (user.get("tutorial_legacy_review") or {}).get("pending"):
+            return JSONResponse({"detail": "tutorial_inventory_review_required"}, status_code=409)
+        return await call_next(request)

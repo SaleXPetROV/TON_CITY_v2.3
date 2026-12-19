@@ -357,7 +357,8 @@ async def _business_for(db, user_id: str, resource: str, want: str) -> Optional[
 
 
 # ───────────────────────────── dispatch / arrive ─────────────────────────────
-async def dispatch(db, contract: Dict[str, Any], qty: float, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+async def dispatch(db, contract: Dict[str, Any], qty: float, now: Optional[datetime] = None, *,
+                   session=None, notify: bool = True) -> Optional[Dict[str, Any]]:
     """The goods have left the supplier (tenders clearing took them). Put them on the road to the buyer.
     Returns the shipment — or None when deliveries are off (the caller then credits the buyer at once)."""
     s = await get_settings(db)
@@ -383,8 +384,9 @@ async def dispatch(db, contract: Dict[str, Any], qty: float, now: Optional[datet
         "dark": False, "slow": False, "delayed_min": 0, "speedup_paid_city": 0.0, "created_at": _iso(now),
         "pos": 0.0, "pos_n": len(_path_of(tuple(tuple(p) for p in road["corners"]))) or max(1, int(road["tiles"])), "tick_at": _iso(now),
     }
-    await db.shipments.insert_one(dict(sh))
-    await _ws(sh, "shipment_departed")
+    await db.shipments.insert_one(dict(sh), session=session)
+    if notify and session is None:
+        await _ws(sh, "shipment_departed")
     return sh
 
 

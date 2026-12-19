@@ -1,0 +1,356 @@
+fullbase3  148 passed, 54 warnings in 11.38s
+base-repeat  1 failed, 1 passed, 3 warnings in 5.85s
+lasttest2  1 failed, 163 passed, 63 warnings in 9.25s
+result_a  164 passed, 63 warnings in 12.24s
+result_b  164 passed, 63 warnings in 12.72s
+pass1  1 failed, 163 passed, 63 warnings in 10.71s
+stable1  164 passed, 63 warnings in 11.96s
+stable2  164 passed, 63 warnings in 10.84s
+archive_run  164 passed, 113 warnings in 14.08s
+
+fullbase3 = baseline 22 modules
+base-repeat = original games_hub rerun on reused DB
+lasttest2 = expanded run on reused DB before fixture isolation
+result_a, result_b = fresh databases
+pass1 = overlapping ledger/Founder Pass writes before ledger fixture isolation
+stable1, stable2 = final consecutive runs
+archive_run = verification of extracted sources
+
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [ 43%]
+........................................................................ [ 87%]
+....................                                                     [100%]
+=============================== warnings summary ===============================
+../../venv/lib/python3.12/site-packages/fastapi/telemetry/_api.py:10
+../../venv/lib/python3.12/site-packages/fastapi/telemetry/_api.py:10
+  site-packages/fastapi/telemetry/_api.py:10: DeprecationWarning: The opentelemetry._logs module is deprecated since version 1.46.0 and will be removed in a future release. Use opentelemetry.logs instead.
+    from opentelemetry._logs import Logger, LoggerProvider, SeverityNumber
+
+../../venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+../../venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14547: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py: 25 warnings
+  site-packages/fastapi/applications.py:4745: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)  # ty: ignore[deprecated]
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14561: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14574: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14585: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14597: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14615: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14647: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14671: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14683: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14693: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14709: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:14726: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:16661: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:16885: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:16897: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:16915: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17032: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17042: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17063: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17072: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17081: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17106: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17129: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:17908: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("startup")
+
+tests/test_economy_rework.py::test_retired_urls
+  backend/server.py:18523: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event("shutdown")
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_manifest_api_tonconnect_manifest_v6_json_head for function tonconnect_manifest at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_manifest_api_tonconnect_manifest_v5_json_head for function tonconnect_manifest at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_manifest_api_tonconnect_manifest_v4_json_head for function tonconnect_manifest at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_manifest_api_tonconnect_manifest_v3_json_head for function tonconnect_manifest at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_manifest_api_tonconnect_manifest_v2_json_head for function tonconnect_manifest at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_manifest_api_tonconnect_manifest_json_head for function tonconnect_manifest at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_icon_api_tonconnect_icon_v3_png_head for function tonconnect_icon at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_icon_api_tonconnect_icon_v2_png_head for function tonconnect_icon at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+tests/test_economy_rework.py::test_retired_urls
+  site-packages/fastapi/openapi/utils.py:303: UserWarning: Duplicate Operation ID tonconnect_icon_api_tonconnect_icon_png_head for function tonconnect_icon at backend/server.py
+    warnings.warn(message, stacklevel=1)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+164 passed, 63 warnings in 10.84s
+
+Stage 2
+wallet-check 12 passed, 1 warning in 4.97s
+promo-test 25 passed, 52 warnings in 31.14s
+tutorial-rs 17 passed, 2 warnings in 16.54s
+tick-real2 6 passed, 7 deselected, 1 warning in 39.40s
+stage2w1 207 passed, 63 warnings in 46.22s
+stage2w2 306 passed, 54 warnings in 77.15s (0:01:17)
+stage2extra 4 passed, 1 warning in 0.94s
+verified2 315 passed, 54 warnings in 107.13s (0:01:47)
+
+.....owners=64 without_business=10000 docs_examined=32 runs=20 p50=0.2230s p95=0.3702s max=0.8345s
+owners=64 without_business=100000 docs_examined=32 runs=20 p50=0.2827s p95=0.3483s max=0.3602s
+.
+
+React Tests:       5 passed, 5 total
+React build Compiled with warnings.
+
+Stage 4, isolated extraction
+422 passed, 104 warnings in 166.89s (0:02:46)
+3 passed, 3 total
+Tests:       8 passed, 8 total
+Snapshots:   0 total
+Time:        5.921 s
+Ran all test suites matching /src\/context\/TutorialContext.test.js|src\/components\/payback\/Payback.test.jsx|src\/lib\/useMarketPurchase.test.js/i.
+React build: Compiled with warnings.
+
+Stage 5 2026-12-18, isolated Mongo 7.0.14 replica set
+451 passed, 104 warnings in 195.19s (0:03:15)
+compileall OK
+961 method-path entries, 849 OpenAPI paths, {'unparsed': 0, 'unmatched': 0}
+Test Suites: 4 passed, 4 total
+Tests:       15 passed, 15 total
+Snapshots:   0 total
+Time:        7.424 s
+Ran all test suites matching /src\/context\/TutorialContext.test.js|src\/components\/payback\/Payback.test.jsx|src\/lib\/useMarketPurchase.test.js|src\/components\/admin\/AdjustmentPanel.test.jsx/i.
+Production build compiled with warnings
+825 сценариев, 53590 игровых суток. ../sim5final
+
+Stage 6 · 2026-12-19
+460 passed, 104 warnings in 208.13s (0:03:28)
+12 passed, 52 warnings in 20.80s
+463 passed, 104 warnings in 195.92s (0:03:15)
+963 method-path entries, 851 OpenAPI paths, {'unparsed': 0, 'unmatched': 0}
+compileall OK
+React 18/18 · 5/5 · 8.49 s
+Production build compiled with warnings
+825 сценариев, 53590 игровых суток. ../sim6
+All simulation CSV and manifest equal to stage 5

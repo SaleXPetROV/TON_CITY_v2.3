@@ -87,7 +87,7 @@ export const translationsExtra = {
     tasksBonusNote: 'Task rewards go to your bonus balance: spend them in the game.',
     // Referral Rally promo
     promoReferralTitle: 'REFERRAL MEGA-RALLY!',
-    promoReferralSubtitle: 'Invite friends, earn {n} GRAM per active player and grab the grand prize!',
+    promoReferralSubtitle: 'One {n} GRAM bonus per new active referral. A single land or business purchase must use at least {minimum} GRAM of real funds. Review takes {days} days. Refunds do not count.',
     promoPrizeFund: 'TOP-3 PRIZE POOL',
     promoCurrentLeaders: 'CURRENT LEADERS',
     promoNoActiveRefs: 'Unfortunately, there are no active referrals at the moment!',
@@ -762,7 +762,7 @@ export const translationsExtra = {
     tasksBonusNote: 'Награды за задания идут на бонусный баланс — их можно тратить в игре.',
     // Referral Rally promo
     promoReferralTitle: 'МЕГА-РАЛЛИ РЕФЕРАЛОВ!',
-    promoReferralSubtitle: 'Приглашай друзей, получай {n} GRAM за каждого активного игрока и забери главный куш!',
+    promoReferralSubtitle: 'Бонус {n} GRAM начисляется один раз за нового активного реферала. Нужно оплатить минимум {minimum} GRAM реальными средствами за одну покупку участка или бизнеса. Проверка занимает {days} дн. Возвраты не учитываются.',
     promoPrizeFund: 'ПРИЗОВОЙ ФОНД ТОП-3',
     promoCurrentLeaders: 'ТЕКУЩИЕ ЛИДЕРЫ',
     promoNoActiveRefs: 'К сожалению, на данный момент нет активных рефералов!',
@@ -1352,7 +1352,7 @@ export const translationsExtra = {
     resourcesTab: 'Recursos', // same as the bottom-nav label
     // Referral Rally promo
     promoReferralTitle: '¡MEGA-RALLY DE REFERIDOS!',
-    promoReferralSubtitle: 'Invita a tus amigos, gana {n} GRAM por cada jugador activo y llévate el premio mayor!',
+    promoReferralSubtitle: 'Bono único de {n} GRAM por referido nuevo. Una compra de terreno o negocio debe usar al menos {minimum} GRAM reales. Verificación de {days} días. No se admiten reembolsos.',
     promoPrizeFund: 'PREMIOS TOP-3',
     promoCurrentLeaders: 'LÍDERES ACTUALES',
     promoNoActiveRefs: 'Lamentablemente, ¡en este momento no hay referidos activos!',
@@ -1931,7 +1931,7 @@ export const translationsExtra = {
     resourcesTab: '资源', // same as the bottom-nav label
     // Referral Rally promo
     promoReferralTitle: '推荐超级大赛!',
-    promoReferralSubtitle: '邀请好友,每个活跃玩家可获得 {n} GRAM,赢取大奖!',
+    promoReferralSubtitle: '每位新活跃好友仅奖励 {n} GRAM。购买土地或企业单笔实付至少 {minimum} GRAM。审核 {days} 天，退款不计。',
     promoPrizeFund: '前三名奖池',
     promoCurrentLeaders: '当前领先者',
     promoNoActiveRefs: '很遗憾,目前还没有活跃的推荐人!',
@@ -2507,7 +2507,7 @@ export const translationsExtra = {
     resourcesTab: 'Ressources', // same as the bottom-nav label
     // Referral Rally promo
     promoReferralTitle: 'MÉGA-RALLYE DES PARRAINAGES!',
-    promoReferralSubtitle: 'Invitez vos amis, gagnez {n} GRAM par joueur actif et remportez le gros lot!',
+    promoReferralSubtitle: 'Prime unique de {n} GRAM par nouveau filleul actif. Achat de terrain ou entreprise avec au moins {minimum} GRAM réels en une fois. Vérification de {days} jours. Remboursements exclus.',
     promoPrizeFund: 'CAGNOTTE TOP-3',
     promoCurrentLeaders: 'LEADERS ACTUELS',
     promoNoActiveRefs: "Malheureusement, il n'y a aucun filleul actif pour le moment !",
@@ -3085,7 +3085,7 @@ export const translationsExtra = {
     resourcesTab: 'Ressourcen', // same as the bottom-nav label
     // Referral Rally promo
     promoReferralTitle: 'MEGA-EMPFEHLUNGS-RALLY!',
-    promoReferralSubtitle: 'Lade Freunde ein, verdiene {n} GRAM pro aktiven Spieler und hol dir den Hauptgewinn!',
+    promoReferralSubtitle: 'Einmalig {n} GRAM je neuem aktiven Spieler. Mindestens {minimum} echte GRAM für einen Grundstücks- oder Betriebskauf. Prüfung nach {days} Tagen. Keine Erstattungen anrechenbar.',
     promoPrizeFund: 'TOP-3 PREISPOOL',
     promoCurrentLeaders: 'AKTUELLE FÜHRENDE',
     promoNoActiveRefs: 'Leider gibt es im Moment keine aktiven Empfehlungen!',
@@ -3663,7 +3663,7 @@ export const translationsExtra = {
     resourcesTab: 'リソース', // same as the bottom-nav label
     // Referral Rally promo
     promoReferralTitle: '紹介メガラリー!',
-    promoReferralSubtitle: '友達を招待して、アクティブプレイヤー1人につき {n} GRAM を獲得!大賞を手に入れよう!',
+    promoReferralSubtitle: '新規紹介者ごとに1回 {n} GRAM。土地か事業の購入で実際に {minimum} GRAM 以上支払う必要があります。審査期間は {days} 日。返金は対象外です。',
     promoPrizeFund: 'トップ3賞金',
     promoCurrentLeaders: '現在のリーダー',
     promoNoActiveRefs: '残念ながら、現在アクティブな紹介者はいません!',
@@ -4241,7 +4241,7 @@ export const translationsExtra = {
     resourcesTab: '자원', // same as the bottom-nav label
     // Referral Rally promo
     promoReferralTitle: '추천 메가 랠리!',
-    promoReferralSubtitle: '친구를 초대하고 활성 플레이어당 {n} GRAM을 획득하여 대상을 차지하세요!',
+    promoReferralSubtitle: '신규 추천 1명당 {n} GRAM 1회 지급. 토지나 사업체 구매 1건에 실제 잔액 {minimum} GRAM 이상 사용. 확인 기간 {days}일. 환불 제외.',
     promoPrizeFund: 'TOP-3 상금',
     promoCurrentLeaders: '현재 리더',
     promoNoActiveRefs: '아쉽게도 현재 활성 추천인이 없습니다!',
@@ -4841,7 +4841,7 @@ export const resourceI18n = {
   war_protocol:  { en: 'War protocol', ru: 'Боевой протокол', es: 'Protocolo de guerra', zh: '战斗协议', fr: 'Protocole de guerre', de: 'Kampfprotokoll', ja: 'ウォー・プロトコル', ko: '전투 프로토콜' },
   bio_module:    { en: 'Bio module',  ru: 'Био-модуль',  es: 'Bio módulo',  zh: '生物模块', fr: 'Bio-module', de: 'Bio-Modul',  ja: 'バイオモジュール', ko: '바이오 모듈' },
   gateway_code:  { en: 'Gateway code', ru: 'Код шлюза', es: 'Código de pasarela', zh: '网关代码', fr: 'Code de passerelle', de: 'Gateway-Code', ja: 'ゲートウェイコード', ko: '게이트웨이 코드' },
-  profit_ton:    { en: 'GRAM profit',  ru: 'GRAM-прибыль', es: 'Ganancia GRAM', zh: 'GRAM 收益', fr: 'Profit GRAM', de: 'GRAM-Gewinn', ja: 'GRAM利益', ko: 'GRAM 수익' },
+  profit_ton:    { en: 'Cyber Food', ru: 'Кибер-фуд', es: 'Cibercomida', zh: '赛博食品', fr: 'Cyber-aliment', de: 'Cyberfood', ja: 'サイバーフード', ko: '사이버 푸드' },
 };
 
 // The real names of the 21 game resources live in resourceConfig.RESOURCE_NAMES (the same names as the backend

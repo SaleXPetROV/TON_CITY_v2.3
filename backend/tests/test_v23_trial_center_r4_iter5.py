@@ -4,8 +4,7 @@ Iter 5 — Trial Center Round-4 fixes.
 Covers:
   1. Login both accounts.
   2. Durability 50%/day (exact) via backdate → GET /api/trial-center.
-  3. Trial NOT double-worn by background tasks (economic_tick +
-     apply_global_durability_wear both exclude is_trial in code).
+  3. Trial accrual stays isolated and the retired backup cannot double-wear real businesses.
   4. Real business wear: get_daily_wear returns 0.30 for tier1/2/3; idle
      multiplier is 0.5 (→ 45%/day); on_sale skipped.
   5. 1-hour expiry notification: backdate trial so ~30 min remain, clear
@@ -113,14 +112,37 @@ def test_durability_50pct_per_day(mongo, testuser_token):
     assert 48.0 <= dur <= 52.0, f"expected durability ≈50 after 24h, got {dur}"
 
 
-def test_trial_excluded_from_background_wear_tasks():
-    """Verify code — both wear jobs skip is_trial businesses."""
+async def _wear_tick(monkeypatch, stock, businesses):
     import background_tasks as bt
-    src = open(bt.__file__).read()
-    # economic_tick query
-    assert 'is_trial' in src and '"is_trial": {"$ne": True}' in src
-    # apply_global_durability_wear too — 2 occurrences at least
-    assert src.count('"is_trial": {"$ne": True}') >= 2
+    from mongomock_motor import AsyncMongoMockClient
+
+    db = AsyncMongoMockClient()["test_gram_production_legacy_wear"]
+    monkeypatch.setattr(bt, "_get_shared_db", lambda: db)
+    monkeypatch.setattr(bt, "TELEGRAM_ENABLED", False)
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(hours=1)).isoformat()
+    await db.users.insert_one({"id": "owner", "resources": stock})
+    await db.businesses.insert_many([
+        {"owner": "owner", "business_type": "helios", "level": 1, "durability": 100,
+         "shift_started_at": start, "shift_ends_at": (now + timedelta(hours=1)).isoformat(),
+         "last_tick": start, "last_wear_update": start, **fields} for fields in businesses
+    ])
+    await bt.economic_tick(now=now)
+    after = {b["id"]: b async for b in db.businesses.find({})}
+    await bt.apply_global_durability_wear()
+    await bt.economic_tick(now=now)
+    assert {b["id"]: b async for b in db.businesses.find({})} == after
+    return after
+
+
+def test_trial_excluded_from_background_wear_tasks(monkeypatch):
+    docs = asyncio.run(_wear_tick(monkeypatch, {"biomass": 26}, [
+        {"id": "trial", "is_trial": True}, {"id": "real"}
+    ]))
+    assert docs["trial"]["durability"] == 100
+    assert "production_period" not in docs["trial"]
+    assert docs["real"]["durability"] == pytest.approx(100 - 30 / 24)
+    assert docs["real"]["produced_total"]["energy"] > 0
 
 
 # ---------- 4. Real business wear ----------
@@ -138,13 +160,15 @@ def test_real_business_wear_rates_config():
     assert abs(get_daily_wear("__unknown__", 1) - 0.30) < 1e-6
 
 
-def test_idle_extra_wear_multiplier_and_on_sale_skip():
-    """Static code check: idle multiplier is 0.5 (30% base × 0.5 extra = 45%/day),
-    and on_sale businesses are skipped in economic_tick."""
-    import background_tasks as bt
-    src = open(bt.__file__).read()
-    assert "hours_passed / 24.0) * 0.5" in src, "idle extra_wear multiplier must be 0.5"
-    assert 'if business.get("on_sale") or business.get("status") == "on_sale":' in src
+def test_idle_extra_wear_multiplier_and_on_sale_skip(monkeypatch):
+    docs = asyncio.run(_wear_tick(monkeypatch, {}, [
+        {"id": "idle"}, {"id": "sale", "on_sale": True}, {"id": "other", "status": "on_sale"}
+    ]))
+    assert docs["idle"]["work_status_reason"] == "no_resources"
+    assert docs["idle"]["durability"] == pytest.approx(100 - 45 / 24)
+    for bid in ("sale", "other"):
+        assert docs[bid]["durability"] == 100
+        assert "production_period" not in docs[bid]
 
 
 # ---------- 5. 1-hour expiry notification ----------

@@ -259,7 +259,7 @@ class TONClient:
             raise e
 
     async def get_transaction_history(self, address: str, limit: int = 20,
-                                       lt: int | None = None, hash_: str | None = None):
+                                       lt: int | None = None, hash_: str | None = None, network: str = "mainnet"):
         """Получение истории транзакций для payment_monitor.py.
 
         Supports pagination via toncenter's ``lt`` + ``hash`` cursor — passing the
@@ -281,7 +281,8 @@ class TONClient:
             if lt is not None and hash_ is not None:
                 params["lt"] = str(lt)
                 params["hash"] = hash_
-            url = "https://toncenter.com/api/v2/getTransactions"
+            from core.deposits import HOST
+            url = HOST[network]+"/api/v2/getTransactions"
             async with httpx.AsyncClient(timeout=20.0) as client:
                 r = await client.get(url, headers=headers, params=params)
                 if r.status_code != 200:

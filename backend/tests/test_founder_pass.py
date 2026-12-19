@@ -91,29 +91,17 @@ def test_founder_pass_flow():
             c.put("/api/admin/founder-pass/settings", json={"tiers": [{**tiers[0], "price": 999}]})
             assert c.get("/api/founder-pass").json()["holdings"][0]["price"] == 200
 
-            # payouts go to the REAL balance + history entry «from the administration»; never above the cap
-            r = c.post(f"/api/admin/founder-pass/holdings/{hid}/payout", json={"amount": 250, "note": "Q1"})
-            assert r.status_code == 200, r.text
-            u = c.portal.call(db.users.find_one, {"id": uid})
-            assert abs(float(u["balance_ton"]) - 300.0) < 1e-9
-            tx = c.portal.call(db.transactions.find_one, {"user_id": uid, "tx_type": "founder_payout"})
-            assert tx["amount_ton"] == 250 and tx["from_address"] == "Администрация" and "администрации" in tx["description"]
-            assert c.post(f"/api/admin/founder-pass/holdings/{hid}/payout", json={"amount": 351}).status_code == 400
-            r = c.post(f"/api/admin/founder-pass/holdings/{hid}/payout", json={"amount": 350}).json()
-            assert r["paid_total"] == 600 and r["status"] == "completed"
-            out = c.portal.call(lambda: db.platform_ledger.find({"user_id": uid, "kind": "founder_payout"}).to_list(10))
-            assert round(sum(x["ton"] for x in out), 6) == 600
-            # cap reached → still a founder, every perk keeps working
-            v = c.get("/api/founder-pass").json()
-            assert v["my_perks"]["active"] is True and v["my_perks"]["arcade_extra_attempts"] == 2
-            assert c.get("/api/profile/card").json()["investor"] is True
+            # Without a verified finance dependency the old single-operator route must not pay.
+            r = c.post(f"/api/admin/founder-pass/holdings/{hid}/payout", json={"amount":250,"note":"Q1"})
+            assert r.status_code == 403
+            assert c.portal.call(db.users.find_one, {"id":uid})["balance_ton"] == 50
 
             # admin list of investors + full card
             lst = c.get("/api/admin/founder-pass/investors", params={"q": uname}).json()
             assert lst["count"] == 1 and lst["items"][0]["founder"] is True and lst["items"][0]["invested"] == 200
             card = c.get(f"/api/admin/founder-pass/investors/{uid}").json()
-            assert card["summary"]["paid"] == 600 and "hashed_password" not in card["user"]
-            assert any(t["tx_type"] == "founder_payout" for t in card["transactions"])
+            assert card["summary"]["paid"] == 0 and "hashed_password" not in card["user"]
+            assert not any(t["tx_type"] == "founder_payout" for t in card["transactions"])
 
             # bought back → no longer a founder → perks stop
             c.post(f"/api/admin/founder-pass/holdings/{hid}/status", json={"status": "bought_out"})

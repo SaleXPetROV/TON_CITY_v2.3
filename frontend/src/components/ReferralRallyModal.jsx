@@ -133,7 +133,7 @@ export default function ReferralRallyModal({ user }) {
 
   const isFinished = data.mode === 'finished';
   const prizes = data.campaign?.config?.prizes_ton || [100, 50, 20];
-  const perActive = data.campaign?.config?.per_active_ton || 1.5;
+  const perActive = data.campaign?.config?.per_active_ton ?? 1.5;
   const top3 = data.top3 || [];
   const medals = ['🥇', '🥈', '🥉'];
 
@@ -163,7 +163,9 @@ export default function ReferralRallyModal({ user }) {
             <span className="align-middle">{t('promoReferralTitle') || 'МЕГА-РАЛЛИ РЕФЕРАЛОВ!'}</span>
           </h2>
           <p className="text-sm sm:text-base text-white/90 max-w-md mx-auto leading-snug">
-            {(t('promoReferralSubtitle') || 'Приглашай друзей, получай {n} GRAM за каждого активного игрока и забери главный куш!').replace('{n}', perActive)}
+            {(t('promoReferralSubtitle') || 'Приглашай друзей, получай {n} GRAM за каждого активного игрока и забери главный куш!').replace('{n}', perActive)
+              .replace('{minimum}', data.campaign?.config?.min_real_ton ?? 1.5)
+              .replace('{days}', data.campaign?.config?.hold_days ?? 7)}
           </p>
         </div>
 

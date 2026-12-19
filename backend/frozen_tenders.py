@@ -1,101 +1,183 @@
-"""Reconcile the per-user tender escrow counter.
+"""Reconcile legacy tender collateral against the sum of open contract holds.
 
-`users.frozen_city_for_tenders` is a running counter incremented when a tender
-contract becomes active and decremented when it ends. In practice it can DRIFT
-(a broken/completed contract whose decrement didn't fully match, or rounding),
-leaving a stale positive residue. That residue then shows up in the withdrawal
-modal as "Заморожено в контрактах" even when the user has NO active contracts.
-
-`effective_frozen_city` returns the amount that is ACTUALLY frozen: if the user
-has no active tender contract holding escrow, the answer is 0 and we self-heal
-the stored counter. Otherwise we trust the stored counter (reconstructing exact
-per-role reserves from every contract is fragile and unnecessary for the fix).
+A reserve is a restriction on a user's real balance. Changing a reserve never
+credits balance_ton. New holds are in integral microGRAMs, with the original
+CITY field maintained for existing spend and withdrawal checks.
 """
+from __future__ import annotations
 
-# Contract statuses that still hold escrow against the user's balance.
-ACTIVE_TENDER_STATES = ["ACTIVE", "PENDING_FUNDS", "PENDING_RESOURCES", "PENDING_STORAGE", "PROPOSED"]
+from decimal import Decimal, ROUND_CEILING
+import logging
 
+from fastapi import HTTPException
 
-# Contract states in which the accepted escrow is really held (frozen at accept, released at break / clear).
+from core import wallet
+from core.money import number
+
+logger = logging.getLogger(__name__)
 HOLDING_STATES = ["ACTIVE", "PENDING_FUNDS", "PENDING_RESOURCES", "PENDING_STORAGE"]
+ACTIVE_TENDER_STATES = [*HOLDING_STATES, "PROPOSED"]
+DEPOSIT = {"buyer": "buyer_escrow_deposit", "seller": "escrow_deposit"}
+PROJECTION = {"id": 1, "buyer_id": 1, "seller_id": 1, "buyer_escrow_deposit": 1, "escrow_deposit": 1,
+              "buyer_escrow_micro": 1, "seller_escrow_micro": 1, "amount_city": 1, "status": 1}
+
+
+def city_to_micro(value):
+    """Round legacy fractional obligations up to a whole spendable unit."""
+    return int((number(value if value is not None else 0) * 1000).to_integral_value(rounding=ROUND_CEILING))
+
+
+def city(units):
+    if not isinstance(units, int) or units < 0:
+        raise ValueError("invalid_tender_reserve")
+    amount = Decimal(units).scaleb(-3)
+    if Decimal(str(float(amount))) != amount:
+        raise ValueError("tender_legacy_precision")
+    return float(amount)
+
+
+def deposit(contract, role):
+    key = DEPOSIT[role]
+    units = contract.get(role + "_escrow_micro")
+    if units is None:
+        return city_to_micro(contract.get(key, contract.get("amount_city", 0)))
+    if not isinstance(units, int) or isinstance(units, bool) or units < 0 or units != city_to_micro(contract.get(key)):
+        raise ValueError("invalid_contract_reserve")
+    return int(units)
+
+
+async def actual_reserved(db, uid, session=None):
+    query = {"status": {"$in": HOLDING_STATES}, "$or": [{"seller_id": uid}, {"buyer_id": uid}]}
+    total = 0
+    async for contract in db.tender_contracts.find(query, PROJECTION, session=session):
+        for role in DEPOSIT:
+            if contract.get(role + "_id") == uid:
+                total += deposit(contract, role)
+    return total
 
 
 async def actual_frozen_city(db, user_id: str) -> float:
-    """What is REALLY frozen for the player: the escrow of every contract that still holds it
-    (seller → escrow_deposit, buyer → buyer_escrow_deposit), in $CITY."""
-    total = 0.0
-    async for c in db.tender_contracts.find(
-            {"status": {"$in": HOLDING_STATES}, "$or": [{"seller_id": user_id}, {"buyer_id": user_id}]},
-            {"_id": 0, "seller_id": 1, "buyer_id": 1, "escrow_deposit": 1, "buyer_escrow_deposit": 1}):
-        if c.get("seller_id") == user_id:
-            total += float(c.get("escrow_deposit", 0) or 0)
-        if c.get("buyer_id") == user_id:
-            total += float(c.get("buyer_escrow_deposit", 0) or 0)
-    return max(0.0, round(total, 6))
+    return city(await actual_reserved(db, user_id))
+
+
+def verified_counter(user):
+    units = city_to_micro(user.get("frozen_city_for_tenders"))
+    if user.get("tender_reserved_micro", units) != units:
+        raise ValueError("inconsistent_tender_reserve")
+    return units
+
+
+async def checked_reserve(db, user, session):
+    """Never consume another contract's reserve to cover an inconsistent one."""
+    try:
+        stored = verified_counter(user)
+        total = await actual_reserved(db, user["id"], session)
+        if total != stored:
+            raise ValueError("tender_counter_drift")
+    except ValueError as exc:
+        logger.error("Tender reserve mismatch for user_id=%s", user["id"])
+        raise HTTPException(409, "tender_escrow_inconsistent") from exc
+    return stored
+
+
+async def _reconcile(db, uid, *, repair):
+    async def check(session):
+        user = await db.users.find_one(
+            {"id": uid}, {"id": 1, "balance_ton": 1, "frozen_city_for_tenders": 1, "tender_reserved_micro": 1},
+            session=session)
+        if not user:
+            return {"status": "missing", "user_id": uid}
+        counter = user.get("frozen_city_for_tenders")
+        try:
+            expected = await actual_reserved(db, uid, session)
+            expected_city = city(expected)
+            covered = number(user.get("balance_ton", 0)) * 1_000_000 >= expected
+        except ValueError:
+            logger.error("Invalid tender collateral for user_id=%s", uid)
+            return {"status": "invalid_contract", "user_id": uid}
+        try:
+            same = verified_counter(user) == expected and number(counter or 0) == number(expected_city)
+        except ValueError:
+            same = False
+        info = {"user_id": uid, "expected_micro": expected, "covered": covered}
+        if same and covered:
+            return {"status": "ok", **info}
+        status = "drift" if covered else "underfunded"
+        logger.warning("Tender escrow %s for user_id=%s", status, uid)
+        if repair:
+            if not same:
+                changed = await db.users.update_one(
+                    {"_id": user["_id"], "frozen_city_for_tenders": counter,
+                     "tender_reserved_micro": user.get("tender_reserved_micro")},
+                    {"$set": {"tender_reserved_micro": expected, "frozen_city_for_tenders": expected_city},
+                     "$inc": {"tender_reserve_version": 1}}, session=session)
+                if not changed.matched_count:
+                    raise HTTPException(409, "tender_reconcile_conflict")
+                status = "repaired" if covered else "underfunded"
+            # One exception per incident, audited even when repair is possible.
+            await db.tender_escrow_alerts.update_one(
+                {"_id": wallet.key("tender-alert", uid, str(counter), expected, status)},
+                {"$setOnInsert": {**info, "old_city": counter, "status": status, "created_at": wallet.utc()},
+                 "$set": {"last_seen": wallet.utc()}}, upsert=True, session=session)
+        return {"status": status, **info}
+
+    return await wallet.transact(db, check)
 
 
 async def effective_frozen_city(db, user) -> float:
-    """The real frozen escrow in $CITY for this player — recomputed from the contracts that hold it.
-    A drifted counter (a finished contract that never released its escrow) is healed to the real value:
-    such a residue made the money «not there» for purchases while the balance showed it."""
-    stored = float((user or {}).get("frozen_city_for_tenders", 0) or 0)
-    if stored <= 0:
-        return 0.0
-    uid = (user or {}).get("id")
-    if not uid:
-        return stored
+    """Return a live hold and reconcile stale positives, zeroes and negatives."""
+    user = user or {}
+    uid = user.get("id")
     try:
-        actual = await actual_frozen_city(db, uid)
+        stored = city(verified_counter(user))
+    except ValueError:
+        logger.error("Invalid frozen tender amount for user_id=%s", uid)
+        stored = None
+    if not uid:
+        return stored or 0.0
+    try:
+        expected = await actual_frozen_city(db, uid)
+        if stored == expected:
+            return expected
+        result = await _reconcile(db, uid, repair=True)
+        if result["status"] in ("ok", "repaired", "underfunded"):
+            return city(result["expected_micro"])
     except Exception:
-        return stored
-    if abs(actual - stored) > 0.001:
-        try:
-            await db.users.update_one({"id": uid}, {"$set": {"frozen_city_for_tenders": actual}})
-        except Exception:
-            pass
-    return actual
+        logger.warning("Tender escrow verification unavailable for user_id=%s", uid, exc_info=True)
+    # A missing or unreadable reserve cannot increase displayed availability.
+    try:
+        return max(stored or 0.0, float(number(user.get("balance_ton", 0)) * 1000))
+    except ValueError:
+        return stored or 0.0
+
+
+async def reconcile_all(db, *, repair=False):
+    """Include active contracts with absent or zero counters and orphan counters."""
+    counts = {"ok": 0, "drift": 0, "repaired": 0, "missing": 0, "underfunded": 0, "invalid_contract": 0}
+    ids = set()
+    async for u in db.users.find({"$or": [
+            {"frozen_city_for_tenders": {"$nin": [None, 0]}},
+            {"tender_reserved_micro": {"$nin": [None, 0]}}]}, {"id": 1, "_id": 0}):
+        if u.get("id"):
+            ids.add(u["id"])
+    query = {"status": {"$in": HOLDING_STATES}}
+    async for c in db.tender_contracts.find(query, {"seller_id": 1, "buyer_id": 1, "_id": 0}):
+        ids.update(c[k] for k in ("seller_id", "buyer_id") if c.get(k))
+    for uid in ids:
+        result = await _reconcile(db, uid, repair=repair)
+        counts[result["status"]] += 1
+        if result["status"] in ("invalid_contract", "missing") and repair:
+            await db.tender_escrow_alerts.update_one(
+                {"_id": wallet.key("tender-alert", uid, result["status"])},
+                {"$set": {**result, "last_seen": wallet.utc()}}, upsert=True)
+    return counts
 
 
 async def heal_all(db) -> int:
-    """Startup: fix every player whose frozen counter does not match their contracts."""
-    n = 0
-    async for u in db.users.find({"frozen_city_for_tenders": {"$gt": 0}}, {"_id": 0, "id": 1, "frozen_city_for_tenders": 1}):
-        before = float(u.get("frozen_city_for_tenders") or 0)
-        after = await effective_frozen_city(db, u)
-        if abs(after - before) > 0.001:
-            n += 1
-    return n
-
-
-async def _legacy_effective_frozen_city(db, user) -> float:
-    """Return the real frozen escrow in $CITY for this user (0 when no active
-    contracts). Self-heals a drifted counter down to 0 in that case."""
-    stored = float((user or {}).get("frozen_city_for_tenders", 0) or 0)
-    if stored <= 0:
-        return 0.0
-    ids = [v for v in {user.get("id"), user.get("wallet_address")} if v]
-    if not ids:
-        return stored
-    q = {
-        "status": {"$in": ACTIVE_TENDER_STATES},
-        "$or": [
-            {"seller_id": {"$in": ids}},
-            {"buyer_id": {"$in": ids}},
-            {"seller_wallet": {"$in": ids}},
-            {"buyer_wallet": {"$in": ids}},
-        ],
-    }
-    try:
-        cnt = await db.tender_contracts.count_documents(q)
-    except Exception:
-        return stored
-    if cnt == 0:
-        try:
-            await db.users.update_one(
-                {"id": user.get("id")},
-                {"$set": {"frozen_city_for_tenders": 0}},
-            )
-        except Exception:
-            pass
-        return 0.0
-    return stored
+    """Existing startup hook. Repairs counters only, never creates funds."""
+    for role in ("seller_id", "buyer_id"):
+        await db.tender_contracts.create_index([(role, 1), ("status", 1)])
+    report = await reconcile_all(db, repair=True)
+    if any(report[k] for k in ("missing", "underfunded", "invalid_contract")):
+        logger.error("Tender reserves require review: %s", report)
+    return report["repaired"]

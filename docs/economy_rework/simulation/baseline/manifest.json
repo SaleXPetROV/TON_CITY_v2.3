@@ -1,0 +1,138 @@
+{
+  "counts": {
+    "ai_lab": 8,
+    "arena": 3,
+    "bio_farm": 56,
+    "bridge": 3,
+    "casino": 4,
+    "chips_factory": 8,
+    "cyber_cafe": 8,
+    "dex": 3,
+    "gram_bank": 4,
+    "helios": 57,
+    "hydro_cooling": 56,
+    "incubator": 4,
+    "logistics_hub": 8,
+    "nano_dc": 58,
+    "nft_studio": 8,
+    "quartz_mine": 57,
+    "repair_shop": 8,
+    "scrap_yard": 57,
+    "signal_tower": 56,
+    "validator": 4,
+    "vr_club": 8
+  },
+  "experiments": 825,
+  "files": {
+    "capacity.csv": {
+      "rows": 14,
+      "sha256": "5e52a3714f201a02428fcdd2ba1aad64f6550b26f7580f538256aa3b6a63e785"
+    },
+    "cycles.csv": {
+      "rows": 20,
+      "sha256": "143a8938abf385815fffa72f6088628c46808993345e207cfd984bc5871d0be7"
+    },
+    "daily.csv": {
+      "rows": 1890,
+      "sha256": "d11f748117ddfbd41cb3f44e60e80c49a75441d02e97ca2b0c1bd2fccbe57382"
+    },
+    "fees.csv": {
+      "rows": 8,
+      "sha256": "fd4c7c51854d86dcd18470ec06cb912ec3bbe40bc939322b5cb6ee827e1e8a2d"
+    },
+    "levels.csv": {
+      "rows": 630,
+      "sha256": "7278d57e64184e2fc3ac0e8b063b6b1547a2f5134dfe6e55f65a046241a9ff97"
+    },
+    "materials.csv": {
+      "rows": 21,
+      "sha256": "1f35144ba797604e9e54096560786d3969579b93b9b96c97d19d8d7aaf398478"
+    },
+    "matrix.csv": {
+      "rows": 336,
+      "sha256": "6a9b27e6e0665086ed5d4bc9effa33f2aacd6acba9eafd883e020490055bc26e"
+    },
+    "paired.csv": {
+      "rows": 630,
+      "sha256": "21ffbbaa517020c9aae4e763fccffd173933b37075b1b8f34c17f9e635b00da5"
+    },
+    "resources.csv": {
+      "rows": 2184,
+      "sha256": "aaca28bbdc5a17bdaf4431d9609157aae6f8685f0d68c24ef27fa23125906d81"
+    },
+    "runs.csv": {
+      "rows": 66,
+      "sha256": "771b60357d1c2183d4e409ecf9ad4c26414d21fb89ee1f9c8f7dc26ea98c7044"
+    },
+    "scenarios.csv": {
+      "rows": 825,
+      "sha256": "b66793c084e425486792b5a568cfdeae204df71b9a743376004244d25e1f48c6"
+    },
+    "seeds.csv": {
+      "rows": 12,
+      "sha256": "c6aa10e2c9ca5a29fdbe5bb3e0f0607f695e03209366a26448677b096d760045"
+    },
+    "sensitivity.csv": {
+      "rows": 33,
+      "sha256": "a51039d4ee09e973112d89fb47cd363d5b89151375f415fa1273aec82a66cc36"
+    },
+    "stress.csv": {
+      "rows": 144,
+      "sha256": "729694844162ef558b6a36b2d218ee01e2740b1722a44d10bcacd8a65af8ee3f"
+    },
+    "vr.csv": {
+      "rows": 36,
+      "sha256": "4792bc5779b777ab34b09cd3ad439b1517f714cb60be81f29bc9933c15dba8fc"
+    }
+  },
+  "inputs_sha256": "73afd4885b15fa1f026a2534a4751a32014ed2b4cf2bbac9968a4c6e9e880eb7",
+  "island_days": 53590,
+  "map": "city_v1",
+  "prices_gram": {
+    "bio_module": 5.7,
+    "biomass": 0.0033,
+    "chips": 0.085,
+    "cooling": 0.0035,
+    "cu": 0.0034,
+    "energy": 0.003,
+    "gateway_code": 5.7,
+    "gold_bill": 6.5,
+    "license_token": 5.5,
+    "logistics": 0.145,
+    "luck_chip": 5.5,
+    "neuro_core": 5.5,
+    "neurocode": 0.11,
+    "nft": 0.135,
+    "profit_ton": 0.125,
+    "quartz": 0.0036,
+    "repair_kits": 0.14,
+    "scrap": 0.0036,
+    "traffic": 0.0039,
+    "vr_experience": 0.135,
+    "war_protocol": 5.5
+  },
+  "seed": 240053,
+  "tax_bp": {
+    "bio_module": 3000,
+    "biomass": 1500,
+    "chips": 2300,
+    "cooling": 1500,
+    "cu": 1500,
+    "energy": 1500,
+    "gateway_code": 3000,
+    "gold_bill": 3000,
+    "license_token": 3000,
+    "logistics": 2300,
+    "luck_chip": 3000,
+    "neuro_core": 3000,
+    "neurocode": 2300,
+    "nft": 2300,
+    "profit_ton": 2300,
+    "quartz": 1500,
+    "repair_kits": 2300,
+    "scrap": 1500,
+    "traffic": 1500,
+    "vr_experience": 2300,
+    "war_protocol": 3000
+  }
+}

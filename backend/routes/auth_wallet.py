@@ -552,6 +552,7 @@ def create_auth_wallet_router(db):
             # the first-run «Choose your language» window is shown until the player picks one
             "language_chosen": bool(user_doc.get("language_chosen", False)),
             "has_graduated_zero": bool(user_doc.get("has_graduated_zero", False)),
+            "zero_trial_used": user_doc.get("zero_trial_claim") is not None,
             "level": user_doc.get("level", 1),
             "xp": user_doc.get("xp", 0),
             "balance_ton": displayed_balance,
@@ -662,11 +663,11 @@ def create_auth_wallet_router(db):
 
         businesses = await db.businesses.find(query, {"_id": 0}).to_list(100)
 
-        # Добавляем информацию о типе бизнеса
+        from business_config import get_consumption_breakdown
         for biz in businesses:
             bt = resolve_business_config(biz.get("business_type")) or {}
             biz["produces"] = bt.get("produces")
-            biz["consumes"] = bt.get("consumes", [])
+            biz["consumes"] = get_consumption_breakdown(biz.get("business_type"), biz.get("level", 1))
             biz["tier"] = bt.get("tier", 1)
 
         return {"businesses": businesses, "total": len(businesses)}

@@ -1,3 +1,4 @@
+import { useMarketPurchase } from '@/lib/useMarketPurchase';
 import { formatErrorDetail } from '@/lib/apiErrors';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -113,6 +114,7 @@ export default function MarketplacePage({ user, refreshBalance, updateBalance })
   const [showBuyModal, setShowBuyModal] = useState(false);
   const [showBuyLandModal, setShowBuyLandModal] = useState(false);
   const [showFilterModal, setShowFilterModal] = useState(false);
+  const buyResource = useMarketPurchase();
   const [selectedListing, setSelectedListing] = useState(null);
   const [selectedLandListing, setSelectedLandListing] = useState(null);
   
@@ -227,18 +229,8 @@ export default function MarketplacePage({ user, refreshBalance, updateBalance })
     if (!selectedListing || buyAmount <= 0) return;
     
     try {
-      const res = await fetch(`${API}/market/buy`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify({
-          listing_id: selectedListing.id,
-          amount: buyAmount
-        })
-      });
-      
+      const res = await buyResource(API, token, selectedListing.id, buyAmount);
+      if (!res) return;
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         const d = err.detail;

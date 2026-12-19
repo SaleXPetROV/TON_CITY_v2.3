@@ -133,8 +133,8 @@ async def process_zero_lease(db) -> dict:
             continue
         if exp <= now:
             try:
-                await _expire_zero_business(db, biz)
-                expired += 1
+                if await _expire_zero_business(db, biz):
+                    expired += 1
             except Exception as e:
                 logger.error(f"process_zero_lease expire failed for {biz.get('id')}: {e}")
             continue
@@ -231,69 +231,44 @@ async def restore_wrongly_seized_zero_leases(db) -> int:
     return restored
 
 
-async def _expire_zero_business(db, biz: dict) -> None:
+async def _expire_zero_business(db, biz: dict) -> bool:
     """Remove an expired level-0 business, free its plot, cancel its lots."""
     business_id = biz.get("id")
     owner = biz.get("owner")
     plot_id = biz.get("plot_id")
-    produces = None
-    try:
-        from business_config import BUSINESSES, BUSINESS_KEY_MAP
-        bt = biz.get("business_type")
-        cfg = BUSINESSES.get(BUSINESS_KEY_MAP.get(bt, bt)) or BUSINESSES.get(bt) or {}
-        produces = cfg.get("produces")
-    except Exception:
-        produces = None
-
+    from core import wallet
+    import zero_business as zb
     user = await _find_owner_user(db, biz)
 
-    # Reclaim the tier-3 lease welcome bonus (if any): the lease ended without the
-    # user buying the business out to level 1, so the +5 TON is taken back from the
-    # bonus balance (or whatever is left if it holds less than 5 TON).
-    try:
-        import zero_business as _zb
-        await _zb.clawback_lease_bonus(db, owner, biz)
-    except Exception as e:
-        logger.error(f"_expire_zero_business clawback failed for {business_id}: {e}")
+    async def expire(session):
+        # A previous sweep or an upgrade may have won after the job read this row.
+        current = await db.businesses.find_one({
+            "id": business_id, "owner": owner, "level": 0, "is_zero_business": True,
+            "expires_at": biz.get("expires_at"),
+        }, session=session)
+        if not current:
+            return False
+        await zb.clawback_lease_bonus(db, owner, current, session=session, reason="expired")
+        await db.land_listings.delete_many({"business_id": business_id, "is_zero_business": True}, session=session)
+        await db.businesses.delete_one({"_id": current["_id"]}, session=session)
+        lots = {"owner": owner, "$or": [{"business_id": business_id}, {"business.id": business_id}]}
+        if plot_id:
+            lots["id"] = plot_id
+        if current.get("zero_owned_plot"):
+            await db.plots.update_one(lots, {"$set": {"is_empty": True}, "$unset": {
+                "business": "", "business_id": "", "listing_id": ""}}, session=session)
+        else:
+            await db.plots.delete_one(lots, session=session)
+        if user:
+            pull = {"businesses_owned": business_id}
+            if plot_id and not current.get("zero_owned_plot"):
+                pull["plots_owned"] = plot_id
+            await db.users.update_one({"id": user["id"]}, {"$pull": pull}, session=session)
+        # A trial has no public output. Market orders belong to personal stock.
+        return True
 
-    # 1) Delist the auto level-0 marketplace lot(s) for this business.
-    await db.land_listings.delete_many({"business_id": business_id})
-
-    # 2) Cancel the owner's active resource sale orders tied to this business /
-    #    the resource it produced — return the reserved resources to the owner.
-    if owner:
-        q = {"seller_id": owner, "status": "active"}
-        or_terms = [{"business_id": business_id}]
-        if produces:
-            or_terms.append({"resource_type": produces})
-        q["$or"] = or_terms
-        async for lot in db.market_listings.find(q, {"_id": 0}):
-            rtype = lot.get("resource_type")
-            amt = lot.get("amount", 0) or 0
-            if user and rtype and amt > 0:
-                await db.users.update_one(
-                    {"$or": [{"id": owner}, {"wallet_address": owner}]},
-                    {"$inc": {f"resources.{rtype}": amt}},
-                )
-            await db.market_listings.update_one(
-                {"id": lot["id"]},
-                {"$set": {"status": "cancelled", "cancelled_at": _now().isoformat(),
-                          "cancelled_reason": "zero_lease_expired"}},
-            )
-
-    # 3) Remove the business and free the plot (cell becomes "Свободно").
-    await db.businesses.delete_one({"id": business_id})
-    if plot_id:
-        await db.plots.delete_one({"id": plot_id})
-    else:
-        await db.plots.delete_many({"business_id": business_id})
-
-    # 4) Drop it from the user's owned-businesses list.
-    if owner:
-        await db.users.update_one(
-            {"$or": [{"id": owner}, {"wallet_address": owner}]},
-            {"$pull": {"businesses_owned": business_id}},
-        )
+    if not await wallet.transact(db, expire):
+        return False
 
     # 5) Notify the former owner (localized, on-screen + Telegram + mini-app link).
     try:
@@ -311,6 +286,7 @@ async def _expire_zero_business(db, biz: dict) -> None:
         logger.error(f"_expire_zero_business notify failed for {business_id}: {e}")
 
     logger.info(f"⏳ zero-lease expired: removed business {business_id}, freed plot {plot_id}")
+    return True
 
 
 # ──────────────────────── 48h market-lot expiry job ─────────────────────────

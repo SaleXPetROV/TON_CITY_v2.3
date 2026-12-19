@@ -18,6 +18,7 @@ Settings: game_settings {type: "tender_reminders"} — admin «Тендеры: �
 from __future__ import annotations
 
 import logging
+from pydantic import BaseModel
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -458,25 +459,24 @@ async def run(db) -> Dict[str, Any]:
     return {"expired": expired, "reminded": reminded, "tenders": tenders}
 
 
+class ReminderPatch(BaseModel):
+    enabled: Optional[bool] = None
+    first_after_h: Optional[float] = None
+    repeat_h: Optional[float] = None
+    expire_h: Optional[float] = None
+
 def create_admin_router(db, get_current_admin):
     """Admin: GET/PUT /api/admin/tender-reminders — the three intervals and the switch."""
     from fastapi import APIRouter, Depends, HTTPException
-    from pydantic import BaseModel
 
     router = APIRouter(prefix="/api/admin/tender-reminders", tags=["admin-tenders"])
-
-    class Patch(BaseModel):
-        enabled: Optional[bool] = None
-        first_after_h: Optional[float] = None
-        repeat_h: Optional[float] = None
-        expire_h: Optional[float] = None
 
     @router.get("")
     async def get_(admin=Depends(get_current_admin)):
         return await get_settings(db)
 
     @router.put("")
-    async def put_(p: Patch, admin=Depends(get_current_admin)):
+    async def put_(p: ReminderPatch, admin=Depends(get_current_admin)):
         patch = {k: v for k, v in p.dict().items() if v is not None}
         for k in ("first_after_h", "repeat_h", "expire_h"):
             if k in patch and not (0.25 <= float(patch[k]) <= 24 * 30):

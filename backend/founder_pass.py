@@ -286,8 +286,9 @@ async def buy(db, user: Dict[str, Any], tier_id: str) -> Dict[str, Any]:
     if not lock.modified_count:
         raise HTTPException(status_code=409, detail="fp_busy")
     try:
-        paid = await db.users.update_one({"id": uid, "balance_ton": {"$gte": price}}, {"$inc": {"balance_ton": -price}})
-        if not paid.modified_count:
+        from core.balance import debit_user_split
+        paid = await debit_user_split(db, {"id": uid}, price, use_bonus=False)
+        if not paid["ok"]:
             u = await db.users.find_one({"id": uid}, {"_id": 0, "balance_ton": 1}) or {}
             bal = round(float(u.get("balance_ton") or 0), 6)
             raise HTTPException(status_code=402, detail={"code": "fp_insufficient", "price": price, "balance": bal,
@@ -431,7 +432,7 @@ def perk_buffs(perks: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def create_founder_pass_router(db, get_current_user, get_current_admin) -> APIRouter:
+def create_founder_pass_router(db, get_current_user, get_current_admin, finance_admin=None) -> APIRouter:
     root = APIRouter()
     r = APIRouter(prefix="/api/founder-pass", tags=["founder-pass"])
     p = APIRouter(prefix="/api/profile", tags=["profile"])
@@ -556,68 +557,15 @@ def create_founder_pass_router(db, get_current_user, get_current_admin) -> APIRo
         return {"ok": True, "holding": doc}
 
     @a.post("/holdings/{hid}/payout")
-    async def adm_payout(hid: str, body: Dict[str, Any], current_user=Depends(get_current_admin)):
-        """A payout to the founder: credited to his REAL balance + «founder_payout» in his history + notification +
-        expense in the platform ledger. A negative amount is a correction (taken back from his real balance)."""
-        amount = round(_num(body.get("amount"), 0), 6)
-        if amount == 0:
-            raise HTTPException(status_code=400, detail="Укажите сумму")
-        h = await db.founder_pass_holdings.find_one({"id": hid}, {"_id": 0})
+    async def adm_payout(hid: str, body: Dict[str, Any], current_user=Depends(finance_admin or get_current_admin)):
+        from core.adjustments import propose
+        if not finance_admin:
+            raise HTTPException(403,"finance_admin_required")
+        h = await db.founder_pass_holdings.find_one({"id":hid,"status":{"$in":list(FOUNDER_HOLD)}})
         if not h:
-            raise HTTPException(status_code=404, detail="Доля не найдена")
-        paid_before = float(h.get("paid_total") or 0)
-        cap = float(h.get("max_payout") or 0)
-        if amount > 0:
-            if h.get("status") not in FOUNDER_HOLD:
-                raise HTTPException(status_code=400, detail="Доля выкуплена или отменена — выплаты по ней не начисляются")
-            left = round(cap - paid_before, 6) if cap > 0 else None
-            if left is not None and amount > left + 1e-9:
-                raise HTTPException(status_code=400, detail=f"Сумма больше остатка до лимита: можно начислить не более {max(0.0, left):g} GRAM")
-        elif -amount > paid_before + 1e-9:
-            raise HTTPException(status_code=400, detail=f"Корректировка больше выплаченного ({paid_before:g} GRAM)")
-        uid = h.get("user_id")
-        note = str(body.get("note") or "")[:300]
-        by = getattr(current_user, "username", "") or getattr(current_user, "email", "") or current_user.id
-        if amount > 0:
-            await db.users.update_one({"id": uid}, {"$inc": {"balance_ton": amount, "total_income": amount}})
-        else:
-            took = await db.users.update_one({"id": uid, "balance_ton": {"$gte": -amount}}, {"$inc": {"balance_ton": amount}})
-            if not took.modified_count:
-                raise HTTPException(status_code=400, detail="На реальном балансе игрока недостаточно средств для корректировки")
-        paid = round(max(0.0, paid_before + amount), 6)
-        upd: Dict[str, Any] = {"paid_total": paid, "updated_at": _now()}
-        if h.get("status") == "active" and cap > 0 and paid >= cap - 1e-9:
-            upd["status"] = "completed"
-        elif h.get("status") == "completed" and paid < cap - 1e-9:
-            upd["status"] = "active"
-        tx_id = _uid()
-        await db.founder_pass_holdings.update_one({"id": hid}, {"$set": upd, "$push": {"payouts": {
-            "amount": amount, "note": note, "at": _now(), "by": by, "tx_id": tx_id}}})
-        desc = (f"Выплата Founder Pass от администрации ({h.get('tier_name')})" if amount > 0
-                else f"Корректировка выплаты Founder Pass администрацией ({h.get('tier_name')})")
-        await db.transactions.insert_one({
-            "id": tx_id, "user_id": uid, "type": "founder_payout", "tx_type": "founder_payout",
-            "amount": amount, "amount_ton": amount, "currency": "TON", "status": "completed",
-            "from_address": "Администрация", "holding_id": hid, "tier_name": h.get("tier_name"),
-            "description": desc + (f" — {note}" if note else ""), "admin": by, "created_at": _now()})
-        try:
-            import ledger
-            if amount > 0:
-                await ledger.record(db, "founder_payout", amount, user_id=uid, ref=hid, note=f"{h.get('tier_name')} — {note}" if note else h.get("tier_name"))
-            else:
-                await ledger.record(db, "founder_payout_back", -amount, user_id=uid, ref=hid, note=note)
-        except Exception as e:
-            logger.warning(f"ledger founder_payout: {e}")
-        if amount > 0:
-            try:
-                from core.notify import notify_user
-                await notify_user(db, uid, "💎 Founder Pass",
-                                  f"Администрация начислила выплату по Founder Pass {h.get('tier_name')}: "
-                                  f"+{amount:g} GRAM на реальный баланс.", type_key="founder_payout", priority="success")
-            except Exception as e:
-                logger.debug(f"founder payout notify: {e}")
-        await sync_investor(db, uid)
-        return {"ok": True, "paid_total": paid, "status": upd.get("status", h.get("status"))}
+            raise HTTPException(404,"holding_missing")
+        return await propose(db,current_user.id,h["user_id"],{"asset":"real","delta":body.get("amount"),
+            "ticket":body.get("ticket"),"reason":body.get("note")},"founder_payout",hid)
 
     @a.post("/holdings/{hid}/status")
     async def adm_hold_status(hid: str, body: Dict[str, Any], current_user=Depends(get_current_admin)):

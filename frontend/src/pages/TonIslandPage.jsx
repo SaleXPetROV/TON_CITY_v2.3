@@ -57,15 +57,15 @@ const getZoneName = (zone, t) => {
 
 // Level-0 (застолблённый) business — localized strings (all 9 project languages).
 const ZERO_I18N = {
-  en: { claimFree: 'Claim for free', locked: 'To buy new businesses, upgrade your business to level 1', lv0: 'Lv.0', buyBtn: 'Buy', ownerLabel: 'Owner', claimed: 'Business claimed (Lv.0)! ⚠️ Until you upgrade it to level 1, other players can buy it from the marketplace at any time. Resource-sale income goes only to your BONUS balance.', bought: 'Business purchased!' },
-  ru: { claimFree: 'Занять бесплатно', locked: 'Для покупки новых бизнесов прокачайте свой бизнес до уровня 1', lv0: 'Ур.0', buyBtn: 'Купить', ownerLabel: 'Владелец', claimed: 'Бизнес застолблён (Ур.0)! ⚠️ Пока вы не прокачаете его до 1 уровня, другие игроки могут выкупить его на Маркетплейсе в любой момент. Доход с продажи ресурсов идёт только на БОНУСНЫЙ баланс.', bought: 'Бизнес куплен!' },
-  es: { claimFree: 'Ocupar gratis', locked: 'Para comprar nuevos negocios, mejora tu negocio al nivel 1', lv0: 'Nv.0', buyBtn: 'Comprar', ownerLabel: 'Propietario', claimed: '¡Negocio reclamado (Nv.0)! ⚠️ Hasta que lo mejores al nivel 1, otros jugadores pueden comprarlo en el Mercado en cualquier momento. Los ingresos por venta de recursos van solo a tu saldo de BONO.', bought: '¡Negocio comprado!' },
-  zh: { claimFree: '免费领取', locked: '要购买新企业，请先将您的企业升级到1级', lv0: '0级', buyBtn: '购买', ownerLabel: '所有者', claimed: '已认领企业（0级）！⚠️ 在您升级到1级之前，其他玩家随时可以在市场上购买它。资源销售收入仅计入您的奖金余额。', bought: '企业已购买！' },
-  fr: { claimFree: 'Occuper gratuitement', locked: 'Pour acheter de nouvelles entreprises, améliorez votre entreprise au niveau 1', lv0: 'Niv.0', buyBtn: 'Acheter', ownerLabel: 'Propriétaire', claimed: 'Entreprise réclamée (Niv.0) ! ⚠️ Tant que vous ne l\'améliorez pas au niveau 1, d\'autres joueurs peuvent l\'acheter sur le Marché à tout moment. Les revenus de vente de ressources vont uniquement sur votre solde BONUS.', bought: 'Entreprise achetée !' },
-  de: { claimFree: 'Kostenlos übernehmen', locked: 'Um neue Unternehmen zu kaufen, bringe dein Unternehmen auf Stufe 1', lv0: 'St.0', buyBtn: 'Kaufen', ownerLabel: 'Besitzer', claimed: 'Unternehmen beansprucht (St.0)! ⚠️ Bis du es auf Stufe 1 bringst, können andere Spieler es jederzeit auf dem Marktplatz kaufen. Einnahmen aus Ressourcenverkäufen gehen nur auf dein BONUS-Guthaben.', bought: 'Unternehmen gekauft!' },
-  ja: { claimFree: '無料で取得', locked: '新しいビジネスを購入するには、ビジネスをレベル1にアップグレードしてください', lv0: 'Lv.0', buyBtn: '購入', ownerLabel: 'オーナー', claimed: 'ビジネスを取得（Lv.0）！⚠️ レベル1にアップグレードするまで、他のプレイヤーがマーケットでいつでも購入できます。資源売却の収入はボーナス残高にのみ入ります。', bought: 'ビジネスを購入しました！' },
-  ko: { claimFree: '무료로 차지하기', locked: '새 비즈니스를 구매하려면 비즈니스를 레벨 1로 업그레이드하세요', lv0: 'Lv.0', buyBtn: '구매', ownerLabel: '소유자', claimed: '비즈니스 선점 (Lv.0)! ⚠️ 레벨 1로 업그레이드하기 전까지 다른 플레이어가 마켓에서 언제든지 구매할 수 있습니다. 자원 판매 수익은 보너스 잔액으로만 들어갑니다.', bought: '비즈니스를 구매했습니다!' },
-  id: { claimFree: 'Ambil gratis', locked: 'Untuk membeli bisnis baru, tingkatkan bisnis Anda ke level 1', lv0: 'Lv.0', buyBtn: 'Beli', ownerLabel: 'Pemilik', claimed: 'Bisnis diklaim (Lv.0)! ⚠️ Sampai Anda meningkatkannya ke level 1, pemain lain dapat membelinya di Marketplace kapan saja. Pendapatan penjualan sumber daya hanya masuk ke saldo BONUS Anda.', bought: 'Bisnis dibeli!' },
+  en: { claimFree: 'Claim for free', locked: 'To buy new businesses, upgrade your business to level 1', lv0: 'Lv.0', buyBtn: 'Buy', ownerLabel: 'Owner', claimed: 'Trial only. Inputs and output stay with the business. Other players may buy it until you upgrade to level 1.', bought: 'Business purchased!' },
+  ru: { claimFree: 'Занять бесплатно', locked: 'Для покупки новых бизнесов прокачайте свой бизнес до уровня 1', lv0: 'Ур.0', buyBtn: 'Купить', ownerLabel: 'Владелец', claimed: 'Учебный режим. Сырьё и продукция остаются у бизнеса. До улучшения до уровня 1 его могут выкупить другие игроки.', bought: 'Бизнес куплен!' },
+  es: { claimFree: 'Ocupar gratis', locked: 'Para comprar nuevos negocios, mejora tu negocio al nivel 1', lv0: 'Nv.0', buyBtn: 'Comprar', ownerLabel: 'Propietario', claimed: 'Prueba. Materiales y productos quedan en el negocio. Hasta el nivel 1, otros pueden comprarlo.', bought: '¡Negocio comprado!' },
+  zh: { claimFree: '免费领取', locked: '要购买新企业，请先将您的企业升级到1级', lv0: '0级', buyBtn: '购买', ownerLabel: '所有者', claimed: '试用模式。原料及产品仅供该企业使用。升至1级前，其他玩家可购买该企业。', bought: '企业已购买！' },
+  fr: { claimFree: 'Occuper gratuitement', locked: 'Pour acheter de nouvelles entreprises, améliorez votre entreprise au niveau 1', lv0: 'Niv.0', buyBtn: 'Acheter', ownerLabel: 'Propriétaire', claimed: 'Essai. Les ressources et produits restent dans cette entreprise. Avant le niveau 1, les autres peuvent la racheter.', bought: 'Entreprise achetée !' },
+  de: { claimFree: 'Kostenlos übernehmen', locked: 'Um neue Unternehmen zu kaufen, bringe dein Unternehmen auf Stufe 1', lv0: 'St.0', buyBtn: 'Kaufen', ownerLabel: 'Besitzer', claimed: 'Testbetrieb. Materialien und Produkte bleiben im Betrieb. Bis Stufe 1 können andere ihn kaufen.', bought: 'Unternehmen gekauft!' },
+  ja: { claimFree: '無料で取得', locked: '新しいビジネスを購入するには、ビジネスをレベル1にアップグレードしてください', lv0: 'Lv.0', buyBtn: '購入', ownerLabel: 'オーナー', claimed: '体験中の原料と製品はこの事業専用です。レベル1になるまでは他のプレイヤーが購入できます。', bought: 'ビジネスを購入しました！' },
+  ko: { claimFree: '무료로 차지하기', locked: '새 비즈니스를 구매하려면 비즈니스를 레벨 1로 업그레이드하세요', lv0: 'Lv.0', buyBtn: '구매', ownerLabel: '소유자', claimed: '체험 원료와 제품은 해당 사업체 전용입니다. 레벨 1 전까지 다른 플레이어가 구매할 수 있습니다.', bought: '비즈니스를 구매했습니다!' },
+  id: { claimFree: 'Ambil gratis', locked: 'Untuk membeli bisnis baru, tingkatkan bisnis Anda ke level 1', lv0: 'Lv.0', buyBtn: 'Beli', ownerLabel: 'Pemilik', claimed: 'Mode latihan. Bahan dan produk tetap di bisnis ini. Sebelum level 1, pemain lain dapat membelinya.', bought: 'Bisnis dibeli!' },
 };
 
 
@@ -995,7 +995,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
       // a player with a level-0 business must upgrade first, others pay the normal price
       const list = data.businesses || [];
       const u = userRef.current || {};
-      const viewer = list.length === 0 ? (u.has_graduated_zero ? 'level1' : 'newbie')
+      const viewer = list.length === 0 ? (u.has_graduated_zero || u.zero_trial_used ? 'level1' : 'newbie')
         : list.every((b) => (b.level || 0) === 0) ? 'zero' : 'level1';
       mapStore.dispatch({ type: 'SET_VIEWER', viewer });
     } catch (e) {
@@ -1421,6 +1421,13 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   // top-up from LandPurchaseTopUpModal. Accepts an explicit cell so the flow is
   // resilient to `selectedCell` being reset by re-renders during the top-up.
   // Throws on failure so callers can react.
+  const trialAvailable = myBusinessesList.length === 0 && !user?.has_graduated_zero && !user?.zero_trial_used;
+  const isFreeCell = (cell) => {
+    const type = cell?.pre_business || cell?.business?.type;
+    return trialAvailable && !!type && !cell?.is_empty &&
+      Number(cell.business_tier || cell.business?.tier || businessTypes[type]?.tier) === 1;
+  };
+  const freeBuild = (type) => trialAvailable && Number(businessTypes[type]?.tier) === 1;
   const executePurchase = async (cellArg) => {
     const targetCell = cellArg || selectedCell;
     if (!targetCell || !token) return;
@@ -1428,7 +1435,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
     const cellX = targetCell.q !== undefined ? targetCell.q : targetCell.x;
     const cellY = targetCell.r !== undefined ? targetCell.r : targetCell.y;
 
-    const res = await fetch(`${API}/island/buy/${cellX}/${cellY}`, {
+    const res = await fetch(`${API}/island/buy/${cellX}/${cellY}?purchase_mode=${isFreeCell(targetCell) ? 'trial' : 'paid'}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` }
     });
@@ -1516,7 +1523,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
     }
     // Level-0 (застолблённый) claim is FREE (price 0): a brand-new user with a
     // low/zero balance must be able to claim regardless of the cell's map price.
-    const canStakeZero = (myBusinessesList?.length || 0) === 0 && !user?.has_graduated_zero && !!(selectedCell?.pre_business || selectedCell?.business?.type);
+    const canStakeZero = isFreeCell(selectedCell);
     if (canStakeZero) {
       handlePurchase();
       return;
@@ -1579,6 +1586,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
         },
         body: JSON.stringify({
           business_type: selectedBusinessType,
+          purchase_mode: freeBuild(selectedBusinessType) ? 'trial' : 'paid',
           patron_id: selectedPatron === 'none' ? null : (selectedPatron || null)
         })
       });
@@ -1610,9 +1618,10 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
           ...selectedCell,
           building: {
             type: selectedBusinessType,
-            level: 1,
+            level: data.business?.level ?? 1,
+            is_zero_business: !!data.is_zero_business,
             tier: bizConfig?.tier || 1,
-            is_active: true,
+            is_active: !data.is_zero_business,
             isPreview: false,
             // Resolve the skin immediately so the map shows the business sprite
             // right away instead of briefly flashing the owner avatar.
@@ -2288,7 +2297,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
                   return (
                   <div className="mt-2 pt-2 border-t border-white/20">
                     {(() => {
-                      const canStakeZero = (myBusinessesList?.length || 0) === 0 && !user?.has_graduated_zero && !!(selectedCell.pre_business || selectedCell.business?.type);
+                      const canStakeZero = isFreeCell(selectedCell);
                       return (
                         <>
                         <div className="flex justify-between text-xs mb-3">
@@ -2304,6 +2313,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
                              forever it must be upgraded to level 1 (paid from the real balance). */
                           <div className="mb-3 rounded-lg border border-yellow-400/40 bg-yellow-500/10 px-2.5 py-2 text-[11px] leading-snug text-yellow-100"
                             data-testid="zero-stake-warning">
+                            {ZERO_I18N[lang]?.claimed || ZERO_I18N.en.claimed}<br />
                             ⚠️ {(t('zeroClaimWarning') || '').replace('{price}', `${formatCity(selectedCell.price_city || 0)} $CITY`)}
                           </div>
                         )}
@@ -2356,7 +2366,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
                         >
                           {isPurchasing ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <Coins className="w-4 h-4 mr-2" />}
                           {/* the City's free 3-day lease of a level-0 business: «Занять бесплатно», not «Купить» */}
-                          {((myBusinessesList?.length || 0) === 0 && !user?.has_graduated_zero && !!(selectedCell.pre_business || selectedCell.business?.type))
+                          {(isFreeCell(selectedCell))
                             ? (ZERO_I18N[lang]?.claimFree || ZERO_I18N.en.claimFree) : t('buy')}
                         </Button>
                       ) : tutorial?.active ? (
@@ -2475,7 +2485,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
                           {displayName}
                         </div>
                         <div className="text-xs text-text-muted">
-                          {config.base_cost_ton || config.cost || '?'} GRAM • {t('producesColon')} {producesName}
+                          {freeBuild(type) ? 0 : config.price_ton || config.base_cost_ton || config.cost || '?'} GRAM • {t('producesColon')} {producesName}
                         </div>
                       </div>
                       <Badge className={TIER_STYLES[config.tier] || TIER_STYLES[1]}>
@@ -2488,6 +2498,9 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
             </div>
           
           {/* Show patron selection only for tier 1-2 businesses (not tier 3 large businesses) */}
+          {selectedBusinessType && freeBuild(selectedBusinessType) && (
+            <p className="text-sm text-amber-200">{ZERO_I18N[lang]?.claimed || ZERO_I18N.en.claimed}</p>
+          )}
           {selectedBusinessType && patrons.length > 0 && businessTypes[selectedBusinessType]?.tier !== 3 && (
             <div className="flex-shrink-0 space-y-2 pt-2 border-t border-white/10">
               <label className="text-sm text-text-muted">{t('selectPatronLabel')}</label>

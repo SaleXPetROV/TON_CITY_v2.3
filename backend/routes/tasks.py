@@ -68,6 +68,51 @@ def _effective_ad_payout(sub: dict, task: dict) -> int:
         return max(0, int(sub["payout_city"]))
     return max(0, int((task or {}).get("reward_city", 0) or 0))
 
+from core import atomic, wallet
+
+
+async def task_claim(db, uid, task, reason, grant=None, story=False):
+    """Claim the one-off task, check live inventory and grant in a single transaction."""
+    tid = task["id"]
+    async def work(store, op):
+        if await store.task_completions.find_one({"task_id":tid,"user_id":uid}):
+            return {"status":"completed"}
+        player = await store.users.find_one({"id":uid})
+        if not player:
+            raise HTTPException(404,"player_missing")
+        if story:
+            guard = await store.user_task_status.update_one(
+                {"user_id":uid,"task_id":tid,"status":{"$in":["pending_check","ready_to_claim"]},
+                 "reward_claimed":{"$ne":True},"check_available_at":{"$lte":wallet.utc()}},
+                {"$set":{"status":"completed","reward_claimed":True,"updated_at":wallet.utc()}})
+            if not guard.modified_count:
+                raise HTTPException(409,"story_not_ready")
+        if grant and task.get("reward_resources"):
+            from core import warehouse
+            from core.money import number
+            from business_config import RESOURCE_TYPES
+            resources = task["reward_resources"]
+            if any(k not in RESOURCE_TYPES or number(v) != int(number(v)) for k,v in resources.items()):
+                raise HTTPException(409,"invalid_task_resources")
+            fit = await warehouse.fits(store, player, resources)
+            if not fit["ok"]:
+                raise HTTPException(409,{"code":"warehouse_full","need":fit["need"],"free":fit["free"],
+                    "message":_msg(player.get("language") or "en","warehouse_full",need=fit["need"],free=fit["free"])})
+        await store.task_completions.insert_one({"_id":op,"id":op,"period_id":"once","user_id":uid,
+            "task_id":tid,"completed_at":wallet.utc()})
+        reward = int(task.get("reward_city") or 0)
+        if grant:
+            summary = await grant(store, player, task, reason)
+            for resource, count in summary["resources"].items():
+                await store.resource_transactions.insert_one({"_id":wallet.key("task_item",op,resource),
+                    "user_id":uid,"type":"task_reward","operation_id":op,"resource_type":resource,
+                    "amount":count,"created_at":wallet.utc()})
+            return {"status":"completed","rewards":summary,"reward_city":reward}
+        await credit_task_reward_bonus(store,uid,reward,reason)
+        return {"status":"completed","reward_city":reward}
+    return await atomic.once(db,"task",uid,tid,{},work)
+
+
 async def credit_task_reward_bonus(db, uid: str, reward_city: float, reason: str, tx_type: str = "task_reward") -> None:
     """Every task / daily-login reward goes to the BONUS balance.
 
@@ -100,6 +145,8 @@ async def credit_task_reward_bonus(db, uid: str, reward_city: float, reason: str
             "created_at": now, "completed_at": now,
         })
     except Exception as e:
+        if atomic.active():
+            raise
         logger.warning(f"task reward tx log failed: {e}")
 
 
@@ -575,27 +622,16 @@ async def process_expired_story_tasks(db) -> int:
         tid = st.get("task_id")
         if not uid or not tid:
             continue
-        # Atomic claim: only ONE tick may flip this doc to completed.
-        res = await db.user_task_status.update_one(
-            {"user_id": uid, "task_id": tid,
-             "status": {"$in": ["pending_check", "ready_to_claim"]},
-             "reward_claimed": {"$ne": True}},
-            {"$set": {"status": "completed", "reward_claimed": True,
-                      "auto_credited": True, "updated_at": now_iso}},
-        )
-        if res.modified_count == 0:
+        task = await db.tasks.find_one({"id":tid},{"_id":0})
+        if not task or task.get("action_type") not in STORY_TYPES:
             continue
-        task = await db.tasks.find_one({"id": tid}, {"_id": 0})
-        if not task:
+        reward = int(task.get("reward_city",0) or 0)
+        try:
+            await task_claim(db,uid,task,"Task reward (auto)",story=True)
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
             continue
-        reward = int(task.get("reward_city", 0) or 0)
-        if not await db.task_completions.find_one({"task_id": tid, "user_id": uid}):
-            await db.task_completions.insert_one({
-                "id": str(uuid.uuid4()), "task_id": tid, "user_id": uid,
-                "completed_at": now_iso,
-            })
-        if reward > 0:
-            await credit_task_reward_bonus(db, uid, reward, "Task reward (auto)")
         try:
             user_doc = await db.users.find_one({"id": uid}, {"_id": 0})
             if user_doc:
@@ -752,7 +788,7 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         """Credit a task / daily reward to the BONUS balance (non-withdrawable)."""
         await credit_task_reward_bonus(db, user_doc.get("id"), reward_city, reason)
 
-    async def _grant_rewards(user_doc: dict, task: dict, reason: str) -> dict:
+    async def _grant_rewards(db, user_doc: dict, task: dict, reason: str) -> dict:
         """Grant ALL rewards attached to a task: $CITY coins + warehouse
         resources + skins. Returns a summary of what was credited.
 
@@ -771,7 +807,7 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         # 1) Coins ($CITY)
         reward_city = int(task.get("reward_city", 0) or 0)
         if reward_city > 0:
-            await _credit_reward(user_doc, reward_city, reason)
+            await credit_task_reward_bonus(db, uid, reward_city, reason)
             summary["reward_city"] = reward_city
 
         # 2) Warehouse resources
@@ -915,21 +951,10 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         lang = user_doc.get("language") or "en"
         if await db.task_completions.find_one({"task_id": task.get("id"), "user_id": uid}):
             return {"status": "completed"}
-        # Resources of the reward must fit into the warehouse — it never goes over its capacity. The quest stays
-        # open: the player frees some space and claims again.
-        _res_reward = {k: v for k, v in (task.get("reward_resources") or {}).items() if v}
-        if _res_reward:
-            from core import warehouse as _wh
-            _fit = await _wh.fits(db, user_doc, _res_reward)
-            if not _fit["ok"]:
-                raise HTTPException(status_code=409, detail=_msg(lang, "warehouse_full", need=_fit["need"], free=_fit["free"]))
-        await db.task_completions.insert_one({
-            "id": str(uuid.uuid4()),
-            "task_id": task.get("id"),
-            "user_id": uid,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
-        })
-        rewards = await _grant_rewards(user_doc, task, "Quest reward")
+        result = await task_claim(db,uid,task,"Quest reward",_grant_rewards)
+        if not result.get("rewards"):
+            return result
+        rewards = result["rewards"]
         # Append the translated reward text to the completion notification.
         msg = _msg(lang, "quest_completed")
         reward_text = await _localized_reward_text(task, lang)
@@ -1278,13 +1303,7 @@ def create_tasks_router(db, get_current_user, get_admin_user):
             raise HTTPException(status_code=503, detail=_msg(lang, "verify_unavailable"))
         if len(res.get("boosts") or []) > 0:
             reward = int(task.get("reward_city", 0) or 0)
-            await db.task_completions.insert_one({
-                "id": str(uuid.uuid4()),
-                "task_id": task.get("id"),
-                "user_id": uid,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
-            })
-            await _credit_reward(user_doc, reward, "Channel boost reward")
+            await task_claim(db,uid,task,"Channel boost reward")
             await _notify(user_doc, "GRAM City", _msg(lang, "completed", reward=reward))
             return {"success": True, "status": "completed", "reward_city": reward, "message": _msg(lang, "boost_success")}
         return {"success": False, "status": "pending", "message": _msg(lang, "boost_not_found")}
@@ -1468,15 +1487,9 @@ def create_tasks_router(db, get_current_user, get_admin_user):
                 await _do_partner_verify(user_doc, task)
             # local quests are trust-based → accept immediately
             return await _complete_quest(user_doc, task)
-        # TRUST_TYPES → accept immediately
-
-        await db.task_completions.insert_one({
-            "id": str(uuid.uuid4()),
-            "task_id": task_id,
-            "user_id": uid,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
-        })
-        await _credit_reward(user_doc, reward, "Task reward")
+        if at not in TRUST_TYPES | BOT_VERIFIED_TYPES | REFERRAL_TYPES:
+            raise HTTPException(400,"unsupported_task")
+        await task_claim(db,uid,task,"Task reward")
         await _notify(user_doc, "GRAM City", _msg(lang, "completed", reward=reward))
         return {"status": "completed", "reward_city": reward}
 
@@ -1598,21 +1611,8 @@ def create_tasks_router(db, get_current_user, get_admin_user):
             return {"success": True, "status": "completed", "message": _msg(lang, "boost_success")}
         if sr["status"] != "ready_to_claim":
             raise HTTPException(status_code=400, detail=_msg(lang, "story_not_ready"))
-        # Atomic guard against a double-claim race.
-        res = await db.user_task_status.update_one(
-            {"user_id": uid, "task_id": task_id, "status": {"$ne": "completed"}, "reward_claimed": {"$ne": True}},
-            {"$set": {"status": "completed", "reward_claimed": True, "updated_at": datetime.now(timezone.utc).isoformat()}},
-        )
-        if res.modified_count == 0:
-            return {"success": True, "status": "completed", "message": _msg(lang, "boost_success")}
-        reward = int(task.get("reward_city", 0) or 0)
-        await db.task_completions.insert_one({
-            "id": str(uuid.uuid4()),
-            "task_id": task_id,
-            "user_id": uid,
-            "completed_at": datetime.now(timezone.utc).isoformat(),
-        })
-        await _credit_reward(user_doc, reward, "Repost story reward")
+        reward = int(task.get("reward_city",0) or 0)
+        await task_claim(db,uid,task,"Repost story reward",story=True)
         await _notify(user_doc, "GRAM City", _msg(lang, "completed", reward=reward))
         return {"success": True, "status": "completed", "reward_city": reward, "message": _msg(lang, "boost_success")}
 
@@ -1712,24 +1712,29 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         # Atomic: only one request per day can pass (double-click / parallel
         # requests used to pay the daily reward twice), and shields are only
         # spent if the player still has them.
-        _flt = {"id": uid, "daily_last_claim": {"$ne": today}}
+        _flt = {"id": uid, "daily_last_claim": last}
         _upd = {"$set": {"daily_streak": new_day, "daily_last_claim": today}}
         if shield_use:
             _flt["streak_shields"] = {"$gte": shield_use}
             _upd["$inc"] = {"streak_shields": -shield_use}
-        _res = await db.users.update_one(_flt, _upd)
-        if _res.modified_count == 0:
-            raise HTTPException(status_code=409, detail="Already claimed today")
-        await _credit_reward(user_doc, reward, "Daily login reward")
-        await _notify(user_doc, "GRAM City", _msg(lang, "daily_claimed", reward=reward, day=new_day))
-        try:   # leagues: a streak day = activity points
+        def activity():
             import leagues
             import city_pass
             leagues.activity_bg(uid, "streak_day", 1)
             city_pass.xp_bg(uid, "streak_day", 1)
-        except Exception:
-            pass
-        return {"status": "claimed", "day": new_day, "reward_city": reward, "shields_used": shield_use}
+
+        async def daily(store, op):
+            if msk_today().isoformat() != today:
+                raise HTTPException(409, "game_day_changed")
+            changed = await store.users.update_one(_flt, _upd)
+            if not changed.modified_count:
+                raise HTTPException(409, "daily_state_changed")
+            await credit_task_reward_bonus(store, uid, reward, "Daily login reward")
+            atomic.later(activity)
+            atomic.later(_notify, user_doc, "GRAM City", _msg(lang, "daily_claimed", reward=reward, day=new_day))
+            return {"status": "claimed", "day": new_day, "reward_city": reward, "shields_used": shield_use}
+
+        return await atomic.once(db, "task_daily", uid, today, {}, daily)
 
     @user_router.get("/skins/my")
     async def my_skins(current_user=Depends(get_current_user)):

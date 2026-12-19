@@ -100,3 +100,7 @@ frontend/node_modules/.cache/default-development/10.pack
 frontend/node_modules/.cache/default-development/4.pack
 frontend/node_modules/.cache/default-development/9.pack
 art/raw/
+
+# Public configuration templates contain no credentials.
+!/.env.example
+!/backend/.env.example

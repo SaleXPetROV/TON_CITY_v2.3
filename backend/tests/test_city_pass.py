@@ -232,7 +232,7 @@ def test_auto_shift_waits_without_inputs_and_starts_when_they_arrive(monkeypatch
         # the real tick runs once a minute; let a minute pass for the test
         await db.businesses.update_one({"id": "b1"}, {"$set": {
             "last_tick": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=5)).isoformat()}})
-        await bt.economic_tick()
+        await bt.economic_tick(now=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1))
         b = await db.businesses.find_one({"id": "b1"})
         assert dt.datetime.fromisoformat(b["shift_ends_at"]) > now and b["is_active"] is True
         assert b.get("auto_wait_reason") is None

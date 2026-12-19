@@ -74,13 +74,42 @@ class TestRngSecrets:
         code = generate_verification_code()
         assert len(code) == 6 and code.isdigit()
 
-    def test_background_tasks_crit_and_free_cycle_use_systemrandom(self):
-        src = (ROOT / "background_tasks.py").read_text()
-        # both branches switched to secrets.SystemRandom
-        assert "secrets" in src and "SystemRandom" in src, \
-            "background_tasks must use secrets.SystemRandom in RNG-sensitive branches"
-        # crit-hit + free-cycle-chance are the two blocks we care about
-        assert src.count("SystemRandom") >= 2, "expected SystemRandom used at least twice"
+    def test_background_tasks_crit_and_free_cycle_use_systemrandom(self, monkeypatch):
+        """One CSPRNG seed per run. Replay the independent rolls after a crash."""
+        import asyncio
+        import hmac
+        from datetime import datetime, timezone
+        from decimal import Decimal
+        from mongomock_motor import AsyncMongoMockClient
+        from core import production as p, production_tick as tick
+
+        async def verify():
+            db = AsyncMongoMockClient()["test_gram_production_draws"]
+            now = datetime.now(timezone.utc)
+            period = int(now.timestamp()) // 60
+            generated = []
+            original = tick.secrets.token_hex
+
+            def generate(size):
+                generated.append(size)
+                return original(size)
+
+            monkeypatch.setattr(tick.secrets, "token_hex", generate)
+            await tick.acquire(db, "worker1")
+            first, _ = await tick._start(db, period, now, "worker1")
+            await db.production_locks.update_one({}, {"$set": {"token": None}})
+            await tick.acquire(db, "worker2")
+            resumed, _ = await tick._start(db, period, now, "worker2")
+            assert generated == [32] and resumed["seed"] == first["seed"]
+            fx = p.Effects(crit=Decimal(".5"), free=Decimal(".5"))
+            for i in range(32):
+                def rolled(kind):
+                    digest = hmac.digest(first["seed"].encode(), f"{kind}:biz{i}".encode(), "sha256")
+                    return digest[0] < 128
+                expected = (2 if rolled("crit") else 1, 0 if rolled("free") else 1, Decimal(".5"))
+                for run in (first, resumed):
+                    assert p.modifiers(fx, run["seed"], f"biz{i}", capped=False) == expected
+        asyncio.run(verify())
 
 
 # ===================== F30 : legacy test files moved =====================

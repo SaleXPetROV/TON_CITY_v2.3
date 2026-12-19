@@ -189,7 +189,7 @@ def test_full_warehouse_claim_gives_nothing():
     assert not b.get("lease_ton_bonus")
 
 
-def test_free_warehouse_claim_gives_the_bonus_and_clawback_takes_the_whole_bonus_balance():
+def test_t3_trial_never_credits_or_confiscates_the_personal_bonus():
     import zero_business as zb
 
     async def go():
@@ -204,9 +204,9 @@ def test_free_warehouse_claim_gives_the_bonus_and_clawback_takes_the_whole_bonus
         u2 = await db.users.find_one({"id": "u1"}, {"_id": 0})
         return u, b, took, u2
     u, b, took, u2 = run(go())
-    assert float(u["bonus_balance"]) == 3 + zb.LEASE_TON_BONUS
-    assert float(b["lease_ton_bonus"]) == zb.LEASE_TON_BONUS
-    assert took == 3 + zb.LEASE_TON_BONUS and float(u2["bonus_balance"]) == 0
+    assert float(u["bonus_balance"]) == 3
+    assert not b.get("lease_ton_bonus")
+    assert took == 0 and float(u2["bonus_balance"]) == 3
 
 
 def test_run_takes_10_percent_of_all_the_goods_and_keeps_tier3(monkeypatch):

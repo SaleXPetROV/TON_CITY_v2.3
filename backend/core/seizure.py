@@ -49,6 +49,8 @@ def credit_in_default(credit: dict, now=None) -> bool:
     now = now or datetime.now(timezone.utc)
     if since > now - timedelta(days=CREDIT_DEFAULT_GRACE_DAYS):
         return False
+    if credit.get("contract_version") == 2:
+        return True  # Full cure changes the status inside the payment transaction.
     last = _parse_iso(credit.get("last_payment"))
     return not (last and last > since)
 
@@ -63,9 +65,19 @@ def credit_payment_clears_overdue(credit: dict, new_remaining: float) -> dict:
 async def seize_credit_collateral(db, credit: dict) -> dict:
     """Seize the collateral of a defaulted credit: GRAM CITY lists it (seize_business), the credit becomes
     «defaulted» and keeps its debt — the sale repays it first, the rest goes to the former owner."""
+    from core import atomic
+    return await atomic.run(db, lambda store: _seize_overdue(store, credit["id"]))
+
+
+async def _seize_overdue(db, credit_id):
+    credit = await db.credits.find_one({"id":credit_id})
+    if not credit or not credit_in_default(credit):
+        return None
     biz = await db.businesses.find_one(
         {"id": credit.get("collateral_business_id"), "is_seized": {"$ne": True}}, {"_id": 0})
     if not biz:
+        return None
+    if biz.get("owner") not in {credit.get("borrower_id"),credit.get("borrower_wallet")} or not biz.get("owner"):
         return None
     listing = await seize_business(db, biz, "credit_default")
     if listing:
@@ -300,7 +312,11 @@ async def seize_business(db, business: dict, reason: str) -> dict:
     # Уведомляем бывшего владельца о реальном изъятии с указанием причины
     # (только credit_default / durability_zero — задача пользователя).
     try:
-        await _notify_seizure(db, former_owner, business, reason, price)
+        from core import atomic
+        if atomic.active():
+            atomic.later(_notify_seizure, db, former_owner, business, reason, price)
+        else:
+            await _notify_seizure(db, former_owner, business, reason, price)
     except Exception as e:
         logger.error(f"seize_business notify failed for {business_id}: {e}")
 

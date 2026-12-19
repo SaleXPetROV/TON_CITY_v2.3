@@ -6,7 +6,7 @@ REAL part of the money a player spends or receives (what was paid with the bonus
     • market_buy  — buying resources on the market (from players and from the City), the real part of the price;
     • market_sell — selling resources to PLAYERS (the real part the buyer paid; selling to the City gives nothing —
                     the City pays with real money, the project loses on it); deals between accounts of one device
-                    give nothing to either side; deals between two players count without a limit (owner, 6 Dec 2026);
+                    give nothing to either side; cycles are excluded and each player counterparty is capped at 10%;
     • repair, business_upgrade, land, delivery_speedup, arcade_record — the real part of what was paid (from the
       platform ledger, ledger.record → on_ledger). Building a business, City Pass Premium and creating an alliance
       give no points (owner, 6 Dec 2026) — their charges still go to the pool like every other charge.
@@ -20,9 +20,7 @@ Prizes: tiers of places → % of the pool per place (to the MAIN, real balance �
 «season_prize» expense) and a skin (skin_perks.grant: the skin belongs to the player). A place needs `min_points`;
 the prize is the place's whole share, never cut to what the player spent (owner, 6 Dec 2026). The admin watches the standings during the
 season (can exclude a player). The switch «Сезон включён» turns counting and the season page on and off.
-At the end time (`ends_at`, to the second) run_auto_finish counts the results and gives the prizes by itself
-(`auto_payout`, on by default) and every winner gets a notification in his language; without it the admin
-presses «Выплатить». Either way each prize is given once.
+Payout requires manual approval of the final ranking, even when automatic execution is enabled.
 """
 from __future__ import annotations
 
@@ -38,6 +36,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from core.bg import spawn_bg
+from core import season_market
+from core.wallet import digest
 from core.dtutils import to_aware
 from core.timeutil import MSK
 
@@ -257,6 +257,8 @@ async def _inc(db, sid: str, uid: str, pts: float, source: str, real_ton: float)
 async def add_points(db, user_ref: Any, source: str, real_ton: float, key: str,
                      season: Optional[Dict[str, Any]] = None) -> float:
     """Points for one counted action (idempotent by `key`). Returns the points given."""
+    if source in ("market_buy", "market_sell"):
+        return 0.0  # trading scores only come from the settlement journal
     s = season or await active_season(db)
     if not s:
         return 0.0
@@ -286,25 +288,11 @@ async def _linked(db, a: str, b: str) -> bool:
         return False
 
 
-async def on_market(db, tx_id: str, buyer_ref: Any, seller_ref: Any, total_cost: float, from_real: Any) -> None:
-    """A market deal (server._settle_market_purchase): the buyer gets market_buy, a player seller market_sell — from
-    the part the buyer paid with real money. One person on both sides (one account / one device): nothing."""
-    s = await active_season(db)
-    if not s or not tx_id:
+async def on_market(db, tx):
+    """Attach scoring evidence to a server receipt. No balance or points are changed here."""
+    if tx.get("tx_type") != "market_purchase" or tx.get("status") != "completed":
         return
-    try:
-        real = min(float(total_cost or 0), float(total_cost if from_real is None else from_real))
-    except (TypeError, ValueError):
-        return
-    if real <= 0:
-        return
-    b, sl = await _user(db, buyer_ref), await _user(db, seller_ref)
-    if b and sl and (b["id"] == sl["id"] or await _linked(db, b["id"], sl["id"])):
-        return
-    if b:
-        await add_points(db, b["id"], "market_buy", real, f"tx:{tx_id}:buy", s)
-    if sl:
-        await add_points(db, sl["id"], "market_sell", real, f"tx:{tx_id}:sell", s)
+    await season_market.snapshot(db, await active_season(db, fresh=True), tx)
 
 
 async def on_ledger(db, entry: Dict[str, Any]) -> None:
@@ -320,11 +308,6 @@ async def on_ledger(db, entry: Dict[str, Any]) -> None:
     src = LEDGER_SOURCE.get(entry.get("kind"))
     if src and entry.get("user_id") and entry.get("id"):
         await add_points(db, entry["user_id"], src, real, f"led:{entry['id']}", s)
-
-
-def on_market_bg(*a) -> None:
-    if _DB is not None:
-        spawn_bg(on_market(_DB, *a), "season market hook")
 
 
 def on_ledger_bg(db, entry: Dict[str, Any]) -> None:
@@ -361,7 +344,7 @@ async def _referral(db, s: Dict[str, Any], u: Dict[str, Any], pts: float, key: s
     if not r.get("on"):
         return
     sid, uid = s["id"], u["id"]
-    row = await db[POINTS].find_one({"season_id": sid, "user_id": uid}, {"_id": 0, "ref": 1, "points": 1, "spent_real_ton": 1}) or {}
+    row = await db[POINTS].find_one({"season_id": sid, "user_id": uid}, {"_id": 0, "ref": 1, "points": 1, "spent_real_ton": 1, "market_v2": 1}) or {}
     ref = row.get("ref") or {}
     if ref.get("state") == "none":
         return
@@ -380,7 +363,7 @@ async def _referral(db, s: Dict[str, Any], u: Dict[str, Any], pts: float, key: s
                 < to_aware(s["starts_at"])) or await _linked(db, uid, referrer)):
         await db[POINTS].update_one(not_active, {"$set": {"ref": {"state": "none", "referrer": referrer}}})
         return
-    if (float(row.get("spent_real_ton") or 0) + 1e-9 < float(r.get("min_spend_ton") or 0)
+    if (float(row.get("spent_real_ton") or 0) - row.get("market_v2", {}).get("spent", 0) + 1e-9 < float(r.get("min_spend_ton") or 0)
             or await _deposited_since(db, u, s["starts_at"]) + 1e-9 < float(r.get("min_deposit_ton") or 0)):
         await db[POINTS].update_one(not_active, {"$set": {"ref": {"state": "pending", "referrer": referrer}}})
         return
@@ -400,11 +383,12 @@ async def _ref_share(db, sid: str, uid: str, share: float) -> None:
     """The inviter's share of the friend's points not yet shared: `ref.counted` moves forward by compare-and-set, so
     actions counted at the same moment never share the same points twice and never lose any."""
     for _ in range(8):
-        row = await db[POINTS].find_one({"season_id": sid, "user_id": uid}, {"_id": 0, "ref": 1, "points": 1}) or {}
+        row = await db[POINTS].find_one({"season_id": sid, "user_id": uid}, {"_id": 0, "ref": 1, "points": 1, "market_v2": 1}) or {}
         ref = row.get("ref") or {}
         if ref.get("state") != "active" or not ref.get("referrer"):
             return
-        pts, done = float(row.get("points") or 0), ref.get("counted")
+        pts = round(float(row.get("points") or 0) - row.get("market_v2", {}).get("units", 0) / 100, 2)
+        done = ref.get("counted")
         if pts <= float(done or 0):
             return
         hit = await db[POINTS].update_one({"season_id": sid, "user_id": uid, "ref.state": "active", "ref.counted": done},
@@ -434,7 +418,7 @@ async def recount_revenue(db, s: Dict[str, Any]) -> float:
 
 async def _ranked(db, sid: str, limit: int) -> List[Dict[str, Any]]:
     rows = await db[POINTS].find({"season_id": sid, "disq": {"$ne": True}, "points": {"$gt": 0}}, {"_id": 0}) \
-        .sort([("points", -1), ("updated_at", 1)]).limit(limit).to_list(limit)
+        .sort([("points", -1), ("updated_at", 1), ("user_id", 1)]).limit(limit).to_list(limit)
     ids = [r["user_id"] for r in rows]
     names = {x["id"]: (x.get("username") or "player")
              async for x in db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "username": 1})} if ids else {}
@@ -448,7 +432,7 @@ async def _points_at(db, sid: str, place: int) -> Optional[float]:
     if place < 1:
         return None
     rows = await db[POINTS].find({"season_id": sid, "disq": {"$ne": True}, "points": {"$gt": 0}}, {"_id": 0, "points": 1}) \
-        .sort([("points", -1), ("updated_at", 1)]).skip(place - 1).limit(1).to_list(1)
+        .sort([("points", -1), ("updated_at", 1), ("user_id", 1)]).skip(place - 1).limit(1).to_list(1)
     return float(rows[0]["points"]) if rows else None
 
 
@@ -471,7 +455,7 @@ def prize_for(s: Dict[str, Any], place: int, row: Optional[Dict[str, Any]], pool
 
 async def payout_preview(db, s: Dict[str, Any]) -> Dict[str, Any]:
     pool = pool_ton(s)
-    rows = await _ranked(db, s["id"], last_place(s))
+    rows = await _ranked(db, s["id"], max(60, last_place(s)))
     out, total = [], 0.0
     for r in rows:
         p = prize_for(s, r["place"], r, pool)
@@ -481,14 +465,54 @@ async def payout_preview(db, s: Dict[str, Any]) -> Dict[str, Any]:
     return {"pool_ton": pool, "rows": out, "total_prize_ton": round(total, 6), "kept_ton": round(max(0.0, pool - total), 6)}
 
 
+async def final_preview(db, s):
+    if s.get("payout_snapshot"):
+        return {**s["payout_snapshot"], "approved": True}
+    if phase(s) != "ended" or s["status"] != "published":
+        raise HTTPException(409, "Проверка доступна после окончания сезона")
+    stats = await season_market.rebuild(db, s)
+    s["revenue_real_ton"] = await recount_revenue(db, s)
+    result = await payout_preview(db, s)
+    result["market_audit"] = stats
+    result["review_id"] = digest([s["id"], result])
+    result["approved"] = (s.get("review") or {}).get("review_id") == result["review_id"]
+    return result
+
+
+async def approve(db, sid, review_id, actor):
+    s = await db[SEASONS].find_one({"id": sid, "status": "published"})
+    if not s or not actor or actor == "auto" or s.get("payout_snapshot"):
+        raise HTTPException(409, "Проверка недоступна")
+    preview = await final_preview(db, s)
+    if review_id != preview["review_id"]:
+        raise HTTPException(409, "Рейтинг изменился. Обновите предпросмотр")
+    approval = {"review_id": review_id, "by": actor, "at": _now().isoformat(),
+                "users": [r["user_id"] for r in preview["rows"]]}
+    saved = await db[SEASONS].update_one({"id": sid, "status": "published", "payout_snapshot": {"$exists": False}},
+                                         {"$set": {"review": approval}})
+    if not saved.matched_count:
+        raise HTTPException(409, "Сезон закрыт")
+    return {**preview, "approved": True}
+
+
 async def pay(db, sid: str, admin_id: str = "") -> Dict[str, Any]:
     """Prizes of an ended season: money to the main (real) balance and the skins (each place exactly once)."""
     s = await db[SEASONS].find_one({"id": sid}, {"_id": 0})
     if not s or phase(s) != "ended":
         raise HTTPException(status_code=400, detail="Выплатить можно только после окончания сезона")
+    snapshot = s.get("payout_snapshot")
+    if not snapshot:
+        if not s.get("review"):
+            raise HTTPException(409, "Сначала проверьте рейтинг и подтвердите список")
+        snapshot = await final_preview(db, s)
+        if not snapshot["approved"]:
+            raise HTTPException(409, "Изменились призы или рейтинг. Нужна повторная проверка")
     stale = (_now() - timedelta(minutes=PAYING_STALE_MIN)).isoformat()   # a payout cut off mid-way may be resumed
     claim = {"id": sid, "$or": [{"status": "published"}, {"status": "paying", "paying_at": {"$lt": stale}}]}
-    if not (await db[SEASONS].update_one(claim, {"$set": {"status": "paying", "paying_at": _now().isoformat()}})).modified_count:
+    claim["review.review_id"] = snapshot["review_id"]
+    claim["payout_snapshot"] = s.get("payout_snapshot")
+    if not (await db[SEASONS].update_one(claim, {"$set": {"status": "paying", "payout_snapshot": snapshot,
+                                                          "paying_at": _now().isoformat()}})).modified_count:
         raise HTTPException(status_code=409, detail="Сезон уже выплачивается или выплачен")
     try:
         report = await _pay_all(db, await db[SEASONS].find_one({"id": sid}, {"_id": 0}), admin_id)
@@ -504,8 +528,7 @@ async def _pay_all(db, s: Dict[str, Any], admin_id: str) -> Dict[str, Any]:
     import ledger
     import skin_perks
     sid = s["id"]
-    s["revenue_real_ton"] = await recount_revenue(db, s)
-    prev = await payout_preview(db, s)
+    prev = s["payout_snapshot"]
     paid, skins = 0.0, 0
     now = _now().isoformat()
     for r in prev["rows"]:
@@ -611,7 +634,8 @@ async def public_view(db, s: Dict[str, Any], uid: Optional[str]) -> Dict[str, An
         if pts > 0 and not row.get("disq"):
             ahead = await db[POINTS].count_documents({        # the payout's order: points, then who got there first
                 "season_id": s["id"], "disq": {"$ne": True},
-                "$or": [{"points": {"$gt": pts}}, {"points": pts, "updated_at": {"$lt": row.get("updated_at") or ""}}]})
+                "$or": [{"points": {"$gt": pts}}, {"points": pts, "updated_at": {"$lt": row.get("updated_at") or ""}},
+                        {"points": pts, "updated_at": row.get("updated_at"), "user_id": {"$lt": uid}}]})
             place = ahead + 1
         cut = await _points_at(db, s["id"], last_place(s))
         me = {"points": round(pts, 2), "place": place, "by_source": row.get("by_source") or {},
@@ -626,7 +650,7 @@ async def public_view(db, s: Dict[str, Any], uid: Optional[str]) -> Dict[str, An
                    "sources": [{"key": k, "rate": v["rate"], "dir": SOURCES[k]["dir"]}
                                for k, v in (s.get("sources") or {}).items() if k in SOURCES and v.get("on") and v.get("rate")],
                    "referral": s.get("referral") if (s.get("referral") or {}).get("on") else None,
-                   "rewards": rewards, "min_points": s.get("min_points") or 0, "auto_payout": s.get("auto_payout") is not False,
+                   "rewards": rewards, "min_points": s.get("min_points") or 0, "auto_payout": False, "manual_review": True,
                    "last_place": last_place(s)},
         "top": [{"place": r["place"], "name": r["name"], "points": round(float(r.get("points") or 0), 2), "me": r["user_id"] == uid}
                 for r in top],
@@ -699,6 +723,9 @@ async def run_auto_finish(db, manager=None) -> None:
     while True:
         try:
             await finish_due(db, manager)
+            running = await active_season(db, fresh=True)
+            if running:
+                await season_market.rebuild(db, running)
             wait = await _next_end_in(db)
             await asyncio.sleep(min(FINISH_IDLE_S, wait + 0.05))
         except asyncio.CancelledError:
@@ -728,6 +755,7 @@ async def ensure_indexes(db) -> None:
     await db[POINTS].create_index([("season_id", 1), ("user_id", 1)], unique=True)
     await db[POINTS].create_index([("season_id", 1), ("points", -1)])
     await db[EVENTS].create_index("season_id")
+    await db.transactions.create_index("season_trade.season_id", sparse=True)
 
 
 # ───────────────────────────── API ─────────────────────────────
@@ -803,7 +831,7 @@ def create_season_router(db, get_current_user, get_current_admin, get_current_ad
     @a.put("/{sid}")
     async def update(sid: str, body: Dict[str, Any] = Body(...), admin=Depends(get_current_admin)):
         s = await _get(sid)
-        if s["status"] in ("paid", "paying", "cancelled"):
+        if s.get("payout_snapshot") or s["status"] in ("paid", "paying", "cancelled"):
             raise HTTPException(status_code=400, detail="Этот сезон уже нельзя менять")
         cfg = await clean_config(db, body, {k: s.get(k, v) for k, v in new_year_template().items()})
         if phase(s) in ("active", "ended") and cfg["starts_at"] != s["starts_at"]:
@@ -861,7 +889,7 @@ def create_season_router(db, get_current_user, get_current_admin, get_current_ad
     @a.post("/{sid}/cancel")
     async def cancel(sid: str, admin=Depends(get_current_admin)):
         s = await _get(sid)
-        if s["status"] in ("paid", "paying"):
+        if s.get("payout_snapshot") or s["status"] in ("paid", "paying"):
             raise HTTPException(status_code=400, detail="Сезон уже выплачен")
         await db[SEASONS].update_one({"id": sid}, {"$set": {"status": "cancelled", "cancelled_at": _now().isoformat()}})
         _forget_active()
@@ -881,7 +909,7 @@ def create_season_router(db, get_current_user, get_current_admin, get_current_ad
     async def standings(sid: str, limit: int = 200, admin=Depends(get_current_admin)):
         s = await _get(sid)
         limit = max(1, min(int(limit), 1000))
-        rows = await db[POINTS].find({"season_id": sid}, {"_id": 0}).sort([("points", -1), ("updated_at", 1)]).limit(limit).to_list(limit)
+        rows = await db[POINTS].find({"season_id": sid}, {"_id": 0}).sort([("points", -1), ("updated_at", 1), ("user_id", 1)]).limit(limit).to_list(limit)
         ids = [x["user_id"] for x in rows]
         names = {u["id"]: u.get("username") or "player"
                  async for u in db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "username": 1})} if ids else {}
@@ -897,7 +925,7 @@ def create_season_router(db, get_current_user, get_current_admin, get_current_ad
     @a.post("/{sid}/disqualify")
     async def disqualify(sid: str, body: Dict[str, Any] = Body(...), admin=Depends(get_current_admin)):
         s = await _get(sid)
-        if s["status"] in ("paid", "paying"):
+        if s.get("payout_snapshot") or s["status"] in ("paid", "paying"):
             raise HTTPException(status_code=400, detail="Сезон уже выплачен")
         uid = str(body.get("user_id") or "")
         res = await db[POINTS].update_one({"season_id": sid, "user_id": uid},
@@ -916,9 +944,11 @@ def create_season_router(db, get_current_user, get_current_admin, get_current_ad
     @a.get("/{sid}/payout-preview")
     async def preview(sid: str, admin=Depends(get_current_admin)):
         s = await _get(sid)
-        if s["status"] == "published" and phase(s) == "ended":        # the exact pool the payout will use
-            s["revenue_real_ton"] = await recount_revenue(db, s)
-        return await payout_preview(db, s)
+        return await final_preview(db, s) if phase(s) == "ended" else await payout_preview(db, s)
+
+    @a.post("/{sid}/review")
+    async def review(sid: str, body: Dict[str, Any] = Body(...), admin=Depends(get_current_admin_2fa or get_current_admin)):
+        return await approve(db, sid, body.get("review_id"), _aid(admin))
 
     @a.post("/{sid}/payout")
     async def payout(sid: str, admin=Depends(get_current_admin_2fa or get_current_admin)):

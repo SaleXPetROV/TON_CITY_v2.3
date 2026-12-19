@@ -65,13 +65,13 @@ def test_stuck_items_are_listed(monkeypatch):
     asyncio.run(go())
 
 
-def test_credit_stuck_deposit_once(monkeypatch):
+def test_legacy_crediting_cannot_pay_again(monkeypatch):
     async def go():
         db = await _db(monkeypatch)
         await db.deposits.insert_one({"id": "d1", "user_id": "u1", "amount_ton": 1.0, "status": "crediting", "created_at": old()})
         res = await asyncio.gather(*[rc.resolve_deposit(db, ADMIN, "d1", "credit") for _ in range(4)], return_exceptions=True)
-        assert sum(1 for x in res if isinstance(x, dict)) == 1
-        assert (await db.users.find_one({"id": "u1"}))["balance_ton"] == 4.0
+        assert all(getattr(x, "status_code", None) == 409 for x in res)
+        assert (await db.users.find_one({"id": "u1"}))["balance_ton"] == 3.0
     asyncio.run(go())
 
 

@@ -16,7 +16,8 @@ def test_ledger_summary_and_endpoints():
     from fastapi.testclient import TestClient
     from motor.motor_asyncio import AsyncIOMotorClient
     import ledger
-    db = AsyncIOMotorClient(os.environ["MONGO_URL"])[os.environ["DB_NAME"]]
+    # The summary spans all users. Other xdist workers may buy and refund a Pass concurrently.
+    db = AsyncIOMotorClient(os.environ["MONGO_URL"])["test_gram_ledger_" + uuid.uuid4().hex]
     app = FastAPI()
     app.include_router(ledger.create_ledger_router(db, lambda: SimpleNamespace(id="adm", is_admin=True)))
     c = TestClient(app)
@@ -39,4 +40,5 @@ def test_ledger_summary_and_endpoints():
             assert {x["kind"] for x in mine} == {"market_tax", "land_sale", "founder_payout", "other_in"}
             assert all(x["label"] for x in mine)
         finally:
-            c.portal.call(db.platform_ledger.delete_many, {"user_id": uid})
+            c.portal.call(db.client.drop_database, db.name)
+            db.client.close()

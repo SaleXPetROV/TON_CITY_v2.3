@@ -304,7 +304,7 @@ def create_guide_router(db, apply_sale=None):
         f = await _facts(ui)
         if not f.get("biz"):
             raise HTTPException(status_code=400, detail="no business")
-        units = TRIAL_BATCH.get(int(f["biz"]["tier"]), 0)
+        units = 0 if f["biz"]["is_zero"] else TRIAL_BATCH.get(int(f["biz"]["tier"]), 0)
         res = f["biz"]["produces"]
         if units <= 0 or not res:
             return {"ok": True, "units": 0, "resource": res}

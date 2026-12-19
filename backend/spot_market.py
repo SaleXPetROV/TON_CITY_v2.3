@@ -35,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from typing import Any, Dict, List, Optional
 
+from core import market_commit
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -51,7 +52,8 @@ _local_locks: Dict[str, asyncio.Lock] = {}
 
 def init(db, **deps) -> None:
     global _db
-    _db = db
+    from core.atomic import Database
+    _db = Database(db)
     _D.update(deps)
 
 
@@ -157,12 +159,18 @@ def _bid_query(resource: str) -> Dict[str, Any]:
 
 async def _asks(resource: str, limit: int = 500) -> List[Dict[str, Any]]:
     rows = await _db.market_listings.find(_ask_query(resource), {"_id": 0}).limit(limit).to_list(limit)
+    if rows:
+        anchor = await market_commit.reference(_db, resource)
+        rows = [row for row in rows if market_commit.allowed(cents_to_ton(lot_cents(row)), anchor)]
     rows.sort(key=lambda l: (lot_cents(l), str(l.get("created_at") or "")))
     return rows
 
 
 async def _bids(resource: str, limit: int = 500) -> List[Dict[str, Any]]:
     rows = await _db.market_orders.find(_bid_query(resource), {"_id": 0}).limit(limit).to_list(limit)
+    if rows:
+        anchor = await market_commit.reference(_db, resource)
+        rows = [row for row in rows if market_commit.allowed(cents_to_ton(row["price_cents"]), anchor)]
     rows.sort(key=lambda o: (-int(o["price_cents"]), str(o.get("created_at") or "")))
     return rows
 
@@ -265,17 +273,20 @@ async def my_orders(user: Dict[str, Any]) -> List[Dict[str, Any]]:
 # ───────────────────────────── money of a buy order ─────────────────────────────
 async def _take_escrow(order_id: str, ton: float) -> Optional[Dict[str, float]]:
     """Use `ton` of a buy order's frozen money; returns {real, bonus} of it (the order's own bonus share)."""
-    o = await _db.market_orders.find_one({"id": order_id}, {"_id": 0, "escrow_ton": 1, "escrow_bonus_ton": 1})
+    from core.settlement import escrow_part
+    o = await _db.market_orders.find_one({"id": order_id, "status": "active"},
+                                         {"escrow_ton": 1, "escrow_bonus_ton": 1})
     if not o:
         return None
-    esc, bon = float(o.get("escrow_ton") or 0), float(o.get("escrow_bonus_ton") or 0)
-    ton = min(ton, esc)
-    b = round(bon * (ton / esc), 9) if esc > 0 else 0.0
-    r = await _db.market_orders.update_one({"id": order_id, "escrow_ton": {"$gte": ton - 1e-9}},
-                                           {"$inc": {"escrow_ton": -ton, "escrow_bonus_ton": -b}})
-    if not r.modified_count:
+    esc, bon = o.get("escrow_ton", 0), o.get("escrow_bonus_ton", 0)
+    try:
+        part = escrow_part(esc, bon, ton)
+    except ValueError:
         return None
-    return {"real": round(ton - b, 9), "bonus": b}
+    r = await _db.market_orders.update_one(
+        {"_id": o["_id"], "status": "active", "escrow_ton": esc, "escrow_bonus_ton": o.get("escrow_bonus_ton")},
+        {"$set": {"escrow_ton": round(esc - ton, 9), "escrow_bonus_ton": round(bon - part["bonus"], 9)}})
+    return part if r.modified_count else None
 
 
 async def _refund(user_id: str, part: Dict[str, float]) -> None:
@@ -317,6 +328,7 @@ async def _fill(lot: Dict[str, Any], buyer: Dict[str, Any], units: int, price_c:
 
 # ───────────────────────────── placing orders ─────────────────────────────
 class OrderIn(BaseModel):
+    request_id: Optional[str] = None
     resource_id: str
     side: str = Field(pattern="^(buy|sell)$")
     order_type: str = Field("limit", pattern="^(limit|market)$")
@@ -406,6 +418,7 @@ async def place_buy(user: Dict[str, Any], data: OrderIn) -> Dict[str, Any]:
             raise HTTPException(status_code=400, detail="bad_price")
         if await _db.market_orders.count_documents({"user_id": user["id"], "side": "buy", "status": "active"}) >= MAX_BUY_ORDERS:
             raise HTTPException(status_code=400, detail=f"buy_orders_limit:{MAX_BUY_ORDERS}")
+        await market_commit.validate_price(_db, res, cents_to_ton(limit_c))
         need = cents_to_ton(limit_c * units)
         me = await _db.users.find_one({"id": user["id"]}, {"_id": 0})
         if (await _D["tat_live"](me)) + 1e-9 < need:
@@ -435,8 +448,8 @@ async def place_buy(user: Dict[str, Any], data: OrderIn) -> Dict[str, Any]:
             if not part:
                 break
             # the trade is at the lot's price: the difference to the buyer's limit goes back to him at once
-            share = cents_to_ton(price_c * take) / cents_to_ton(limit_c * take) if limit_c else 1.0
-            paid = {"real": round(part["real"] * share, 9), "bonus": round(part["bonus"] * share, 9)}
+            from core.settlement import escrow_part
+            paid = escrow_part(cents_to_ton(limit_c * take), part["bonus"], cents_to_ton(price_c * take))
             back = {"real": round(part["real"] - paid["real"], 9), "bonus": round(part["bonus"] - paid["bonus"], 9)}
             me = await _db.users.find_one({"id": user["id"]}, {"_id": 0})
             tr = await _fill(lot, me, take, price_c, paid, order["id"])
@@ -510,6 +523,7 @@ async def place_sell(user: Dict[str, Any], current_user: Any, data: OrderIn) -> 
         price_c = to_cents(data.price)
         if price_c <= 0:
             raise HTTPException(status_code=400, detail="bad_price")
+        await market_commit.validate_price(_db, res, cents_to_ton(price_c))
         req = _D["listing_req"](resource_type=res, amount=units, price_per_unit=cents_to_ton(price_c))
         try:
             out = await _D["list_resource"](req, current_user)
@@ -567,6 +581,9 @@ async def _sell_to_city(lot: Dict[str, Any], seller: Dict[str, Any], limit_c: Op
     try:
         await market_maker.run_buy_side(_db, apply_sale, only_listing=lid, instant=True)
     except Exception as e:  # noqa: BLE001
+        from core import atomic
+        if atomic.active():
+            raise
         logger.warning(f"spot: sale to the City failed for {lid}: {e}")
     after = await _db.market_listings.find_one({"id": lid}, {"_id": 0}) or {}
     n1 = int(after.get("amount") or 0) if after.get("status") == "active" else 0
@@ -758,14 +775,20 @@ def create_router(get_current_user) -> APIRouter:
     @r.post("/order")
     async def post_order(data: OrderIn, current_user=Depends(get_current_user)):
         _check_resource(data.resource_id)
-        me = await _me(current_user)
-        if data.side == "buy":
-            return await place_buy(me, data)
-        return await place_sell(me, current_user, data)
+        from core import atomic
+        async def place(store, op):
+            me = await _me(current_user)
+            if data.side == "buy":
+                return await place_buy(me, data)
+            return await place_sell(me, current_user, data)
+        return await atomic.once(_db, "spot", current_user.id, data.request_id, data.model_dump(), place)
 
     @r.post("/cancel")
     async def post_cancel(data: CancelIn, current_user=Depends(get_current_user)):
-        return await cancel(await _me(current_user), current_user, data.order_id)
+        from core import atomic
+        async def close(store, op):
+            return await cancel(await _me(current_user), current_user, data.order_id)
+        return await atomic.once(_db, "spot_cancel", current_user.id, data.order_id, {}, close)
 
     @r.get("/book/{resource_id}")
     async def get_book(resource_id: str, step: str = "0.01", depth: int = 20):

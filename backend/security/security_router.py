@@ -68,7 +68,7 @@ async def _ensure_passkey_indexes(db) -> None:
             expireAfterSeconds=PASSKEY_CHALLENGE_TTL_SECONDS,
         )
     except Exception:
-        pass
+        logger.exception('Passkey TTL index creation failed')
 
 logger = logging.getLogger(__name__)
 
@@ -88,14 +88,6 @@ def create_security_router(db):
     security_router = APIRouter(prefix="/api/security", tags=["security"])
     security_service = SecurityService(db)
 
-    # Fire-and-forget creation of TTL index for passkey challenges. Idempotent.
-    import asyncio
-    try:
-        asyncio.get_event_loop().create_task(_ensure_passkey_indexes(db))
-    except RuntimeError:
-        # No running loop yet (startup pre-asgi): index will be created lazily.
-        pass
-    
     # Auth dependency for security routes
     async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
         if not credentials:

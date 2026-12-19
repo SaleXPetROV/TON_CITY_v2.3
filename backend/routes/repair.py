@@ -208,7 +208,7 @@ def create_repair_router(db):
                     detail=f"Недостаточно средств. Нужно {cost_city} $CITY ({cost_ton:.3f} GRAM)"
                 )
             from core.balance import debit_user_split as _split
-            _deb = await _split(db, get_user_filter(user), cost_ton, respect_frozen=False)
+            _deb = await _split(db, get_user_filter(user), cost_ton)
             if not _deb.get("ok"):
                 raise HTTPException(
                     status_code=400,

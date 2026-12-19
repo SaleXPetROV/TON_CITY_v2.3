@@ -23,11 +23,11 @@ import csv
 import logging
 from typing import Optional, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from core.dependencies import get_current_user, get_admin_user
+from core.dependencies import get_current_user, get_admin_user, get_current_admin_with_2fa
 from core.models import User
 import promo_service as ps
 
@@ -37,7 +37,9 @@ logger = logging.getLogger(__name__)
 class StartRallyRequest(BaseModel):
     ends_at: str  # ISO datetime; MSK preferred but any offset works
     prizes_ton: Optional[List[float]] = None
-    per_active_ton: Optional[float] = 1.5
+    per_active_ton: float = 1.5
+    min_real_ton: float = 1.5
+    hold_days: int = 7
 
 
 class ReferralOverrideRequest(BaseModel):
@@ -91,7 +93,7 @@ def create_promo_router(db):
             top3 = rows
 
         my_stats = await ps.compute_user_referral_stats(
-            db, current_user.id, sort=ps.current_leaderboard_sort())
+            db, current_user.id, sort=ps.current_leaderboard_sort(), campaign_id=campaign["id"])
 
         # Modal cooldown: MSK day-based. Show if user's last_seen_date differs
         # from today's MSK date.
@@ -127,7 +129,7 @@ def create_promo_router(db):
         rows, total_count = await ps.get_leaderboard_cached(
             db, sort=_sort, offset=offset, limit=limit, campaign_id=cid,
         )
-        my_stats = await ps.compute_user_referral_stats(db, current_user.id, sort=_sort)
+        my_stats = await ps.compute_user_referral_stats(db, current_user.id, sort=_sort, campaign_id=cid)
         return {
             "rows": rows,
             "total_count": total_count,
@@ -157,6 +159,12 @@ def create_promo_admin_router(db):
 
     # -------- ADMIN: campaign control --------
 
+    @router.post("/promo/referral-rally/recheck/{receipt}")
+    async def recheck(receipt: str, reason: str = Body(..., embed=True, min_length=8, max_length=250),
+                      admin: User = Depends(get_current_admin_with_2fa)):
+        from core.referral_qualification import recheck_review
+        return await recheck_review(db, receipt, admin.id, reason)
+
     @router.post("/promo/referral-rally/start")
     async def admin_start_rally(req: StartRallyRequest, admin: User = Depends(get_admin_user)):
         try:
@@ -165,7 +173,7 @@ def create_promo_admin_router(db):
                 admin_id=admin.id,
                 ends_at_iso_msk=req.ends_at,
                 prizes_ton=req.prizes_ton or [100.0, 50.0, 20.0],
-                per_active_ton=float(req.per_active_ton or 1.5),
+                per_active_ton=req.per_active_ton, min_real_ton=req.min_real_ton, hold_days=req.hold_days,
             )
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
@@ -361,11 +369,7 @@ def create_promo_admin_router(db):
         req: ReferralOverrideRequest,
         admin: User = Depends(get_admin_user),
     ):
-        """Set (or update) an admin override for a user's active/total referral
-        counts. This value is stored on the user document and takes precedence
-        over the real, computed referral counts everywhere the referral
-        leaderboard is used (admin promo panel, public rating page, top-3
-        broadcast, freeze/finalize)."""
+        """Save a staff annotation only. It cannot change standings, prizes or eligibility."""
         if req.active < 0 or req.total < 0:
             raise HTTPException(status_code=400, detail="Значения не могут быть отрицательными")
         if req.active > req.total:

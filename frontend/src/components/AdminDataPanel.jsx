@@ -1,3 +1,4 @@
+import AdjustmentPanel from './admin/AdjustmentPanel';
 import { useState, useEffect } from 'react';
 import AdsPanel from '@/components/admin/AdsPanel';
 import AlliancesPanel from '@/components/admin/AlliancesPanel';
@@ -746,10 +747,6 @@ function PlayersTab({ token, headers }) {
   const [editMode, setEditMode] = useState(false);
   const [editData, setEditData] = useState({});
   const [loading, setLoading] = useState(false);
-  // Resources editing
-  const [resourcesEdit, setResourcesEdit] = useState(null); // { [name]: number } | null
-  const [newResName, setNewResName] = useState('');
-  const [newResAmount, setNewResAmount] = useState('');
   // Catalog of valid resource types loaded from backend (filled once)
   const [resourceCatalog, setResourceCatalog] = useState({}); // { code: {name_ru, icon, tier, ...} }
   // Block withdrawal
@@ -889,12 +886,9 @@ function PlayersTab({ token, headers }) {
       setPlayerDetails(res.data);
       setSelectedPlayer(playerId);
       setEditData({
-        balance_ton: res.data.user?.balance_ton || 0,
-        bonus_balance: res.data.user?.bonus_balance || 0,
         display_name: res.data.user?.display_name || '',
         is_banned: res.data.user?.is_banned || false,
       });
-      setResourcesEdit(null);
       setShowReferrals(false);
       setReferralInfo(null);
       setShowTx(false);
@@ -954,38 +948,6 @@ function PlayersTab({ token, headers }) {
     } catch (e) {
       toast.error(getApiErrorMessage(e) || 'Ошибка');
     }
-  };
-
-  // ---- Resources management ----
-  const startResourcesEdit = () => {
-    setResourcesEdit({ ...(playerDetails?.user?.resources || {}) });
-  };
-
-  const saveResources = async () => {
-    try {
-      await axios.post(`${API}/admin/players/${selectedPlayer}/resources`, { resources: resourcesEdit || {} }, { headers });
-      toast.success('Ресурсы обновлены');
-      setResourcesEdit(null);
-      loadPlayerDetails(selectedPlayer);
-    } catch (e) {
-      toast.error(getApiErrorMessage(e) || 'Ошибка');
-    }
-  };
-
-  const addResource = () => {
-    const name = (newResName || '').trim().toLowerCase();
-    const amount = parseFloat(newResAmount);
-    if (!name || isNaN(amount) || amount < 0) {
-      toast.error('Выберите ресурс и укажите количество');
-      return;
-    }
-    if (resourceCatalog && Object.keys(resourceCatalog).length > 0 && !resourceCatalog[name]) {
-      toast.error('Этот ресурс не входит в каталог игры');
-      return;
-    }
-    setResourcesEdit({ ...(resourcesEdit || {}), [name]: amount });
-    setNewResName('');
-    setNewResAmount('');
   };
 
   // ---- Блокировка / разблокировка аккаунта (не только вывода) ----
@@ -1204,20 +1166,12 @@ function PlayersTab({ token, headers }) {
               </div>
               <div className="p-2 rounded-lg bg-gray-900/40">
                 <div className="text-xs text-gray-500">Реальный баланс GRAM</div>
-                {editMode ? (
-                  <Input type="number" step="0.01" value={editData.balance_ton} onChange={(e) => setEditData({...editData, balance_ton: parseFloat(e.target.value)})} className="h-7 bg-gray-800 border-gray-600 text-white text-xs" data-testid="admin-edit-balance-ton" />
-                ) : (
-                  <div className="text-cyan-400 font-bold" data-testid="admin-balance-ton">{(playerDetails.user?.balance_ton || 0).toFixed(4)} GRAM</div>
-                )}
+                <div className="text-cyan-400 font-bold" data-testid="admin-balance-ton">{(playerDetails.user?.balance_ton || 0).toFixed(4)} GRAM</div>
                 <div className="text-[10px] text-gray-500 mt-0.5">{formatCity(tonToCity(playerDetails.user?.balance_ton || 0))} $CITY</div>
               </div>
               <div className="p-2 rounded-lg bg-gray-900/40">
                 <div className="text-xs text-gray-500">Бонусный баланс GRAM</div>
-                {editMode ? (
-                  <Input type="number" step="0.01" value={editData.bonus_balance} onChange={(e) => setEditData({...editData, bonus_balance: parseFloat(e.target.value)})} className="h-7 bg-gray-800 border-gray-600 text-white text-xs" data-testid="admin-edit-bonus-balance" />
-                ) : (
-                  <div className="text-amber-400 font-bold" data-testid="admin-bonus-balance">{(playerDetails.user?.bonus_balance || 0).toFixed(4)} GRAM</div>
-                )}
+                <div className="text-amber-400 font-bold" data-testid="admin-bonus-balance">{(playerDetails.user?.bonus_balance || 0).toFixed(4)} GRAM</div>
                 <div className="text-[10px] text-gray-500 mt-0.5">{formatCity(tonToCity(playerDetails.user?.bonus_balance || 0))} $CITY</div>
               </div>
               <div className="p-2 rounded-lg bg-gray-900/40 col-span-2">
@@ -1302,101 +1256,13 @@ function PlayersTab({ token, headers }) {
             <div>
               <div className="flex items-center justify-between mb-2">
                 <div className="text-xs font-bold text-gray-400">📦 Ресурсы</div>
-                {resourcesEdit === null ? (
-                  <Button size="sm" variant="ghost" onClick={startResourcesEdit} data-testid="admin-edit-resources-btn" className="h-6 text-xs text-amber-400 hover:bg-amber-500/10">
-                    <Edit2 className="w-3 h-3 mr-1" /> Изменить
-                  </Button>
-                ) : (
-                  <div className="flex gap-1">
-                    <Button size="sm" onClick={saveResources} data-testid="admin-save-resources-btn" className="h-6 text-xs bg-green-600 hover:bg-green-700">
-                      <Save className="w-3 h-3 mr-1" /> Сохранить
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => setResourcesEdit(null)} className="h-6 text-xs text-gray-400">
-                      <X className="w-3 h-3" />
-                    </Button>
-                  </div>
-                )}
               </div>
-              {resourcesEdit === null ? (
-                Object.keys(playerDetails.user?.resources || {}).length > 0 ? (
-                  <div className="grid grid-cols-3 gap-1">
-                    {Object.entries(playerDetails.user.resources).map(([r, a]) => {
-                      const meta = resourceCatalog[r] || {};
-                      const label = meta.name_ru || r;
-                      return (
-                        <div key={r} className="p-1.5 rounded-lg bg-gray-900/30 text-xs" title={r}>
-                          <span className="text-gray-500"><ResIcon id={r} fallback={meta.icon || ''} /> {label}:</span> <span className="text-white font-mono">{typeof a === 'number' ? a.toFixed(0) : a}</span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="text-xs text-gray-500">Нет ресурсов</div>
-                )
-              ) : (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-2 gap-1 max-h-40 overflow-y-auto">
-                    {Object.entries(resourcesEdit).map(([r, a]) => {
-                      const meta = resourceCatalog[r] || {};
-                      return (
-                        <div key={r} className="flex items-center gap-1 p-1 rounded bg-gray-900/40">
-                          <span className="text-xs text-gray-400 w-24 truncate" title={r}><ResIcon id={r} fallback={meta.icon || ''} /> {meta.name_ru || r}</span>
-                          <Input
-                            type="number"
-                            value={a}
-                            onChange={(e) => setResourcesEdit({ ...resourcesEdit, [r]: parseFloat(e.target.value) || 0 })}
-                            className="h-6 bg-gray-800 border-gray-600 text-white text-xs flex-1"
-                            data-testid={`admin-res-input-${r}`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const { [r]: _, ...rest } = resourcesEdit;
-                              setResourcesEdit(rest);
-                            }}
-                            className="text-red-400 hover:text-red-300 p-1"
-                            title="Удалить ресурс"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="flex gap-1 pt-1">
-                    <select
-                      value={newResName}
-                      onChange={(e) => setNewResName(e.target.value)}
-                      className="h-7 bg-gray-800 border border-gray-600 rounded text-white text-xs flex-1 px-1"
-                      data-testid="admin-new-res-select"
-                    >
-                      <option value="">— выбрать ресурс —</option>
-                      {Object.entries(resourceCatalog)
-                        .sort((a, b) => (a[1]?.tier || 1) - (b[1]?.tier || 1))
-                        .map(([code, meta]) => (
-                          <option key={code} value={code} disabled={resourcesEdit && Object.prototype.hasOwnProperty.call(resourcesEdit, code)}>
-                            {meta.icon || ''} {meta.name_ru || code} (T{meta.tier || 1})
-                          </option>
-                        ))}
-                    </select>
-                    <Input
-                      type="number"
-                      placeholder="кол-во"
-                      max={MAX_PRICE_VALUE}
-                      value={newResAmount}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (v === '') { setNewResAmount(''); return; }
-                        const n = Number(v);
-                        setNewResAmount(Number.isFinite(n) && n > MAX_PRICE_VALUE ? String(MAX_PRICE_VALUE) : v);
-                      }}
-                      className="h-7 bg-gray-800 border-gray-600 text-white text-xs w-20"
-                      data-testid="admin-new-res-amount"
-                    />
-                    <Button size="sm" onClick={addResource} className="h-7 text-xs bg-cyan-600 hover:bg-cyan-700">+</Button>
-                  </div>
-                </div>
-              )}
+              <div className="grid grid-cols-3 gap-1 mb-3">
+                {Object.entries(playerDetails.user?.resources || {}).map(([id, count]) =>
+                  <div key={id} className="break-words text-xs text-gray-300">{resourceCatalog[id]?.name_ru || id} · {count}</div>)}
+              </div>
+              <AdjustmentPanel key={playerDetails.user.id} user={playerDetails.user} catalog={resourceCatalog}
+                api={API} headers={headers} refresh={() => loadPlayerDetails(selectedPlayer)} />
             </div>
 
             {/* Businesses */}

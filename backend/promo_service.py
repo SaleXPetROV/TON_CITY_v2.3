@@ -75,7 +75,7 @@ def is_before_presale() -> bool:
 def current_leaderboard_sort() -> str:
     """Sort mode for the referral leaderboard and every campaign broadcast:
     always ranks users by the number of ACTIVE referrals they brought in
-    (i.e. referred users who already own at least one plot). Invitees who
+    (i.e. referred users with a mature paid purchase). Invitees who
     haven't activated yet do not count towards the rank — only real,
     game-participating referrals do. The presale flip-flop that used to
     switch this to `total` before 21 Jul 2026 has been removed per product
@@ -133,6 +133,8 @@ async def create_campaign(
     ends_at_iso_msk: str,
     prizes_ton: List[float],
     per_active_ton: float = 1.5,
+    min_real_ton: float = 1.5,
+    hold_days: int = 7,
 ) -> Dict[str, Any]:
     """Create a new active campaign. Only one can be active at a time."""
     existing = await get_active_campaign(db)
@@ -145,6 +147,9 @@ async def create_campaign(
     if ends_at_msk <= now:
         raise ValueError("Дата окончания должна быть в будущем")
 
+    from core.money import micros
+    if not 7 <= hold_days <= 14 or not micros(min_real_ton) or micros(min_real_ton) < micros(per_active_ton):
+        raise ValueError("Ожидание 7–14 дней. Порог должен быть положительным и не ниже суммы бонуса.")
     # Normalise prizes to a list of 3 floats (top-3).
     prz = list(prizes_ton) if prizes_ton else [100.0, 50.0, 20.0]
     while len(prz) < 3:
@@ -161,6 +166,7 @@ async def create_campaign(
         "config": {
             "prizes_ton": prz,
             "per_active_ton": float(per_active_ton),
+            "min_real_ton": min_real_ton, "hold_days": hold_days,
         },
         "winners": [],
         "created_by": admin_id,
@@ -195,12 +201,36 @@ async def cancel_campaign(db, campaign_id: str, admin_id: str) -> bool:
 
 # ==================== LEADERBOARD AGGREGATE ====================
 
+def _ranking(sort, campaign_id, include_partners=False):
+    # One row per inviter. Multiple eligible purchases by the same person count once.
+    condition = {"type": "qualified_referral"}
+    if campaign_id and campaign_id != "_global_":
+        condition["campaign_id"] = campaign_id
+    if not include_partners:
+        condition["partner"] = False
+    order = {"total": -1, "active": -1, "id": 1} if sort == "total" else {"active": -1, "total": -1, "id": 1}
+    return [
+        {"$match": {} if include_partners else {"b2b_is_partner": {"$ne": True}}},
+        {"$lookup": {"from": "users", "let": {"uid": "$id"}, "pipeline": [
+            {"$match": {"$expr": {"$or": [{"$eq": ["$" + k, "$$uid"]} for k in
+                ("referrerId", "partner_ref_id", "ref_by", "referrer_id", "invited_by")]}}},
+            {"$count": "n"}], "as": "_refs"}},
+        {"$lookup": {"from": "qualified_referrals", "let": {"uid": "$id"}, "pipeline": [
+            {"$match": {**condition, "$expr": {"$eq": ["$referrer_id", "$$uid"]}}},
+            {"$group": {"_id": "$user_id"}}, {"$count": "n"}], "as": "_qualified"}},
+        {"$addFields": {"total": {"$ifNull": [{"$first": "$_refs.n"}, 0]},
+                         "active": {"$ifNull": [{"$first": "$_qualified.n"}, 0]}}},
+        {"$sort": order},
+    ]
+
+
 async def compute_referrals_leaderboard(
     db,
     sort: str = "active",
     offset: int = 0,
     limit: int = 100,
     include_partners: bool = False,
+    campaign_id=None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """
     Compute referral leaderboard over ALL registered users.
@@ -212,52 +242,10 @@ async def compute_referrals_leaderboard(
       competition) partners are excluded.
     Returns (rows, total_users_count).
     """
-    sort_field = "active" if sort == "active" else "total"
-
+    if not campaign_id and not include_partners:
+        campaign_id = (await get_active_campaign(db) or {}).get("id")
     base_match = {} if include_partners else {"b2b_is_partner": {"$ne": True}}
-
-    pipeline = [
-        {"$match": base_match},
-        # Left-join: find every user attributed to this user via ANY of the
-        # referral fields (referrerId is the canonical one, but Telegram
-        # signups historically stored only ref_by / partner_ref_id).
-        {"$lookup": {
-            "from": "users",
-            "let": {"uid": "$id"},
-            "pipeline": [
-                {"$match": {"$expr": {"$or": [
-                    {"$eq": ["$referrerId", "$$uid"]},
-                    {"$eq": ["$partner_ref_id", "$$uid"]},
-                    {"$eq": ["$ref_by", "$$uid"]},
-                ]}}},
-                {"$project": {"_id": 0, "plots_owned": 1}},
-            ],
-            "as": "_refs",
-        }},
-        {"$addFields": {
-            # Admin override takes precedence over the real computed count.
-            # Fields `referral_override_total` / `referral_override_active`
-            # are set via POST /api/admin/referrals/override.
-            "total": {
-                "$ifNull": [
-                    "$referral_override_total",
-                    {"$size": "$_refs"},
-                ]
-            },
-            "active": {
-                "$ifNull": [
-                    "$referral_override_active",
-                    {"$size": {
-                        "$filter": {
-                            "input": "$_refs",
-                            "as": "r",
-                            "cond": {"$gt": [{"$size": {"$ifNull": ["$$r.plots_owned", []]}}, 0]},
-                        }
-                    }},
-                ]
-            },
-        }},
-        {"$sort": {sort_field: -1, "total": -1, "active": -1, "id": 1}},
+    pipeline = _ranking(sort, campaign_id, include_partners) + [
         {"$skip": int(max(0, offset))},
         {"$limit": int(max(1, min(limit, 500)))},
         {"$project": {
@@ -294,7 +282,7 @@ async def get_leaderboard_cached(
     if entry and (now - entry["ts"] < _LEADERBOARD_TTL):
         return entry["rows"], entry["total"]
 
-    rows, total = await compute_referrals_leaderboard(db, sort=sort, offset=offset, limit=limit)
+    rows, total = await compute_referrals_leaderboard(db, sort=sort, offset=offset, limit=limit, campaign_id=campaign_id)
     _leaderboard_cache[key] = {"ts": now, "rows": rows, "total": total}
     return rows, total
 
@@ -308,289 +296,25 @@ def invalidate_leaderboard_cache():
     _invalidate_leaderboard_cache()
 
 
-async def compute_user_referral_stats(db, user_id: str, sort: str = "active") -> Dict[str, Any]:
-    """
-    Return {rank, active, total} for the given user among ALL users.
-    Rank is 1-based (users are sorted by score desc; ties broken by id).
-    Even users without any referrals get a rank (they'll be at the bottom).
-    """
-    # Compute my score first
-    my = await db.users.aggregate([
-        {"$match": {"id": user_id}},
-        {"$lookup": {
-            "from": "users",
-            "let": {"uid": "$id"},
-            "pipeline": [
-                {"$match": {"$expr": {"$eq": ["$referrerId", "$$uid"]}}},
-                {"$project": {"_id": 0, "plots_owned": 1}},
-            ],
-            "as": "_refs",
-        }},
-        {"$project": {
-            "_id": 0,
-            "total": {
-                "$ifNull": [
-                    "$referral_override_total",
-                    {"$size": "$_refs"},
-                ]
-            },
-            "active": {
-                "$ifNull": [
-                    "$referral_override_active",
-                    {"$size": {"$filter": {
-                        "input": "$_refs", "as": "r",
-                        "cond": {"$gt": [{"$size": {"$ifNull": ["$$r.plots_owned", []]}}, 0]},
-                    }}},
-                ]
-            },
-        }},
-    ]).to_list(1)
-
-    if not my:
-        return {"rank": None, "active": 0, "total": 0}
-
-    active = my[0]["active"]
-    total = my[0]["total"]
-    my_score = active if sort == "active" else total
-
-    # Count users with a strictly better score.
-    sort_field = "active" if sort == "active" else "total"
-    better_pipeline = [
-        {"$lookup": {
-            "from": "users",
-            "let": {"uid": "$id"},
-            "pipeline": [
-                {"$match": {"$expr": {"$eq": ["$referrerId", "$$uid"]}}},
-                {"$project": {"_id": 0, "plots_owned": 1}},
-            ],
-            "as": "_refs",
-        }},
-        {"$addFields": {
-            "total": {
-                "$ifNull": [
-                    "$referral_override_total",
-                    {"$size": "$_refs"},
-                ]
-            },
-            "active": {
-                "$ifNull": [
-                    "$referral_override_active",
-                    {"$size": {"$filter": {
-                        "input": "$_refs", "as": "r",
-                        "cond": {"$gt": [{"$size": {"$ifNull": ["$$r.plots_owned", []]}}, 0]},
-                    }}},
-                ]
-            },
-        }},
-        {"$match": {sort_field: {"$gt": my_score}}},
-        {"$count": "n"},
-    ]
-    b = await db.users.aggregate(better_pipeline).to_list(1)
-    better = b[0]["n"] if b else 0
-    return {"rank": better + 1, "active": active, "total": total}
+async def compute_user_referral_stats(db, user_id: str, sort: str = "active", campaign_id=None) -> Dict[str, Any]:
+    if not campaign_id:
+        campaign_id = (await get_active_campaign(db) or {}).get("id")
+    pipeline = _ranking(sort, campaign_id)
+    order = pipeline.pop()["$sort"]
+    pipeline += [{"$setWindowFields": {"sortBy": order, "output": {"rank": {"$sum": 1, "window": {"documents": ["unbounded", "current"]}}}}},
+                 {"$match": {"id": user_id}}, {"$project": {"_id": 0, "rank": 1, "active": 1, "total": 1}}]
+    rows = await db.users.aggregate(pipeline).to_list(1)
+    return rows[0] if rows else {"rank": None, "active": 0, "total": 0}
 
 
-# ==================== ACTIVATION BONUS HOOK ====================
+async def pending_holds(db, campaign):
+    return bool(await db.transactions.find_one({"$or": [
+        {"qualification_state": "hold", "qualification_campaign": campaign["id"]},
+        {"qualification_state": "new", "created_at": {
+            "$gte": to_msk(campaign["starts_at"]).astimezone(timezone.utc).isoformat(),
+            "$lt": to_msk(campaign["ends_at"]).astimezone(timezone.utc).isoformat()}},
+    ]}, {"_id": 1}))
 
-async def maybe_pay_activation_bonus(db, buyer_user_id: str) -> None:
-    """
-    Called after a user has just purchased their FIRST plot.
-    If:
-      - There is an active referral_rally campaign
-      - The user has a referrerId
-      - Bonus has not already been paid for this user
-    then credit 1.5 TON (or configured amount) to the referrer.
-
-    Idempotency: uses `referral_activation_paid` boolean on the referred user.
-    """
-    try:
-        campaign = await get_active_campaign(db)
-        if not campaign:
-            return  # Bonus only during active campaign (Variant A)
-
-        user_doc = await db.users.find_one(
-            {"$or": [
-                {"id": buyer_user_id},
-                {"wallet_address": buyer_user_id},
-                {"email": buyer_user_id},
-            ]},
-            {"_id": 0, "id": 1, "username": 1, "referrerId": 1,
-             "plots_owned": 1, "referral_activation_paid": 1, "wallet_address": 1},
-        )
-        if not user_doc:
-            return
-        # Always operate on the canonical `id`. Different purchase endpoints
-        # historically passed different identifier forms (uuid / wallet / email);
-        # if the idempotency flag were written under one key and read under
-        # another, the referrer could be paid MORE THAN ONCE for the same
-        # invitee. Resolving to the canonical doc kills that race.
-        canonical_id = user_doc.get("id")
-        if not canonical_id:
-            return
-        if user_doc.get("referral_activation_paid"):
-            return  # Already paid
-        referrer_id = user_doc.get("referrerId")
-        if not referrer_id:
-            return
-        # Point 5: if the referrer is a B2B partner (their ref link became a
-        # partner link), the normal 1.5 TON activation bonus does NOT apply —
-        # the partner is compensated by the admin-configured program terms.
-        try:
-            from routes.partner_programs import is_partner_referrer
-            if await is_partner_referrer(db, referrer_id):
-                return
-        except Exception as _e:
-            logger.debug(f"partner referrer check (activation bonus) failed: {_e}")
-        # First plot means plots_owned length >= 1 (just pushed)
-        if len(user_doc.get("plots_owned") or []) < 1:
-            return
-
-        # Belt-and-suspenders: even if the `referral_activation_paid` flag was
-        # cleared by a data migration or manual DB edit, an existing activation
-        # bonus transaction proves the reward was ALREADY paid for this invitee.
-        # Never pay a second time.
-        already_tx = await db.transactions.find_one(
-            {"tx_type": "referral_activation_bonus", "referred_user_id": canonical_id},
-            {"_id": 1},
-        )
-        if already_tx:
-            await db.users.update_one(
-                {"id": canonical_id},
-                {"$set": {"referral_activation_paid": True}},
-            )
-            return
-
-        bonus = float(campaign.get("config", {}).get("per_active_ton", 1.5))
-
-        # Mark as paid FIRST (atomic idempotency guard, race-safe). If a
-        # concurrent purchase already claimed it, modified_count is 0 → bail out
-        # BEFORE crediting so the referrer is credited exactly once.
-        upd = await db.users.update_one(
-            {"id": canonical_id, "referral_activation_paid": {"$ne": True}},
-            {"$set": {
-                "referral_activation_paid": True,
-                "referral_activation_paid_at": now_msk().isoformat(),
-            }},
-        )
-        if upd.modified_count == 0:
-            return
-
-        # Credit the referrer
-        await db.users.update_one(
-            {"id": referrer_id},
-            {"$inc": {"balance_ton": bonus, "referralBonusEarned": bonus}},
-        )
-        try:
-            import ledger as _ledger
-            await _ledger.record(db, "referral_activation", bonus, user_id=referrer_id, ref=canonical_id)
-        except Exception:
-            pass
-
-        # Transaction record for both sides
-        tx_id = str(uuid.uuid4())
-        await db.transactions.insert_one({
-            "id": tx_id,
-            "tx_type": "referral_activation_bonus",
-            "type": "referral_activation_bonus",
-            "user_id": referrer_id,
-            "amount_ton": bonus,
-            "from_address": "system",
-            "to_address": referrer_id,
-            "status": "completed",
-            "campaign_id": campaign["id"],
-            "referred_user_id": canonical_id,
-            "referred_username": user_doc.get("username"),
-            "description": f"Реферальный бонус: +{bonus} GRAM — @{user_doc.get('username', '')} стал активным",
-            "created_at": now_msk().isoformat(),
-        })
-
-        # In-app notification for the referrer (i18n-aware; frontend renders
-        # from `promoReferralActivationBonusTitle/Body` per user's language).
-        try:
-            await db.notifications.insert_one({
-                "id": str(uuid.uuid4()),
-                "user_id": referrer_id,
-                "type": "referral_activation_bonus",
-                "priority": "success",
-                "title": "Реферальный бонус!",  # Fallback for legacy clients
-                "message": f"+{bonus} GRAM — ваш реферал @{user_doc.get('username', '')} стал активным",
-                "payload": {
-                    "i18n_key": "promoReferralActivationBonus",
-                    "i18n_vars": {
-                        "amount": bonus,
-                        "username": user_doc.get("username", ""),
-                    },
-                },
-                "amount_ton": bonus,
-                "read": False,
-                "created_at": now_msk().isoformat(),
-            })
-        except Exception as _e:
-            logger.debug(f"referral bonus notif insert failed: {_e}")
-
-        # Telegram push (best-effort, i18n by user language)
-        try:
-            from telegram_notifications import get_user_telegram_chat_id, send_telegram_message
-            chat_id = await get_user_telegram_chat_id(db, referrer_id)
-            if chat_id:
-                ref_doc = await db.users.find_one({"id": referrer_id}, {"_id": 0, "language": 1}) or {}
-                r_lang = (ref_doc.get("language") or "ru").lower()
-                r_username = user_doc.get("username", "")
-                tg_texts = {
-                    "ru": (
-                        f"💰 <b>Реферальный бонус!</b>\n\n"
-                        f"+{bonus} GRAM — ваш реферал @{r_username} купил первый плот!\n\n"
-                        f"Продолжайте приглашать друзей и попадите в ТОП-3 акции 🔥"
-                    ),
-                    "en": (
-                        f"💰 <b>Referral bonus!</b>\n\n"
-                        f"+{bonus} GRAM — your referral @{r_username} bought their first plot!\n\n"
-                        f"Keep inviting friends and reach the TOP-3 of the rally 🔥"
-                    ),
-                    "es": (
-                        f"💰 <b>¡Bono de referido!</b>\n\n"
-                        f"+{bonus} GRAM — tu referido @{r_username} compró su primera parcela!\n\n"
-                        f"Sigue invitando amigos y llega al TOP-3 del rally 🔥"
-                    ),
-                    "zh": (
-                        f"💰 <b>推荐奖金!</b>\n\n"
-                        f"+{bonus} GRAM — 你的推荐人 @{r_username} 购买了他们的第一块地!\n\n"
-                        f"继续邀请朋友,冲入前 3 名 🔥"
-                    ),
-                    "fr": (
-                        f"💰 <b>Bonus de parrainage !</b>\n\n"
-                        f"+{bonus} GRAM — votre filleul @{r_username} a acheté sa première parcelle !\n\n"
-                        f"Continuez à inviter des amis et atteignez le TOP-3 du rallye 🔥"
-                    ),
-                    "de": (
-                        f"💰 <b>Empfehlungsbonus!</b>\n\n"
-                        f"+{bonus} GRAM — deine Empfehlung @{r_username} hat das erste Grundstück gekauft!\n\n"
-                        f"Lade weiterhin Freunde ein und erreiche die TOP-3 der Rally 🔥"
-                    ),
-                    "ja": (
-                        f"💰 <b>紹介ボーナス!</b>\n\n"
-                        f"+{bonus} GRAM — あなたの紹介 @{r_username} が最初の区画を購入しました!\n\n"
-                        f"友達を招待し続けて、ラリーの TOP-3 を目指そう 🔥"
-                    ),
-                    "ko": (
-                        f"💰 <b>추천 보너스!</b>\n\n"
-                        f"+{bonus} GRAM — 당신의 추천 @{r_username}이(가) 첫 번째 부지를 구입했습니다!\n\n"
-                        f"친구 초대를 계속하고 랠리 TOP-3에 도달하세요 🔥"
-                    ),
-                }
-                text = tg_texts.get(r_lang, tg_texts["en"])
-                await send_telegram_message(chat_id, text)
-        except Exception as _e:
-            logger.debug(f"referral bonus TG send failed: {_e}")
-
-        logger.info(f"💰 Referral activation bonus paid: {bonus} GRAM to {referrer_id} for {buyer_user_id}")
-        _invalidate_leaderboard_cache()
-
-    except Exception as e:
-        logger.error(f"maybe_pay_activation_bonus failed: {e}", exc_info=True)
-
-
-# ==================== FREEZE / FINALIZATION ====================
 
 async def freeze_campaign(db, campaign: Dict[str, Any]) -> Dict[str, Any]:
     """
@@ -600,10 +324,16 @@ async def freeze_campaign(db, campaign: Dict[str, Any]) -> Dict[str, Any]:
     if campaign.get("status") == "finished" and campaign.get("winners"):
         return campaign
 
-    top_rows, _ = await compute_referrals_leaderboard(db, sort="active", offset=0, limit=3)
+    if await pending_holds(db, campaign):
+        from fastapi import HTTPException
+        raise HTTPException(409, "Не завершена проверка покупок рефералов")
+    top_rows, _ = await compute_referrals_leaderboard(db, sort="active", offset=0, limit=3,
+                                                     campaign_id=campaign["id"])
     prizes = campaign.get("config", {}).get("prizes_ton", [100.0, 50.0, 20.0])
     winners: List[Dict[str, Any]] = []
     for i, r in enumerate(top_rows[:3]):
+        if r["active"] < 1:
+            continue
         winners.append({
             "rank": i + 1,
             "user_id": r.get("user_id"),

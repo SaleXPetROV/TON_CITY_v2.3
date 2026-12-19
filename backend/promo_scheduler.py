@@ -29,7 +29,8 @@ _db_name = os.environ.get('DB_NAME', 'test_database')
 
 def _new_db():
     client = AsyncIOMotorClient(_mongo_url)
-    return client, client[_db_name]
+    from core.pii_crypto import wrap_database
+    return client, wrap_database(client[_db_name])
 
 
 async def referral_rally_freeze_job():
@@ -37,6 +38,10 @@ async def referral_rally_freeze_job():
     freeze it and broadcast the finale."""
     client, db = _new_db()
     try:
+        from core.referral_qualification import process
+        await process(db)
+        from core.partner_returns import sweep
+        await sweep(db)
         from promo_service import get_active_campaign, to_msk, now_msk, freeze_campaign
         from promo_broadcast import broadcast_finished_rally
 
@@ -55,6 +60,9 @@ async def referral_rally_freeze_job():
             return
 
         if now_msk() >= ea:
+            from promo_service import pending_holds
+            if await pending_holds(db, campaign):
+                return
             logger.info(f"⏰ Freezing referral rally {campaign['id']}")
             frozen = await freeze_campaign(db, campaign)
             try:

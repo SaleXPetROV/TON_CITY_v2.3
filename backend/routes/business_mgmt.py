@@ -1,4 +1,4 @@
-"""Business management routes (detail, upgrade, collect income).
+"""Business management routes (detail, upgrade).
 
 Split from server.py — was `# ==================== BUSINESS MANAGEMENT ROUTES ====================`
 section. Repair moved separately to `routes/repair.py`.
@@ -11,6 +11,8 @@ from fastapi import APIRouter, HTTPException, Depends
 
 from core.dependencies import get_current_user
 from core.models import User
+from core.balance import debit_user_split
+from core.referral_qualification import purchase as referral_purchase
 from core.helpers import (
     get_user_identifiers as _helper_gui,
     is_owner,
@@ -21,7 +23,6 @@ from core.helpers import (
 from business_config import BUSINESSES, RESOURCE_TYPES, PATRON_BONUSES
 from game_systems import (
     BusinessEconomics,
-    IncomeCollector,
     PatronageSystem,
     get_production,
     get_consumption_breakdown,
@@ -90,7 +91,6 @@ def create_business_mgmt_router(db):
         production = BusinessEconomics.calculate_effective_production(business, patron_bonus, user_buff_mult)
         production["base_production"] = get_production(biz_type, biz_level)
         production["consumption_breakdown"] = get_consumption_breakdown(biz_type, biz_level)
-        pending = IncomeCollector.calculate_pending_income(business, patron_bonus=patron_bonus, user_buff_multiplier=user_buff_mult)
 
         # Upgrade & repair
         can_upgrade, upgrade_cost = BusinessEconomics.can_upgrade(business)
@@ -221,13 +221,13 @@ def create_business_mgmt_router(db):
                     "tier": config.get("tier"),
                     "icon": config.get("icon"),
                     "produces": config.get("produces"),
-                    "consumes": config.get("consumes", []),
+                    "consumes": get_consumption_breakdown(biz_type, biz_level),
                     "is_patron": config.get("is_patron", False),
                 },
             },
             "patron": patron_info,
             "production": production,
-            "pending_income": pending,
+            "pending_income": {"pending": 0, "enabled": False},
             "upgrade": {
                 "can_upgrade": can_upgrade,
                 "next_level": business.get("level", 1) + 1 if can_upgrade else None,
@@ -273,10 +273,8 @@ def create_business_mgmt_router(db):
             # Pay FIRST, atomically: the balance is checked by the database in the same step (two parallel
             # upgrades can't both spend the same money), then claim the business; if the claim loses, refund.
             _charge = cost_city / 1000.0
-            _paid = await db.users.find_one_and_update(
-                {**get_user_filter(user), "balance_ton": {"$gte": _charge - 1e-9}},
-                {"$inc": {"balance_ton": -_charge}})
-            if not _paid:
+            _paid = await debit_user_split(db, {"id": user["id"]}, _charge, use_bonus=False)
+            if not _paid["ok"]:
                 raise HTTPException(status_code=400, detail={
                     "code": "zero_upgrade_need_real",
                     "message": "Для перехода 0→1 нужен реальный баланс $CITY (бонусный не принимается)",
@@ -288,19 +286,22 @@ def create_business_mgmt_router(db):
             _res = await db.businesses.find_one_and_update(
                 {"id": business_id, "level": 0},
                 {"$set": {"level": 1, "on_sale": False},
-                 "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "expires_at": "", "zero_lease_warned": "", "lease_ton_bonus": ""}},
+                 "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "expires_at": "", "zero_lease_warned": "", "lease_ton_bonus": "", "zero_trial": ""}},
             )
             if not _res:
                 await db.users.update_one(get_user_filter(user), {"$inc": {"balance_ton": _charge}})     # refund
                 raise HTTPException(status_code=409, detail="Бизнес больше недоступен для улучшения")
             await db.users.update_one(get_user_filter(user), {"$set": {"has_graduated_zero": True}})
+            await db.users.update_one({"id": user["id"], "zero_trial_claim.business_id": business_id},
+                                      {"$set": {"zero_trial_claim.status": "graduated"}})
             _lid = business.get("zero_listing_id")
             if _lid:
                 await db.land_listings.delete_one({"id": _lid})
             await db.land_listings.delete_many({"business_id": business_id, "is_zero_business": True})
             await db.plots.update_one(
                 {"id": business.get("plot_id")},
-                {"$unset": {"on_sale": "", "listing_id": ""}, "$set": {"business.level": 1}},
+                {"$unset": {"on_sale": "", "listing_id": "", "business.zero_listing_id": "",
+                            "business.is_zero_business": "", "business.expires_at": ""}, "$set": {"business.level": 1}},
             )
             await db.admin_stats.update_one(
                 {"type": "treasury"},
@@ -324,6 +325,7 @@ def create_business_mgmt_router(db):
                 "id": str(uuid_mod.uuid4()),
                 "user_id": user.get("id"),
                 "type": "business_upgrade",
+                **referral_purchase(_paid, "graduate"),
                 "amount": -(cost_city / 1000.0),
                 "amount_city": -cost_city,
                 "details": {
@@ -391,27 +393,21 @@ def create_business_mgmt_router(db):
 
         upgrade_city_cost = cost.get("city", cost.get("ton", 0))
         upgrade_ton_cost = upgrade_city_cost / 1000.0
-        # Bonus funds first, then real balance.
-        _up_from_bonus = min(_up_bonus, upgrade_ton_cost)
-        _up_from_real = upgrade_ton_cost - _up_from_bonus
-
-        # 1) pay money + resource in ONE conditional step: the database checks that everything is still there
-        #    (parallel upgrades of several businesses can't spend the same balance / units twice)
-        _flt = dict(get_user_filter(user))
+        # Guard both the resource and the tender reserve in the same update.
+        _flt = {"id": user["id"]}
         _inc = {}
-        if _up_from_bonus > 0:
-            _flt["bonus_balance"] = {"$gte": _up_from_bonus - 1e-9}
-            _inc["bonus_balance"] = -_up_from_bonus
-        if _up_from_real > 0:
-            _flt["balance_ton"] = {"$gte": _up_from_real - 1e-9}
-            _inc["balance_ton"] = -_up_from_real
         if cost.get("resource_type") and cost.get("resource_amount", 0) > 0 and _take_reg:
             _rk = f"resources.{cost['resource_type']}"
             _flt[_rk] = {"$gte": _take_reg}
             _inc[_rk] = -_take_reg
-        if _inc:
-            if not await db.users.find_one_and_update(_flt, {"$inc": _inc}):
-                raise HTTPException(status_code=409, detail="Баланс или ресурсы изменились — обновите страницу и попробуйте ещё раз")
+        payment = await debit_user_split(db, _flt, upgrade_ton_cost, extra_update={"$inc": _inc})
+        if not payment["ok"]:
+            raise HTTPException(status_code=409, detail="Баланс или ресурсы изменились — обновите страницу и попробуйте ещё раз")
+        _up_from_real, _up_from_bonus = payment["from_real"], payment["from_bonus"]
+        if _up_from_real:
+            _inc["balance_ton"] = -_up_from_real
+        if _up_from_bonus:
+            _inc["bonus_balance"] = -_up_from_bonus
         # 2) claim the level we priced (a parallel upgrade of the SAME business can't be paid twice); refund on loss
         _claim = await db.businesses.update_one({"id": business_id, "level": business.get("level")}, {"$set": upgrade_data})
         if _claim.modified_count != 1:
@@ -439,7 +435,7 @@ def create_business_mgmt_router(db):
             "id": str(uuid_mod.uuid4()),
             "user_id": user.get("id"),
             "type": "business_upgrade",
-            "amount": -upgrade_ton_cost,
+            "amount": -upgrade_ton_cost, "status": "completed", "from_real": _up_from_real,
             "amount_city": -upgrade_city_cost,
             "details": {
                 "business_id": business_id,
@@ -467,7 +463,7 @@ def create_business_mgmt_router(db):
             "new_level": upgrade_data["level"],
             "new_capacity": upgrade_data.get("storage.capacity", 0),
             "cost_paid": cost,
-            "new_balance": (user.get("balance_ton", 0) - upgrade_ton_cost) * 1000,
+            "new_balance": payment["balance_ton"] * 1000,
         }
 
     @router.get("/business/{business_id}/upgrade-cost")
@@ -544,77 +540,8 @@ def create_business_mgmt_router(db):
             "next_consumption": next_consumption,
         }
 
-    @router.post("/business/{business_id}/collect")
+    @router.post("/business/{business_id}/collect", include_in_schema=False)
     async def collect_business_income(business_id: str, current_user: User = Depends(get_current_user)):
-        """Collect accumulated income from business."""
-        business = await db.businesses.find_one({"id": business_id}, {"_id": 0})
-        if not business:
-            raise HTTPException(status_code=404, detail="Бизнес не найден")
-
-        ui = await get_user_identifiers(current_user)
-        if not ui["user"] or not is_owner(business, ui["ids"]):
-            raise HTTPException(status_code=403, detail="Это не ваш бизнес")
-
-        patron_wallet = None
-        if business.get("patron_id"):
-            patron_biz = await db.businesses.find_one({"id": business["patron_id"]}, {"_id": 0})
-            if patron_biz:
-                patron_wallet = patron_biz.get("owner")
-
-        collection = IncomeCollector.collect_income(business, patron_wallet)
-
-        if collection.get("halted"):
-            raise HTTPException(status_code=400, detail="Производство остановлено - нужен ремонт")
-
-        if collection["collected"] <= 0:
-            return {"status": "nothing_to_collect", "hours": collection["hours"]}
-
-        user_filter = get_user_filter(ui["user"])
-        await db.users.update_one(
-            user_filter,
-            {"$inc": {
-                "balance_ton": collection["player_receives"],
-                "total_income": collection["player_receives"],
-            }},
-        )
-
-        if patron_wallet and collection["patron_receives"] > 0:
-            await db.users.update_one(
-                {"wallet_address": patron_wallet},
-                {"$inc": {
-                    "balance_ton": collection["patron_receives"],
-                    "total_income": collection["patron_receives"],
-                }},
-            )
-
-        await db.admin_stats.update_one(
-            {"type": "treasury"},
-            {"$inc": {
-                "business_tax": collection["treasury_receives"],
-                "total_tax": collection["treasury_receives"],
-            }},
-            upsert=True,
-        )
-
-        await db.businesses.update_one(
-            {"id": business_id},
-            {"$set": {"last_collection": datetime.now(timezone.utc).isoformat()}},
-        )
-
-        logger.info(f"Collected {collection['collected']} GRAM from business {business_id}")
-
-        try:
-            import quests as _quests
-            _quests.fire(ui["user"], "collect", 1)
-        except Exception:
-            pass
-        return {
-            "status": "collected",
-            "gross_income": collection["collected"],
-            "player_receives": collection["player_receives"],
-            "treasury_tax": collection["treasury_receives"],
-            "patron_tax": collection["patron_receives"],
-            "hours_accumulated": collection["hours"],
-        }
+        raise HTTPException(status_code=410, detail="LEGACY_INCOME_DISABLED")
 
     return router

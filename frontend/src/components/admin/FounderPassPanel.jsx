@@ -115,8 +115,15 @@ export default function FounderPassPanel({ token }) {
     const left = Math.max(0, Number(h.max_payout || 0) - Number(h.paid_total || 0));
     const v = window.prompt(`Выплата по доле @${h.username} (${h.tier_name}), GRAM — зачисляется на РЕАЛЬНЫЙ баланс игрока и появится в его истории как «Выплата Founder Pass от администрации». Осталось до лимита: ${left} GRAM. Отрицательное число — корректировка (списание с реального баланса):`, '');
     if (v === null || v === '') return;
-    const note = window.prompt('Комментарий к выплате (необязательно):', '') || '';
-    try { await axios.post(`${API}/holdings/${h.id}/payout`, { amount: Number(String(v).replace(',', '.')), note }, headers); toast.success('Выплата зачислена на реальный баланс игрока'); load(); }
+    const note = window.prompt('Причина выплаты (от 8 символов)', '') || '';
+    const ticket = window.prompt('Номер обращения');
+    const code = window.prompt('Код 2FA');
+    if (!ticket || !code) return;
+    try {
+      await axios.post(`${API}/holdings/${h.id}/payout`, { amount: Number(String(v).replace(',', '.')), note, ticket },
+        { headers: { ...headers.headers, 'X-Admin-TOTP': code } });
+      toast.success('Заявка направлена второму администратору в карточку игрока'); load();
+    }
     catch (e) { err(e, 'Ошибка'); }
   };
   const holdStatus = async (h, status) => {

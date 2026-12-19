@@ -51,7 +51,9 @@ export default function ReconciliationPanel({ token }) {
     if (!window.confirm(confirmText)) return;
     setBusy(true);
     try {
-      await axios.post(`${API}/${kind}/${id}/${action}`, {}, headers);
+      const code = window.prompt('Код 2FA');
+      if (!code) return;
+      await axios.post(`${API}/${kind}/${id}/${action}`, {}, { headers: { ...headers.headers, 'X-Admin-TOTP': code } });
       toast.success('Готово');
       load();
     } catch (e) { toast.error(e?.response?.data?.detail || 'Ошибка'); }
@@ -106,6 +108,15 @@ export default function ReconciliationPanel({ token }) {
         <Kpi label="Бонусные балансы" value={ton(r.liabilities.bonus_balances_ton)} sub="не выводятся, в покрытие не входят" />
       </div>
 
+      {r.cash && r.game && <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
+        <Kpi label="Расхождение с сетью" value={ton(r.cash.difference)} sub="Прочерк при неполных данных" />
+        <Kpi label="Резерв Spot" value={ton(r.cash.spot_real)} sub={`Бонусы ${ton(r.cash.spot_bonus)}`} />
+        <Kpi label="Аренда" value={ton(r.cash.rental_escrow)} sub={`Тендеры в балансах ${ton(r.cash.tender_in_wallets)}`} />
+        <Kpi label="Призы сезонов и ралли" value={ton(r.game.season_pool+r.game.rally_prizes)} />
+        <Kpi label="Лимит Founder Pass" value={ton(r.game.founder_ceiling)} />
+        <Kpi label="B2B к выплате" value={ton(r.game.b2b_outstanding)} />
+      </div>}
+
       {[
         { title: 'Выводы, требующие проверки (выплата могла уйти)', rows: rv.withdrawals_needs_review, kind: 'withdrawals', id: 'rc-review',
           actions: [['confirm', 'Выплата ушла — подтвердить', 'Подтвердить: выплата ДОШЛА до игрока (проверено в блокчейне)? Денег игроку не вернётся.'],
@@ -114,8 +125,7 @@ export default function ReconciliationPanel({ token }) {
           actions: [['confirm', 'Выплата ушла — подтвердить', 'Подтвердить, что выплата дошла (проверено в блокчейне)?'],
                     ['refund', 'Не ушла — вернуть на баланс', 'Вернуть сумму на баланс игрока? Только если выплаты в блокчейне нет.']] },
         { title: 'Пополнения, зачисление которых не завершилось', rows: rv.deposits_crediting, kind: 'deposits', id: 'rc-crediting',
-          actions: [['credit', 'Зачислить', 'Зачислить пополнение на баланс игрока? (проверьте, что баланс ещё не увеличен)'],
-                    ['dismiss', 'Отклонить', 'Отклонить без зачисления?']] },
+          actions: [['dismiss', 'Отклонить', 'Отклонить без зачисления?']] },
       ].map((sec) => (
         <Card key={sec.id} className="glass-panel border-white/10">
           <CardHeader className="pb-2"><CardTitle className="text-sm">{sec.title} · {sec.rows.length}</CardTitle></CardHeader>

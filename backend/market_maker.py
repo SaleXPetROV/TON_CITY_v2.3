@@ -47,6 +47,7 @@ from __future__ import annotations
 import logging
 import statistics
 import uuid
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
@@ -70,6 +71,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "min_lot_age_min": 30,            # a player lot must wait this long first
     "player_daily_cap_ton": 1.0,      # per level 1+ player (device group) per day — real-money buys only
     "player_daily_cap_units": 500,
+    "inventory_cap_ton": 1000.0,
     "inventory_cap_units": 1000,      # stock cap per resource
     "max_player_share_pct": 20,       # one player's max share of a day's buys
     "share_rule_newbies": False,      # the share rule also for level-0 sellers (bonus payouts); off = level 1+ only
@@ -78,9 +80,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "newbie_delay_min": 2,
     "auto_price_delay_min": 30,       # later lots of level-0 sellers: bought after N minutes
     "sell_enabled": True,             # everything bought is put up for sale automatically
-    # owner, 20 Nov 2026: the City buys every lot at or below its price AT ONCE, limited only by the admin's table —
-    # «Выкуп в сутки» and «Лимит запаса». The per-player caps, the budget, the share rule and the waiting times work
-    # only with this switch on (they made the book show the City's price above a lot that it then did not buy).
+    # The switch controls waiting time only. Funding and player caps are mandatory.
     "player_limits_enabled": False,
     "buy_resources": TIER1_DEFAULT,   # resource types the City Market BUYS from players
     "sell_resources": TIER1_DEFAULT,  # resource types it SELLS from its stock
@@ -122,6 +122,9 @@ def _base_ton(resource: str) -> float:
 
 # ───────────────────────────── config ─────────────────────────────
 async def get_config(db) -> Dict[str, Any]:
+    from core import atomic
+    if atomic.active():
+        return await _load_config(db)
     from core.ttl_cache import cached
     import copy
     return copy.deepcopy(await cached(f"cfg:market_maker:{id(db)}", 30, lambda: _load_config(db), owner=db))
@@ -158,7 +161,7 @@ async def save_config(db, patch: Dict[str, Any]) -> Dict[str, Any]:
                 fv = float(v)
             except (TypeError, ValueError):
                 raise HTTPException(status_code=400, detail=f"{k} must be a number")
-            if fv < 0:
+            if not math.isfinite(fv) or fv < 0:
                 raise HTTPException(status_code=400, detail=f"{k} must be >= 0")
             if k == "buy_discount_pct" and fv >= 100:
                 raise HTTPException(status_code=400, detail="buy_discount_pct must be < 100")
@@ -181,7 +184,7 @@ async def save_config(db, patch: Dict[str, Any]) -> Dict[str, Any]:
                         fval = float(val)
                     except (TypeError, ValueError):
                         raise HTTPException(status_code=400, detail=f"{rid}.{side} must be a number")
-                    if fval <= 0:
+                    if not math.isfinite(fval) or fval <= 0:
                         raise HTTPException(status_code=400, detail=f"{rid}.{side} must be > 0")
                     row[side] = round(fval, 6)
                 if row:
@@ -476,7 +479,7 @@ async def buy_quote(db, seller: Dict[str, Any], resource: str) -> Dict[str, Any]
             return {"on": False, "code": "off"}
         delay = float(cfg["newbie_delay_min"] if await _is_first_sale(db, seller) else cfg["auto_price_delay_min"])
     else:
-        if not cfg["real_buy_enabled"] or (cfg.get("player_limits_enabled") and float(cfg["daily_budget_ton"]) <= 0):
+        if not cfg["real_buy_enabled"] or float(cfg["daily_budget_ton"]) <= 0:
             return {"on": False, "code": "real_off"}
         delay = float(cfg["min_lot_age_min"])
     left = await units_left_today(db, cfg, resource)
@@ -484,7 +487,7 @@ async def buy_quote(db, seller: Dict[str, Any], resource: str) -> Dict[str, Any]
         return {"on": False, "code": "day_done", "daily_units": (cfg[DAILY_UNITS_KEY] or {}).get(resource)}
     # …and what it may still buy from THIS player today (his caps, the budget, the share rule): the book shows only
     # what a sale would really get — a bid that would not fill must not be shown (it looked like «выкуп отвалился»)
-    if cfg.get("player_limits_enabled"):
+    if left > 0:
         mine = await seller_units_now(db, cfg, seller, target, resource, price / 1000.0)
         if mine["units"] <= 0:
             return {"on": False, "code": mine["code"], "detail": mine.get("detail")}
@@ -586,7 +589,7 @@ async def seller_hints(db, seller: Dict[str, Any], lots: List[Dict[str, Any]]) -
                 h = {"state": "wait", "eta_min": int(wait + 0.999), "eta_sec": int(wait * 60 + 0.999)} if wait > 0 else {"state": "soon"}
         else:
             buy_city, _ = prices_city(cfg, res)
-            if not cfg["real_buy_enabled"] or (cfg.get("player_limits_enabled") and float(cfg["daily_budget_ton"]) <= 0):
+            if not cfg["real_buy_enabled"] or float(cfg["daily_budget_ton"]) <= 0:
                 h = {"state": "never", "code": "real_off"}
             elif not at_or_below_city_price(price, buy_city, res):
                 h = {"state": "never", "code": "price", "price_city": round(buy_city, 2)}
@@ -612,7 +615,60 @@ async def seller_hints(db, seller: Dict[str, Any], lots: List[Dict[str, Any]]) -
 
 
 # ───────────────────────────── buy side ─────────────────────────────
-async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, only_listing: Optional[str] = None,
+BUY_ORDER = [("resource_type", 1), ("price_per_unit", 1), ("created_at", 1), ("id", 1)]
+
+
+async def buy_candidates(db, query):
+    """Stream best asks per resource. Always recheck eligibility and limits at settlement."""
+    cfg = await get_config(db)
+    if not cfg["newbie_buy_enabled"] and not cfg["real_buy_enabled"]:
+        return
+    resources = sorted(cfg["buy_resources"])
+    fields = {"resource_type": 1, "id": 1, "price_per_unit": 1}
+    ceilings = {key: prices_city(cfg, key)[0] for key in resources}
+    cursor = db.market_listings.find({**query, "resource_type": {"$in": resources}}, fields).sort(BUY_ORDER)
+    async for lot in cursor:
+        res = lot["resource_type"]
+        price = float(lot.get("price_per_unit") or 0)
+        if price > 0 and at_or_below_city_price(price, ceilings[res], res):
+            yield lot
+
+
+async def run_buy_side(db, apply_sale, dry=False, only_listing=None, newbie_delay_min=None, instant=False):
+    from core import atomic
+    if dry or atomic.active():
+        return await _buy_pass(db, apply_sale, dry, only_listing, newbie_delay_min, instant)
+    # Re-read limits and stock in each transaction. Concurrent purchases contend on the day's row.
+    await db.mm_daily.create_index("day", unique=True)
+    await db.mm_inventory.create_index("resource", unique=True)
+    query = {"status": "active", "is_bot": {"$ne": True}, "tutorial": {"$ne": True},
+             "seller_id": {"$nin": ["BOT_ADMIN", CITY_MARKET_ID]}}
+    if only_listing:
+        query["id"] = only_listing
+    totals = {"bought": 0, "newbie": 0, "spent_real_ton": 0.0, "spent_bonus_ton": 0.0,
+              "auto_price": 0, "skipped": {}, "decisions": []}
+    cfg = await get_config(db)
+    if not cfg["newbie_buy_enabled"] and not cfg["real_buy_enabled"]:
+        totals["skipped"]["disabled"] = 1
+        return totals
+    async for lot in buy_candidates(db, query):
+        if not lot.get("id"):
+            continue
+        try:
+            result = await atomic.run(db, lambda store: _buy_pass(
+                store, apply_sale, False, lot["id"], newbie_delay_min, instant))
+        except HTTPException as error:
+            reason = str(error.detail)
+            totals["skipped"][reason] = totals["skipped"].get(reason, 0) + 1
+            continue
+        for key in ("bought", "newbie", "spent_real_ton", "spent_bonus_ton", "auto_price"):
+            totals[key] += result.get(key, 0)
+        for key, n in result["skipped"].items():
+            totals["skipped"][key] = totals["skipped"].get(key, 0) + n
+    return totals
+
+
+async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only_listing: Optional[str] = None,
                        newbie_delay_min: Optional[float] = None, instant: bool = False) -> Dict[str, Any]:
     """One buy pass. `dry=True` buys nothing: it returns, for every active player lot, what the City Market would do
     with it and why (admin «Почему лот не выкупается»).
@@ -620,6 +676,7 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
     it went up instead of waiting for the 5-minute cycle; every other rule (price, caps, budget) stays the same.
     `instant` (with `only_listing`): «Торговля» — the player sold into the City's buy order in the book: no waiting,
     every other rule the same."""
+    from core import atomic
     cfg = await get_config(db)
     if newbie_delay_min is not None:
         cfg = {**cfg, "newbie_delay_min": float(newbie_delay_min)}
@@ -673,7 +730,7 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
                               "reason": "resource_not_bought",
                               "detail": "Город не покупает этот ресурс (его нет в списке «Выкупать»)."})
 
-    async for lst in db.market_listings.find(q, {"_id": 0}).sort("created_at", 1).limit(1000 if dry else 300):
+    async for lst in db.market_listings.find(q, {"_id": 0}).sort(BUY_ORDER).limit(1000 if dry else 0):
         res = lst["resource_type"]
         cur = {"listing_id": lst.get("id"), "resource": res, "amount": lst.get("amount"),
                "price_city": round(float(lst.get("price_per_unit") or 0) * 1000, 4),
@@ -698,7 +755,10 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
         sys_price = sys_price_cache[res]
         if seller["id"] not in target_cache:
             target_cache[seller["id"]] = await payout_target(db, seller)
-        target = target_cache[seller["id"]]               # real = owns a level 1+ business
+        target = target_cache[seller["id"]]
+        source = await db.users.find_one({"id": seller["id"]}, {"bonus_buyback": 1})
+        if ((source or {}).get("bonus_buyback") or {}).get(res, 0) > 0:
+            target = "bonus"               # real = owns a level 1+ business
 
         # level-0 sellers (bonus payout) — «Выкуп у новичков»
         newbie_ok = bool(cfg["newbie_buy_enabled"]) and target == "bonus"
@@ -741,10 +801,11 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
         reason = "aged_lot" if aged else ("auto_price" if auto and (instant or not newbie) else "newbie")
 
         units = int(lst.get("amount") or 0)
-        if reason == "newbie" and cfg.get("player_limits_enabled"):
+        if reason == "newbie":
             units = min(units, int(cfg["newbie_max_units"]))
         room = int(cfg["inventory_cap_units"]) - int((inv.get(res) or {}).get("amount", 0) or 0)
-        units = min(units, room)
+        remaining_value = float(cfg["inventory_cap_ton"]) - float((inv.get(res) or {}).get("cost_ton", 0))
+        units = min(units, room, int((remaining_value + 1e-9) / price))
         if units <= 0:
             skip("stock_full", f"Запас города по этому ресурсу полон ({cfg['inventory_cap_units']} ед.).")
             continue
@@ -757,17 +818,13 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
 
         gid = await device_group(db, seller["id"], gcache)
         g = groups.get(gid, {"ton": 0.0, "units": 0})
-        limits = bool(cfg.get("player_limits_enabled"))
-        if not limits:
-            pass
-        else:
-            units = min(units, int(cfg["player_daily_cap_units"]) - int(g.get("units", 0)))
+        units = min(units, int(cfg["player_daily_cap_units"]) - int(g.get("units", 0)))
         # the TON cap protects the real-money budget: level 1+ sellers only (newbies are paid bonus and have their own
         # per-newbie / all-newbies bonus caps below)
-        if limits and target == "real":
+        if target == "real":
             units = min(units, int((float(cfg["player_daily_cap_ton"]) - (float(g.get("ton", 0) or 0) - float(g.get("bonus_ton", 0) or 0)) + 1e-9) // price))
-        left = (real_left if target == "real" else bonus_left) if limits else float("inf")
-        if limits and target == "bonus":
+        left = (real_left if target == "real" else bonus_left)
+        if target == "bonus":
             newbie_left = float(cfg["per_newbie_daily_cap_city"]) / 1000.0 - float(g.get("bonus_ton", 0) or 0)
             left = min(left, max(0.0, newbie_left))
         if left != float("inf"):
@@ -786,7 +843,7 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
 
         cost = round(units * price, 6)
         share_vol = day_total + cost
-        if limits and share_vol >= cfg["share_min_volume_ton"] and \
+        if share_vol >= cfg["share_min_volume_ton"] and \
                 (float(g.get("ton", 0)) + cost) / share_vol * 100.0 > cfg["max_player_share_pct"] and reason != "newbie" \
                 and (target == "real" or cfg.get("share_rule_newbies")):
             skip("player_share", (f"Доля игрока в выкупе дня стала бы "
@@ -820,6 +877,8 @@ async def run_buy_side(db, apply_sale: Optional[ApplySale], dry: bool = False, o
             res_sale = await apply_sale(before, units, CITY_MARKET_NAME, "city_market",
                                         payout=target, skip_listing_update=True, city_market=True)
         except Exception as e:
+            if atomic.active():
+                raise
             # give the units back to the player's lot if the seller-side failed
             await db.market_listings.update_one({"id": lst["id"]},
                                                 {"$inc": {"amount": units}, "$set": {"status": "active"}})

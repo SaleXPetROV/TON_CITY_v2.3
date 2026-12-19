@@ -22,7 +22,9 @@ def _setup():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from motor.motor_asyncio import AsyncIOMotorClient
-    db = AsyncIOMotorClient(os.environ["MONGO_URL"])[os.environ["DB_NAME"]]
+    # Weekly payouts are unique by week/game/rank, independently of the test user.
+    # This fixture finalizes weekly campaigns and therefore needs its own database.
+    db = AsyncIOMotorClient(os.environ["MONGO_URL"])["test_gram_games_" + uuid.uuid4().hex]
     state = {"user": None}
     admin = SimpleNamespace(id="gh-test-admin", username="ghadmin", is_admin=True)
     app = FastAPI()
@@ -56,7 +58,6 @@ def test_arcade_game_feeds_promotion():
     rival = f"gh-test-{uuid.uuid4().hex[:8]}"
     with c:
         call = c.portal.call
-        orig = {t: call(db.admin_settings.find_one, {"type": t}, {"_id": 0}) for t in ("arcade", "ads", "minigame_event")}
         ev = f"gh_ev_{uuid.uuid4().hex[:6]}"
         try:
             call(mr.seed_defaults, db)
@@ -127,17 +128,5 @@ def test_arcade_game_feeds_promotion():
             c.put("/api/admin/arcade", json={"enabled": False})
             assert c.get("/api/games/config").json() == {"button_enabled": False}
         finally:
-            for t, d in orig.items():
-                call(db.admin_settings.delete_one, {"type": t})
-                if d:
-                    call(db.admin_settings.insert_one, {**d, "type": t})
-            for coll in ("users",):
-                call(db[coll].delete_many, {"id": {"$in": [uid, rival]}})
-            for coll in ("arcade_sessions", "arcade_rewards", "arcade_attempts", "mg_user_containers", "mg_user_rewards",
-                         "mg_chest_days", "mg_user_puzzles", "mg_user_boosters"):
-                call(db[coll].delete_many, {"user_id": {"$in": [uid, rival]}})
-            call(db.minigame_points.delete_many, {"user_id": {"$in": [uid, rival]}})
-            call(db.city_pass_progress.delete_many, {"user_id": {"$in": [uid, rival]}})
-            call(db.mg_rewards.delete_many, {"code": {"$regex": "^ghtest"}})
-            call(db.minigame_points.delete_many, {"campaign_id": games_hub.board_id("snake")})
-            call(db.transactions.delete_many, {"user_id": {"$in": [uid, rival]}})
+            call(db.client.drop_database, db.name)
+            db.client.close()

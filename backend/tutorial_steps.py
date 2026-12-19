@@ -1,68 +1,19 @@
-"""
-Tutorial Steps Configuration (v2)
-=================================
-New 15-step flow where the user REALLY buys a T1 business (illusion mode),
-sees it idle for lack of fuel, gets gifted 50 biomass to make it active,
-REALLY buys a T3 resource lot from a hidden tutorial bot, and REALLY lists
-his own lot — all inside the real UI but isolated by the `tutorial:true` flag.
+"""Server-authoritative flow. Practice assets live only in users.tutorial_state."""
 
-Steps 0..14 (15 total):
- 0  welcome
- 1  go_dashboard   (GRAM CITY logo → /)
- 2  go_island      (→ /island)
- 3  fake_buy_plot  (click free cell → buy modal → Buy a Helios T1 business)
- 4  go_businesses  (→ /my-businesses, see the bought business)
- 5  explain_idle   (the Helios is idle — needs biomass; we gift 50 biomass)
- 6  go_trading_buy (→ /trading, Buy tab)
- 7  buy_lot        (click Buy on the 🤖 Tutorial Bot lot — gets 5 Neuro Core)
- 8  go_trading_my  (switch to My tab)
- 9  create_lot     (list 4 of 5 Neuro Core, 1 stays)
-10  observe_listing
-11  go_businesses_check (→ /my-businesses, see the 1 leftover Neuro Core)
-12  explain_t3_buff (read: T3 resources are also buffs for your businesses)
-13  go_credit
-14  go_leaderboard
-15  finish
-"""
-
-BLOCKED_WRITES_DURING_TUTORIAL = [
-    "/api/withdraw",
-    "/api/transactions/withdraw",
-    "/api/credit/apply",
-    "/api/loans/apply",
-    "/api/credit/take",
-    "/api/chat/messages",
-    "/api/chat/send",
-    # Real marketplace is OFF-LIMITS during the tutorial. The tutorial has its
-    # OWN isolated endpoints (/api/tutorial/create-lot, /api/tutorial/buy-lot);
-    # the real ones are never needed here. Blocking them prevents a user from
-    # calling the API directly to (a) list tutorial-granted resources on the
-    # public market, or (b) buy real players' resources with the temporary
-    # 50-TON practice balance (which would pay a real seller real TON that the
-    # buyer's balance restore then "refunds", i.e. money creation).
-    "/api/market/list",   # covers /market/list AND /market/list-resource
-    "/api/market/buy",
-]
-
-ALWAYS_ALLOWED = [
-    "/api/tutorial/",
-    "/api/auth/",
-    "/api/config",
-    "/api/health",
-    "/api/users/me",
-    "/api/me/",
-    "/api/notifications",
-    "/api/sprites/",
-    "/api/profile",
-    "/api/currency",
-    "/api/language",
-    "/api/business/catalog",
-    "/api/stats",
-    "/api/patrons",
-    "/api/cities",
-    "/api/chat",
-    "/api/security",
-]
+# Match whole route segments. These are write families, not a read/navigation
+# allowlist. Include both the current order book and older P2P aliases.
+BLOCKED_WRITES_DURING_TUTORIAL = (
+    "/api/market", "/api/city-market", "/api/spot", "/api/p2p", "/api/trade",
+    "/api/economy/trade", "/api/tenders", "/api/contracts", "/api/cooperation",
+    "/api/alliances/publish-offer", "/api/alliances/accept", "/api/alliances/cancel-offer",
+    "/api/alliances/counter-offer", "/api/alliances/me/level-up",
+    "/api/blackout", "/api/upgrades", "/api/island/buy", "/api/island/build",
+    "/api/plots", "/api/businesses/build", "/api/businesses/confirm-build",
+    "/api/businesses/demolish", "/api/businesses/buy-warehouse",
+    "/api/businesses/upgrade-warehouse", "/api/warehouses/rent", "/api/warehouses/create-rental",
+    "/api/rental", "/api/resource-buffs/activate", "/api/withdraw", "/api/transactions/withdraw",
+    "/api/credit/apply", "/api/credit/take", "/api/loans/apply",
+)
 
 
 TUTORIAL_STEPS = [
@@ -111,10 +62,15 @@ def get_next_step(current_id: str):
 def is_write_blocked_during_tutorial(method: str, path: str) -> bool:
     if method.upper() not in ("POST", "PUT", "PATCH", "DELETE"):
         return False
-    for prefix in BLOCKED_WRITES_DURING_TUTORIAL:
-        if path.startswith(prefix):
-            return True
-    return False
+    if any(path == prefix or path.startswith(prefix + "/") for prefix in BLOCKED_WRITES_DURING_TUTORIAL):
+        return True
+    parts = path.strip("/").split("/")
+    if parts[:1] != ["api"] or len(parts) < 3:
+        return False
+    if parts[1] in ("business", "businesses"):
+        return any(segment in ("upgrade", "capture", "claim", "buy", "sell", "seize")
+                   for segment in parts[2:])
+    return parts[1] == "cities" and "plots" in parts and parts[-1] in ("buy", "build", "capture")
 
 
 def is_api_allowed_in_step(step_id: str, path: str) -> bool:

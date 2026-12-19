@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
-SEED_REV = 10
+SEED_REV = 11
 
 
 def _ru_list(xs: List[str]) -> str:
@@ -47,10 +47,10 @@ def generated() -> List[Dict[str, Any]]:
         en = (BIZ.get(code) or {}).get("en") or (b.get("name") or {}).get("en") or ""
         old = (b.get("name") or {}).get("ru") or ""
         prod = rn(b.get("produces"))
-        cons = [f"{rn(r)} ({str(v).replace('.', ',')} на ед.)" for r, v in (b.get("consumes") or {}).items()]
+        cons = [f"{rn(r)} ({str(v).replace('.', ',')} в сутки)" for r, v in (b.get("consumes") or {}).items()]
         up = (UPGRADE_COSTS_TABLE.get(code, {}).get(2) or {}).get("resource")
         text = (f"{b.get('icon', '🏭')} {name} — бизнес эшелона {b.get('tier')}. Производит: {prod}. "
-                + (f"Тратит в смену: {_ru_list(cons)}. " if cons else "Сырьё не нужно. ")
+                + (f"Расход на первом уровне — {_ru_list(cons)}. " if cons else "Сырьё не нужно. ")
                 + (f"Для улучшения до ур. 2 и выше нужен ещё ресурс «{rn(up)}»." if up else ""))
         q = [f"что производит {name}", f"что делает {name}", f"{name}", f"что тратит {name}", f"сырье для {name}",
              f"что нужно для улучшения {name}", f"какой ресурс нужен для апгрейда {name}", f"{name} что дает",

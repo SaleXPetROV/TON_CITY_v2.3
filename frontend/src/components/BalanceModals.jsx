@@ -274,6 +274,7 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
   };
 
   const handleActivatePromo = async () => {
+    if (isActivatingPromo) return;
     if (!promoCode.trim()) {
       toast.error(t('enterPromoCodeError'));
       return;
@@ -281,21 +282,18 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
     setIsActivatingPromo(true);
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`${API}/promo/activate?code=${encodeURIComponent(promoCode.trim())}`, {
+      const res = await fetch(`${API}/promo/activate`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: promoCode.trim() })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || 'Error');
       toast.success(`${t('promoActivated')} +${data.amount} GRAM`);
       setPromoCode('');
       
-      // Мгновенно обновляем баланс локально
-      if (data.new_balance !== undefined) {
-        if (updateBalance) updateBalance(data.new_balance);
-        window.dispatchEvent(new CustomEvent('balanceUpdate', { detail: { balance: data.new_balance } }));
-      }
-      // Вызываем onSuccess для полного обновления данных пользователя из БД
+      // A retry can return a historic receipt. Refresh both assets from the account.
+      window.dispatchEvent(new CustomEvent('balanceRefresh'));
       if (onSuccess) onSuccess();
     } catch (e) { toast.error(e.message); }
     finally { setIsActivatingPromo(false); }

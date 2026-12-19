@@ -165,6 +165,7 @@ function RulesModal({ s, t, lang, onClose }) {
           <li>{t('sn_r_real')}</li>
           <li>{t('sn_r_city')}</li>
           <li>{t('sn_r_linked')}</li>
+          <li>{t('sn_r_cap')}</li>
         </ul>
 
         {r && (

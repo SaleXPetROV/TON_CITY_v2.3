@@ -812,22 +812,6 @@ export default function AdminPage({ user }) {
     }
   };
 
-  const createPromo = async () => {
-    try {
-      await axios.post(`${API}/admin/promo/create`, null, {
-        params: { name: promoName, amount: parseFloat(promoAmount), max_uses: parseInt(promoMaxUses) },
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      toast.success('Promo created');
-      setPromoName('');
-      setPromoAmount('');
-      setPromoMaxUses('');
-      loadData();
-    } catch (error) {
-      toast.error('Failed to create promo');
-    }
-  };
-
   // Supported broadcast languages (aliases per user requirement).
   const BROADCAST_LANGS = [
     { code: 'gb', label: '🇬🇧 English' },
@@ -1087,18 +1071,27 @@ export default function AdminPage({ user }) {
   };
 
   const handleCreatePromo = async () => {
-    if (!promoName || !promoAmount) {
-      toast.error('Заполните название и сумму');
+    const uses = Number(promoMaxUses || '100');
+    // 1 $CITY = 1000 microGRAM. No rounding of the admin's requested price.
+    if (!promoName.trim() || !/^\d+(?:\.\d{1,3})?$/.test(promoAmount) ||
+        Number(promoAmount) <= 0 || !Number.isSafeInteger(uses) || uses <= 0) {
+      toast.error('Укажите название, сумму в $CITY до трёх знаков и целый лимит');
+      return;
+    }
+    const [whole, fraction = ''] = promoAmount.split('.');
+    const micro = Number(whole) * 1000 + Number(fraction.padEnd(3, '0'));
+    if (!Number.isSafeInteger(micro * uses)) {
+      toast.error('Слишком большой бюджет');
       return;
     }
     try {
       await axios.post(`${API}/admin/promo/create`, {
-        name: promoName,
-        code: promoCode || promoName.toUpperCase().replace(/\s/g, ''),
-        amount: parseFloat(promoAmount),
-        max_uses: parseInt(promoMaxUses) || 100,
+        name: promoName.trim(),
+        code: promoCode.trim() || promoName.toUpperCase().replace(/\s/g, ''),
+        amount: (micro / 1000000).toFixed(6),
+        max_uses: uses,
       }, { headers: { Authorization: `Bearer ${token}` } });
-      toast.success('Промокод создан');
+      toast.success('Черновик сохранён. Для активации подтвердите резерв.');
       setPromoName('');
       setPromoAmount('');
       setPromoMaxUses('');
@@ -1107,15 +1100,27 @@ export default function AdminPage({ user }) {
     } catch (e) { toast.error(getApiErrorMessage(e) || 'Ошибка'); }
   };
 
-  const handleDeletePromo = async (promoId) => {
-    if (!window.confirm('Удалить этот промокод?')) return;
+  const handleFundPromo = async (promo) => {
+    const total = (promo.required_micro / 1000000).toFixed(6);
+    if (!window.confirm(`Зарезервировать ${total} GRAM с вашего реального баланса для кода ${promo.code}? После закрытия неиспользованный остаток вернётся вам.`)) return;
     try {
-      await axios.delete(`${API}/admin/promo/${promoId}`, {
+      await axios.post(`${API}/admin/promo/${encodeURIComponent(promo.id)}/fund`, {
+        confirmed_micro: promo.required_micro,
+      }, { headers: { Authorization: `Bearer ${token}` } });
+      toast.success('Бюджет зарезервирован');
+      loadData();
+    } catch (e) { toast.error(getApiErrorMessage(e) || 'Резерв не подтверждён'); }
+  };
+
+  const handleDeletePromo = async (promoId) => {
+    if (!window.confirm('Закрыть промокод? Неиспользованный резерв вернётся плательщику. История сохранится.')) return;
+    try {
+      await axios.delete(`${API}/admin/promo/${encodeURIComponent(promoId)}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
-      toast.success('Промокод удалён');
-      setPromos(promos.filter(p => p.id !== promoId));
-    } catch (e) { toast.error(getApiErrorMessage(e) || 'Ошибка удаления'); }
+      toast.success('Промокод закрыт');
+      setPromos(current => current.filter(p => p.id !== promoId));
+    } catch (e) { toast.error(getApiErrorMessage(e) || 'Ошибка закрытия'); }
   };
 
   const handleLoadUserDetail = async () => {
@@ -2562,7 +2567,7 @@ export default function AdminPage({ user }) {
                   <Input
                     data-testid="promo-amount-input"
                     type="number"
-                    step="0.01"
+                    min="0.001" step="0.001"
                     max={MAX_PRICE_VALUE}
                     placeholder="Сумма $CITY"
                     value={promoAmount}
@@ -2571,34 +2576,41 @@ export default function AdminPage({ user }) {
                   />
                   <Input
                     type="number"
-                    placeholder="Макс. использований"
+                    min="1" step="1" placeholder="Макс. использований (100)"
                     value={promoMaxUses}
                     onChange={(e) => setPromoMaxUses(e.target.value)}
                     className="bg-white/5 border-white/10"
                   />
                 </div>
                 <Button data-testid="create-promo-btn" onClick={handleCreatePromo} className="btn-cyber">
-                  <Gift className="w-4 h-4 mr-1" /> Создать промокод
+                  <Gift className="w-4 h-4 mr-1" /> Создать черновик
                 </Button>
               </div>
 
               {/* Existing promos */}
               <div className="glass-panel rounded-xl p-4 border border-white/10">
                 <h3 className="font-unbounded text-sm font-bold text-white mb-3">Промокоды ({promos.length})</h3>
-                <p className="text-xs text-text-muted mb-3">Каждый пользователь может использовать промокод только 1 раз</p>
+                <p className="text-xs text-text-muted mb-3">Одна выплата на игрока. Код начинает действовать после подтверждения полного бюджета.</p>
                 <div className="space-y-2 max-h-64 overflow-y-auto">
                   {promos.map(p => (
                     <div key={p.id} className="flex items-center justify-between p-3 bg-white/5 rounded-lg text-sm">
                       <div>
                         <div className="font-mono text-cyber-cyan font-bold">{p.code || p.name}</div>
                         <div className="text-text-muted text-xs">{p.name}</div>
+                        <div className="text-xs text-text-muted">{p.reserve_id ? 'Бюджет подтверждён' : p.required_micro === null ? 'Требует сверки' : 'Без резерва'}</div>
                       </div>
                       <div className="flex items-center gap-3">
                         <div className="text-right">
-                          <div className="text-signal-amber font-bold">{formatCity(tonToCity(p.amount))} $CITY</div>
+                          <div className="text-signal-amber font-bold">{formatCity(tonToCity(p.amount), 3)} $CITY</div>
                           <div className="text-xs text-text-muted">Использовано: {p.current_uses || 0}/{p.max_uses || '∞'}</div>
                         </div>
+                        {!p.reserve_id && p.required_micro > 0 && (p.is_active || p.funding_status === 'draft') && (
+                          <Button size="sm" onClick={() => handleFundPromo(p)} data-testid={`fund-promo-${p.id}`}>
+                            Резерв {(p.required_micro / 1000000).toFixed(6)} GRAM
+                          </Button>
+                        )}
                         <Button
+                          aria-label="Закрыть промокод"
                           size="sm"
                           variant="destructive"
                           className="h-8 w-8 p-0"

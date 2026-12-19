@@ -101,16 +101,10 @@ async def report(db) -> Dict[str, Any]:
                                                 "bonus": {"$sum": "$bonus_balance"}}}]).to_list(1)
     real = float((agg[0] if agg else {}).get("real", 0) or 0)
     bonus = float((agg[0] if agg else {}).get("bonus", 0) or 0)
-    # withdrawals waiting to be paid: amount_ton (new records) or amount (old records)
-    _wq = {"tx_type": {"$in": ["withdrawal", "instant_withdrawal"]}, "status": {"$in": ["pending", "processing"]}}
-    _a1 = await db.transactions.aggregate([{"$match": {**_wq, "amount_ton": {"$exists": True}}},
-                                           {"$group": {"_id": None, "s": {"$sum": "$amount_ton"}}}]).to_list(1)
-    _a2 = await db.transactions.aggregate([{"$match": {**_wq, "amount_ton": {"$exists": False}}},
-                                           {"$group": {"_id": None, "s": {"$sum": "$amount"}}}]).to_list(1)
-    pending_w = float((_a1[0] if _a1 else {}).get("s", 0) or 0) + float((_a2[0] if _a2 else {}).get("s", 0) or 0)
-    # money frozen for rentals is still the players' money -> a liability
-    aggf = await db.users.aggregate([{"$group": {"_id": None, "s": {"$sum": "$frozen_ton"}}}]).to_list(1)
-    pending_w += float((aggf[0] if aggf else {}).get("s", 0) or 0)
+    from core.liabilities import snapshot, total
+    pending_w = await total(db.transactions, "amount_ton",
+        {"tx_type":{"$in":["withdrawal","instant_withdrawal"]},
+         "status":{"$in":["pending","processing","needs_review"]}}, "$amount", True)
     # assets
     wallets = []
     assets = 0.0
@@ -122,8 +116,10 @@ async def report(db) -> Dict[str, Any]:
             unknown += 1
         else:
             assets += b
-    liabilities = round(real + pending_w, 6)
-    coverage = round(assets - liabilities, 6) if wallets and unknown < len(wallets) else None
+    known = assets if wallets and not unknown else None
+    cash, game = await snapshot(db, known, real, bonus, pending_w)
+    liabilities = cash["claims"]
+    coverage = round(assets-liabilities,6) if known is not None else None
     # review items
     stuck_cutoff = _iso(now - timedelta(minutes=STUCK_MINUTES))
     crediting = await db.deposits.find({"status": "crediting", "created_at": {"$lt": stuck_cutoff}}, {"_id": 0}).to_list(200)
@@ -132,6 +128,14 @@ async def report(db) -> Dict[str, Any]:
                                              "processing_started": {"$lt": stuck_cutoff}}, {"_id": 0}).to_list(200)
     review = await db.transactions.find({"status": "needs_review"}, {"_id": 0}).sort("needs_review_at", -1).to_list(200)
     alerts = []
+    if cash["expected_assets"] is None:
+        alerts.append({"level":"warning", "text":"Нет сверенного начального остатка. Расхождение с сетью неизвестно."})
+    elif cash["difference"] is not None and abs(cash["difference"]) > 1:
+        alerts.append({"level":"critical", "text":f"Расхождение с сетью {cash['difference']:+.6f} GRAM."})
+    if cash["spot_real"] < 0:
+        alerts.append({"level":"critical", "text":"Нарушена разбивка резерва Spot."})
+    if game["bonus_face"] and game["bonus_expected"] is None:
+        alerts.append({"level":"warning","text":"Нет закрытых когорт бонусов. Для стресс-сценария учтён весь номинал."})
     if coverage is not None and coverage < float(s["alert_coverage_ton"]):
         alerts.append({"level": "critical", "text": f"Не хватает GRAM на кошельках проекта: покрытие {coverage:.4f} GRAM."})
     if wallets and unknown:
@@ -145,7 +149,7 @@ async def report(db) -> Dict[str, Any]:
     if review:
         alerts.append({"level": "critical", "text": f"Выводов, требующих проверки (выплата могла уйти): {len(review)}."})
     return {
-        "at": _iso(now),
+        "at": _iso(now), "cash": cash, "game": game,
         "liabilities": {"real_balances_ton": round(real, 6), "pending_withdrawals_ton": round(pending_w, 6),
                         "total_ton": liabilities, "bonus_balances_ton": round(bonus, 6)},
         "assets": {"wallets": wallets, "total_ton": round(assets, 6)},
@@ -165,39 +169,48 @@ async def _log(db, admin, action: str, target: str, extra: Dict[str, Any]) -> No
                                         "admin": getattr(admin, "username", None) or getattr(admin, "id", None),
                                         "details": extra, "timestamp": _iso(_now())})
     except Exception:
-        pass
+        from core import atomic
+        if atomic.active():
+            raise
 
 
 async def resolve_deposit(db, admin, deposit_id: str, action: str) -> Dict[str, Any]:
     if action not in ("credit", "dismiss"):
         raise HTTPException(status_code=400, detail="action must be credit or dismiss")
-    new_status = "completed" if action == "credit" else "dismissed"
-    d = await db.deposits.find_one_and_update({"id": deposit_id, "status": "crediting"},
-                                              {"$set": {"status": new_status, "resolved_at": _iso(_now()),
-                                                        "resolved_by": getattr(admin, "id", None)}})
-    if not d:
-        raise HTTPException(status_code=409, detail="Пополнение уже обработано")
     if action == "credit":
-        amt = float(d.get("amount_ton", 0) or 0)
-        await db.users.update_one({"id": d["user_id"]}, {"$inc": {"balance_ton": amt, "total_deposited": amt}})
+        raise HTTPException(409,"verified_event_and_dual_approval_required")
+    new_status = "dismissed"
+    d = await db.deposits.find_one_and_update({"id":deposit_id,"status":"crediting"},
+        {"$set":{"status":new_status,"resolved_at":_iso(_now()),"resolved_by":admin.id}})
+    if not d:
+        raise HTTPException(409, "deposit_already_resolved")
     await _log(db, admin, f"deposit_{action}", deposit_id, {"amount_ton": d.get("amount_ton"), "user_id": d.get("user_id")})
     return {"ok": True, "status": new_status}
 
 
 async def resolve_withdrawal(db, admin, tx_id: str, action: str) -> Dict[str, Any]:
+    from core import atomic
+    return await atomic.run(db, lambda store: _resolve_withdrawal(store, admin, tx_id, action))
+
+
+async def _resolve_withdrawal(db, admin, tx_id, action):
+    import math
     if action not in ("confirm", "refund"):
         raise HTTPException(status_code=400, detail="action must be confirm or refund")
     new_status = "completed" if action == "confirm" else "refunded"
     t = await db.transactions.find_one_and_update(
-        {"id": tx_id, "status": {"$in": ["needs_review", "processing"]}},
+        {"id": tx_id, "status": "needs_review", "tx_type": {"$in": ["withdrawal", "instant_withdrawal"]}},
         {"$set": {"status": new_status, "resolved_at": _iso(_now()), "resolved_by": getattr(admin, "id", None),
                   **({"completed_at": _iso(_now())} if action == "confirm" else {})}})
     if not t:
         raise HTTPException(status_code=409, detail="Заявка уже обработана")
     if action == "refund":
-        amt = float(t.get("amount_ton", t.get("amount", 0)) or 0)
-        if t.get("user_id"):
-            await db.users.update_one({"id": t["user_id"]}, {"$inc": {"balance_ton": amt}})
+        amt = abs(float(t.get("amount_ton", t.get("amount", 0)) or 0))
+        if not math.isfinite(amt) or not amt or not t.get("user_id") or t.get("blockchain_hash"):
+            raise HTTPException(409, "withdrawal_requires_audit")
+        paid = await db.users.update_one({"id": t["user_id"]}, {"$inc": {"balance_ton": amt}})
+        if not paid.matched_count:
+            raise HTTPException(409, "withdrawal_owner_missing")
     await _log(db, admin, f"withdrawal_{action}", tx_id, {"amount_ton": t.get("amount_ton"), "user_id": t.get("user_id"),
                                                          "blockchain_hash": t.get("blockchain_hash")})
     return {"ok": True, "status": new_status}
@@ -216,14 +229,17 @@ async def daily_check(db) -> Dict[str, Any]:
                                        message=text, type_key="reconciliation_alert", priority="warning")
         except Exception as e:
             logger.warning(f"reconciliation alert failed: {e}")
-    await db.reconciliation_runs.insert_one({"at": rep["at"], "coverage_ton": rep["coverage_ton"],
+    if any(row["level"] == "critical" for row in bad):
+        await db.reconciliation_incidents.update_one({"_id":rep["at"][:10]},
+            {"$set":{"last_seen":rep["at"], "alerts":bad}, "$setOnInsert":{"status":"open"}}, upsert=True)
+    await db.reconciliation_runs.insert_one({"at": rep["at"], "cash":rep["cash"], "game":rep["game"], "coverage_ton": rep["coverage_ton"],
                                              "liabilities_ton": rep["liabilities"]["total_ton"],
                                              "assets_ton": rep["assets"]["total_ton"],
                                              "alerts": [a["text"] for a in rep["alerts"]]})
     return {"alerts": len(bad)}
 
 
-def create_reconciliation_router(db, get_current_admin) -> APIRouter:
+def create_reconciliation_router(db, get_current_admin, finance_admin=None) -> APIRouter:
     r = APIRouter(prefix="/api/admin/reconciliation", tags=["reconciliation"])
 
     @r.get("/report")
@@ -248,11 +264,11 @@ def create_reconciliation_router(db, get_current_admin) -> APIRouter:
         return await get_settings(db)
 
     @r.post("/deposits/{deposit_id}/{action}")
-    async def act_deposit(deposit_id: str, action: str, admin=Depends(get_current_admin)):
+    async def act_deposit(deposit_id: str, action: str, admin=Depends(finance_admin or get_current_admin)):
         return await resolve_deposit(db, admin, deposit_id, action)
 
     @r.post("/withdrawals/{tx_id}/{action}")
-    async def act_withdrawal(tx_id: str, action: str, admin=Depends(get_current_admin)):
+    async def act_withdrawal(tx_id: str, action: str, admin=Depends(finance_admin or get_current_admin)):
         return await resolve_withdrawal(db, admin, tx_id, action)
 
     @r.post("/run")

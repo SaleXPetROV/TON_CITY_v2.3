@@ -1,3 +1,5 @@
+import { LoanTerms, loanLimit } from '@/components/LoanTerms';
+import { useTradeRequest } from '@/lib/useTradeRequest';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -51,6 +53,9 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
   const [repayAmount, setRepayAmount] = useState('');
   const [isRepaying, setIsRepaying] = useState(false);
   
+  const sendApplication = useTradeRequest();
+  const sendPayment = useTradeRequest();
+  const limit = loanLimit(creditCalc, lenderType);
   const token = localStorage.getItem('token');
 
   useEffect(() => {
@@ -109,16 +114,14 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
     }
     setIsApplying(true);
     try {
-      const res = await fetch(`${API}/credit/apply`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          collateral_business_id: selectedBusiness,
-          amount: parseFloat(amount) / 1000,  // Convert $CITY to TON for backend
-          salary_deduction_percent: parseFloat(deductionPercent),
-          lender_type: lenderType,
-        })
-      });
+      const res = await sendApplication({
+        collateral_business_id: selectedBusiness, amount: parseFloat(amount) / 1000,
+        salary_deduction_percent: parseFloat(deductionPercent), lender_type: lenderType
+      }, payload => fetch(API + '/credit/apply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify(payload)
+      }));
+      if (!res) return;
       if (!res.ok) {
         const err = await res.json();
         throw new Error(formatErrorDetail(err.detail) || t('error'));
@@ -133,7 +136,7 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
       fetchData();
       // Обновляем баланс в sidebar
       if (refreshBalance) refreshBalance();
-      if (updateBalance) updateBalance(data.amount);
+      else if (updateBalance) updateBalance(data.amount);
     } catch (e) { toast.error(e.message); }
     finally { setIsApplying(false); }
   };
@@ -143,10 +146,13 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
     setIsRepaying(true);
     try {
       const payAmt = repayAmount ? parseFloat(repayAmount) / 1000 : 0;  // Convert $CITY to TON
-      const res = await fetch(`${API}/credit/repay/${selectedLoan.id}?amount=${payAmt}`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      if (repayAmount && !(payAmt > 0)) throw new Error(t('error'));
+      const res = await sendPayment({ credit_id: selectedLoan.id, amount: payAmt },
+        ({credit_id, amount, request_id}) => fetch(API + '/credit/repay/' + encodeURIComponent(credit_id)
+          + '?' + new URLSearchParams({amount,request_id}), {
+          method: 'POST', headers: { Authorization: 'Bearer ' + token }
+        }));
+      if (!res) return;
       if (!res.ok) {
         const err = await res.json();
         throw new Error(formatErrorDetail(err.detail) || t('error'));
@@ -158,7 +164,7 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
       fetchData();
       // Обновляем баланс в sidebar (вычитаем погашенную сумму)
       if (refreshBalance) refreshBalance();
-      if (updateBalance) updateBalance(-data.paid_amount);
+      else if (updateBalance) updateBalance(-data.paid_amount);
     } catch (e) { toast.error(e.message); }
     finally { setIsRepaying(false); }
   };
@@ -291,7 +297,10 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
                           {loan.status === 'overdue' && (
                             <div className="mt-2 text-red-400 text-xs flex items-center gap-1">
                               <AlertCircle className="w-3 h-3" />
-                              {t('overdueWarning')}
+                              {loan.contract_version === 2
+                                ? (language === 'ru' ? 'Для снятия просрочки осталось внести ' : 'To clear arrears, pay ')
+                                  + formatCity(tonToCity(Math.min(loan.remaining, loan.minimum_payment - (loan.cure_paid || 0)))) + ' $CITY'
+                                : t('overdueWarning')}
                             </div>
                           )}
                         </div>
@@ -331,6 +340,7 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
               <Label>{t('collateralStep')}</Label>
               <Select value={selectedBusiness} onValueChange={(v) => {
                 setSelectedBusiness(v);
+                setLenderType("government");
                 setCreditCalc(null);
                 setAmount('');
                 calculateCredit(v);
@@ -355,17 +365,7 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
 
             {creditCalc && (
               <>
-                {/* Info */}
-                <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 text-sm">
-                  <div className="flex justify-between mb-1">
-                    <span className="text-text-muted">{t('businessCostLabel') || 'Стоимость бизнеса + земля'}:</span>
-                    <span className="text-white font-bold">{formatCity(tonToCity(creditCalc.business_value))} $CITY</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-text-muted">{t('maxCreditLabel')}</span>
-                    <span className="text-amber-400 font-bold">{formatCity(tonToCity(creditCalc.max_credit))} $CITY</span>
-                  </div>
-                </div>
+                <LoanTerms calc={creditCalc} lender={lenderType} lang={language} />
 
                 {/* Step 2: Lender */}
                 <div>
@@ -404,18 +404,18 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
                     type="number"
                     step="1"
                     min="1"
-                    max={Math.min(MAX_PRICE_VALUE, Math.floor(tonToCity(creditCalc.max_credit)))}
+                    max={Math.min(MAX_PRICE_VALUE, Math.floor(tonToCity(limit)))}
                     value={amount}
                     onChange={(e) => setAmount(clampPriceValue(e.target.value))}
-                    placeholder={`${t('upToCityLabel') || 'До'} ${formatCity(tonToCity(creditCalc.max_credit))} $CITY`}
+                    placeholder={`${t('upToCityLabel') || 'До'} ${formatCity(tonToCity(limit))} $CITY`}
                     className="bg-white/5 border-white/10"
                   />
-                  {amount && parseFloat(amount) > Math.floor(tonToCity(creditCalc.max_credit)) && (
+                  {amount && parseFloat(amount) > Math.floor(tonToCity(limit)) && (
                     <p className="text-xs text-red-400 mt-1" data-testid="credit-amount-over-max">
-                      Сумма не может превышать {formatCity(tonToCity(creditCalc.max_credit))} $CITY
+                      Сумма не может превышать {formatCity(tonToCity(limit))} $CITY
                     </p>
                   )}
-                  {amount && parseFloat(amount) > 0 && parseFloat(amount) <= Math.floor(tonToCity(creditCalc.max_credit)) && (
+                  {amount && parseFloat(amount) > 0 && parseFloat(amount) <= Math.floor(tonToCity(limit)) && (
                     <div className="text-xs text-text-muted mt-1">
                       {t('returnWithInterest')} <span className="text-amber-400 font-bold">
                         {formatCity(parseFloat(amount) * (1 + (lenderType === 'government' ? creditCalc.government.interest_rate : (creditCalc.banks?.find(b => b.bank_id === lenderType)?.interest_rate || 0.20))))} $CITY
@@ -477,8 +477,8 @@ export default function CreditPage({ user, refreshBalance, updateBalance }) {
               onClick={handleApply}
               disabled={(() => {
                 if (!creditCalc || !amount || !deductionPercent || isApplying) return true;
-                const maxCity = Math.floor(tonToCity(creditCalc.max_credit));
-                if (parseFloat(amount) <= 0 || parseFloat(amount) > maxCity) return true;
+                const maxCity = Math.floor(tonToCity(limit));
+                if (!(parseFloat(amount) > 0) || parseFloat(amount) > maxCity) return true;
                 const isGov = lenderType === 'government';
                 const maxDedPct = isGov
                   ? Math.round((creditCalc.government?.max_salary_deduction ?? 0.40) * 100)

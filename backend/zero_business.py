@@ -1,19 +1,8 @@
-"""Level-0 (застолблённый) business onboarding mechanic — shared helpers.
+"""One T1 trial per account. Trial inputs exist only on the owning business.
 
-Lifecycle:
-  * A user with ZERO real businesses AND `has_graduated_zero != True` may claim
-    ("застолбить") exactly ONE business from the map for 0 TON at level 0.
-  * While a level-0 business is held, the user cannot buy/build anything else,
-    cannot take credit, and resource-sale proceeds go to `bonus_balance`.
-  * Upgrading level 0 -> 1 costs the current map price in $CITY paid strictly
-    from the REAL balance, removes the auto marketplace lot, and sets
-    `has_graduated_zero = True` (permanent — no more level-0 claims ever).
-  * The claimed business is auto-listed on the marketplace at map_price * 1.2.
-    Proceeds from that lot go to the ADMIN, not the claimer. The lot cannot be
-    delisted. When bought, the buyer receives a normal level-1 business (empty
-    storage), the old owner loses it (and can claim again), and gets a notice.
+The automatic listing still quotes the map price × 1.2. A completed sale,
+upgrade or expiry closes the reservation without restoring eligibility.
 """
-
 ZERO_PRICE_MULTIPLIER = 1.2
 CITY_PER_TON = 1000
 
@@ -48,12 +37,38 @@ async def has_zero_business(db, user_ids) -> bool:
     return (await get_zero_business(db, user_ids)) is not None
 
 
-async def can_stake_zero(db, user_doc, user_ids) -> bool:
-    """Eligible to claim a level-0 business: exactly 0 real businesses AND never
-    graduated (never upgraded a level-0 to level-1)."""
-    if user_doc and user_doc.get("has_graduated_zero"):
+def is_trial_type(business_type):
+    """Only types recognized by the economy as T1 may receive a free trial."""
+    from business_config import BUSINESSES, BUSINESS_KEY_MAP
+    if not isinstance(business_type, str):
         return False
-    return (await count_real_businesses(db, user_ids)) == 0
+    cfg = BUSINESSES.get(BUSINESS_KEY_MAP.get(business_type, business_type)) or {}
+    return cfg.get("tier") == 1
+
+
+async def can_stake_zero(db, user_doc, user_ids, business_type=None, *, session=None) -> bool:
+    """Eligibility is tied to the account, independent of browser or device."""
+    if not user_doc or not user_doc.get("id") or user_doc.get("has_graduated_zero"):
+        return False
+    if user_doc.get("zero_trial_claim") is not None or user_doc.get("tutorial_active") or user_doc.get("tutorial_status") == "in_progress":
+        return False
+    if business_type is not None and not is_trial_type(business_type):
+        return False
+    ids = list({i for i in [*user_ids, user_doc["id"], user_doc.get("wallet_address"),
+                            user_doc.get("email"), user_doc.get("username")] if i})
+    if await db.businesses.find_one({
+        "$or": [{field: {"$in": ids}} for field in ("owner", "owner_wallet", "rental_owner")],
+        "is_trial": {"$ne": True}, "tutorial": {"$ne": True},
+    }, {"_id": 1}, session=session):
+        return False
+    # The old app deleted expired businesses. Its zero-cost receipt is still
+    # evidence of the original grant even if no user-side marker was recorded.
+    previous = await db.transactions.find_one({
+        "user_id": user_doc["id"], "status": "completed", "amount_ton": 0, "amount_city": 0,
+        "$or": [{"type": "zero_trial"}, {"type": "land_purchase", "island_id": "ton_island"},
+                {"type": "business_build", "business_type": {"$exists": True}}],
+    }, {"_id": 1}, session=session)
+    return previous is None
 
 
 async def should_credit_bonus(db, user_ids) -> bool:
@@ -85,7 +100,7 @@ async def city_market_payout_is_real(db, user_ids) -> bool:
                and not d.get("is_zero_business") for d in docs)
 
 
-async def create_zero_listing(db, business, seller_user_id, seller_username, uuid_mod, datetime_mod, timezone_mod):
+async def create_zero_listing(db, business, seller_user_id, seller_username, uuid_mod, datetime_mod, timezone_mod, *, session=None):
     """Auto-create the marketplace lot for a freshly claimed level-0 business.
     Price is FIXED at map_price * 1.2 at claim time. Returns the listing id.
     The `business` payload mirrors a normal sale listing (translated name,
@@ -135,139 +150,106 @@ async def create_zero_listing(db, business, seller_user_id, seller_username, uui
         "status": "active",
         "created_at": datetime_mod.now(timezone_mod.utc).isoformat(),
     }
-    await db.land_listings.insert_one(listing.copy())
+    await db.land_listings.insert_one(listing.copy(), session=session)
     return listing_id, price
 
 
-# Tier-3 lease welcome bonus (credited to bonus_balance on claiming a level-0
-# tier-3 business; reclaimed on lease end / seizure if it is NOT bought out).
-LEASE_TON_BONUS = 5.0
+async def grant_zero_consumption(db, user_id, business_type, business_id=None, *, session=None):
+    """Attach the starter batch once, only to the account's reserved business."""
+    from business_config import get_consumption_breakdown, RESOURCE_TYPES
+    from core import wallet
+    if not business_id or not user_id or not is_trial_type(business_type):
+        return {}
+    grant_id = wallet.key("zero-trial", user_id)
+    reserved = await db.users.find_one({
+        "id": user_id, "zero_trial_claim.grant_id": grant_id, "zero_trial_claim.business_id": business_id,
+        "zero_trial_claim.status": "active",
+    }, {"_id": 1}, session=session)
+    if not reserved:
+        return {}
+    inputs = {res: amount for res, amount in get_consumption_breakdown(business_type, 1).items()
+              if res in RESOURCE_TYPES and amount > 0}
+    if not inputs:
+        return {}
+    result = await db.businesses.update_one({
+        "id": business_id, "owner": user_id, "business_type": business_type,
+        "is_zero_business": True, "level": 0, "zero_trial": {"$exists": False},
+    }, {"$set": {"zero_trial": {
+        "grant_id": grant_id, "business_id": business_id, "user_id": user_id, "business_type": business_type,
+        "initial_inputs": inputs, "remaining_inputs": dict(inputs), "practice_output": {},
+    }}}, session=session)
+    return inputs if result.modified_count else {}
 
 
-def _business_tier(business_type) -> int:
-    from business_config import BUSINESSES, BUSINESS_KEY_MAP
-    mapped = BUSINESS_KEY_MAP.get(business_type, business_type)
-    cfg = BUSINESSES.get(mapped) or BUSINESSES.get(business_type) or {}
-    try:
-        return int(cfg.get("tier", 1) or 1)
-    except (TypeError, ValueError):
-        return 1
+async def clawback_lease_bonus(db, owner_key, business, *, session=None, reason="returned") -> float:
+    """Close the trial while retaining a durable anti-replay receipt.
 
-
-async def grant_zero_consumption(db, user_id, business_type, business_id=None):
-    """On claiming a level-0 business, credit the user the business's DAILY
-    consumption norm of EVERY resource it needs (tier-2/3 businesses consume 2
-    resource types -> both daily norms are granted) so it can run immediately.
-    TON-denominated pseudo lines (e.g. profit_ton) are excluded.
-
-    Tier-3 businesses additionally receive a +5 TON welcome bonus on the bonus
-    balance; the amount is recorded on the business so it can be reclaimed if the
-    lease ends without the user buying the business out to level 1."""
-    from business_config import get_consumption_breakdown
-    _EXCLUDED = {"profit_ton", "ton", "city", "gram"}
-    breakdown = get_consumption_breakdown(business_type, 1) or {}
-    inc = {f"resources.{res}": amt for res, amt in breakdown.items() if amt and res not in _EXCLUDED}
-    # a FULL warehouse at the claim: nothing is given — no starting resources and no +5 TON. Measured as it was
-    # BEFORE this claim (the claimed business is already saved, its own space must not make the warehouse «not full»).
-    warehouse_full = False
-    try:
-        from core import warehouse as _whf
-        _uf = await db.users.find_one({"id": user_id}, {"_id": 0})
-        if _uf:
-            _bz = [b for b in await _whf.user_businesses(db, _uf) if not business_id or b.get("id") != business_id]
-            warehouse_full = bool((await _whf.user_warehouse(db, _uf, businesses=_bz))["full"])
-    except Exception:
-        warehouse_full = False
-    if warehouse_full:
-        inc = {}
-    # only what fits into the warehouse (it never goes over its capacity)
-    try:
-        from core import warehouse as _wh
-        from business_config import get_warehouse_weight as _ww
-        _u = await db.users.find_one({"id": user_id}, {"_id": 0})
-        if _u and inc:
-            _free = (await _wh.user_warehouse(db, _u))["free"]
-            _fit = {}
-            for _k, _amt in inc.items():
-                _w = _ww(_k.split(".", 1)[1]) or 1
-                _n = min(float(_amt), float(_free // _w))
-                if _n > 0:
-                    _fit[_k] = _n
-                    _free -= int(_n) * _w
-            inc = _fit
-    except Exception:
-        pass
-    if inc:
-        await db.users.update_one({"id": user_id}, {"$inc": inc})
-    # Tier-3 lease bonus: +5 TON to bonus balance (not when the warehouse was full at the claim).
-    if _business_tier(business_type) == 3 and not warehouse_full:
-        await db.users.update_one({"id": user_id}, {"$inc": {"bonus_balance": LEASE_TON_BONUS}})
-        if business_id:
-            await db.businesses.update_one(
-                {"id": business_id}, {"$set": {"lease_ton_bonus": LEASE_TON_BONUS}}
-            )
-    return breakdown
-
-
-async def clawback_lease_bonus(db, owner_key, business) -> float:
-    """When a leased (level-0) business that brought the tier-3 welcome bonus leaves the owner WITHOUT an upgrade to
-    level 1 (lease expiry / seizure / bought by another player), the owner's WHOLE bonus balance is taken (the owner's
-    decision: the bonus was given to build on; not building on it costs the bonus account). Never below 0.
-    Returns the amount reclaimed."""
-    amt = float((business or {}).get("lease_ton_bonus", 0) or 0)
-    if amt <= 0 or not owner_key:
+    Old lease bonuses were pooled with unrelated funds. There is no reliable
+    unspent amount, so flag such records for reconciliation, never debit them.
+    """
+    if not owner_key or not business or not business.get("id") or business.get("owner") != owner_key:
         return 0.0
-    user = await db.users.find_one(
-        {"$or": [{"id": owner_key}, {"wallet_address": owner_key}, {"email": owner_key}]},
-        {"_id": 0, "id": 1, "bonus_balance": 1},
-    )
+    if business.get("level") != 0 and not business.get("lease_ton_bonus"):
+        return 0.0
+    user = await db.users.find_one({"id": owner_key}, {"id": 1}, session=session)
     if not user:
+        user = await db.users.find_one({"$or": [{"wallet_address": owner_key}, {"email": owner_key}]},
+                                       {"id": 1}, session=session)
+    if not user or not user.get("id"):
         return 0.0
-    cur = float(user.get("bonus_balance", 0) or 0)
-    take = max(0.0, cur)
-    if take > 0:
-        # exactly what was read: a bonus credited a moment later is not taken by this clawback
-        await db.users.update_one({"id": user["id"]}, {"$inc": {"bonus_balance": -take}})
-    return take
+    uid, bid = user["id"], business["id"]
+    await db.users.update_one({"id": uid, "zero_trial_claim": None},
+                              {"$set": {"zero_trial_claim": {"business_id": bid, "status": reason, "legacy": True}}},
+                              session=session)
+    await db.users.update_one({"id": uid, "zero_trial_claim.business_id": bid, "zero_trial_claim.status": "active"},
+                              {"$set": {"zero_trial_claim.status": reason}}, session=session)
+    if business.get("lease_ton_bonus"):
+        await db.users.update_one({"id": uid, "zero_trial_review": None}, {"$set": {"zero_trial_review": {
+            "business_id": bid, "legacy_bonus": business["lease_ton_bonus"], "reason": "mixed_legacy_bonus",
+        }}}, session=session)
+    await db.businesses.update_one({"id": bid, "owner": owner_key, "level": 0,
+                                    "zero_trial.business_id": bid, "zero_trial.user_id": uid},
+                                   {"$unset": {"zero_trial": ""}}, session=session)
+    return 0.0
 
 
 # ─── Localized notification: "your level-0 business was bought on the market" ──
 ZERO_BOUGHT_NOTIF = {
     "en": {
         "title": "🏢 Business bought on the Marketplace",
-        "message": "Your level-0 business was purchased by another player on the Marketplace. You can now claim a new free business on the map.",
+        "message": "Your level-0 business was purchased by another player on the Marketplace.",
     },
     "ru": {
         "title": "🏢 Бизнес выкуплен на Маркетплейсе",
-        "message": "Ваш бизнес нулевого уровня был выкуплен другим игроком на Маркетплейсе. Теперь вы можете снова застолбить бесплатный бизнес на карте.",
+        "message": "Ваш бизнес нулевого уровня был выкуплен другим игроком на Маркетплейсе.",
     },
     "es": {
         "title": "🏢 Negocio comprado en el Mercado",
-        "message": "Otro jugador compró tu negocio de nivel 0 en el Mercado. Ahora puedes reclamar un nuevo negocio gratis en el mapa.",
+        "message": "Otro jugador compró tu negocio de nivel 0 en el Mercado.",
     },
     "zh": {
         "title": "🏢 企业在市场上被买走",
-        "message": "您的0级企业被其他玩家在市场上买走了。您现在可以在地图上重新认领一个免费企业。",
+        "message": "您的0级企业被其他玩家在市场上买走了。",
     },
     "fr": {
         "title": "🏢 Entreprise achetée sur le Marché",
-        "message": "Votre entreprise de niveau 0 a été achetée par un autre joueur sur le Marché. Vous pouvez maintenant réclamer une nouvelle entreprise gratuite sur la carte.",
+        "message": "Votre entreprise de niveau 0 a été achetée par un autre joueur sur le Marché.",
     },
     "de": {
         "title": "🏢 Unternehmen auf dem Marktplatz gekauft",
-        "message": "Dein Level-0-Unternehmen wurde von einem anderen Spieler auf dem Marktplatz gekauft. Du kannst jetzt ein neues kostenloses Unternehmen auf der Karte beanspruchen.",
+        "message": "Dein Level-0-Unternehmen wurde von einem anderen Spieler auf dem Marktplatz gekauft.",
     },
     "ja": {
         "title": "🏢 ビジネスがマーケットで購入されました",
-        "message": "あなたのレベル0ビジネスが他のプレイヤーにマーケットプレイスで購入されました。マップで新しい無料ビジネスを再び取得できます。",
+        "message": "あなたのレベル0ビジネスが他のプレイヤーにマーケットプレイスで購入されました。",
     },
     "ko": {
         "title": "🏢 마켓에서 비즈니스가 판매됨",
-        "message": "당신의 레벨 0 비즈니스가 마켓플레이스에서 다른 플레이어에게 구매되었습니다. 이제 지도에서 새로운 무료 비즈니스를 다시 선점할 수 있습니다.",
+        "message": "당신의 레벨 0 비즈니스가 마켓플레이스에서 다른 플레이어에게 구매되었습니다.",
     },
     "id": {
         "title": "🏢 Bisnis dibeli di Marketplace",
-        "message": "Bisnis level-0 Anda dibeli oleh pemain lain di Marketplace. Sekarang Anda dapat mengklaim bisnis gratis baru di peta.",
+        "message": "Bisnis level-0 Anda dibeli oleh pemain lain di Marketplace.",
     },
 }
 

@@ -1,3 +1,4 @@
+import { useTradeRequest } from '../../lib/useTradeRequest';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { Search, Zap, RefreshCw, Eye, X, ShieldCheck, Loader2, Package, Store } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -60,15 +61,26 @@ export default function BuyoutPanel({ token }) {
 
   useEffect(() => { if (view === 'trades') loadTrades(); }, [view, loadTrades]);
 
-  const deleteListing = async (listing_id) => {
-    if (!window.confirm('Удалить объявление с торговли? Ресурсы вернутся продавцу на склад.')) return;
+  const deleteListing = async (row) => {
+    const { listing_id, amount } = row;
+    const reason = window.prompt(
+      `На склад @${row.seller_username || row.seller_id} вернётся ${fmtCity(amount)} ед. ресурса «${row.resource_name}». Введите причину снятия лота.`,
+      'Снятие администратором'
+    )?.trim();
+    if (!reason) return;
+    if (reason.length > 160) return toast.error('Не более 160 символов');
     setDeletingId(listing_id);
     try {
-      const res = await axios.delete(`${API}/admin/market/listing/${listing_id}`, { headers });
+      const res = await axios.delete(`${API}/admin/market/listing/${listing_id}`, { headers, params: { reason, expected_amount: amount } });
       toast.success(`Объявление удалено, возвращено ${res.data?.returned?.amount || 0} ед. продавцу`);
       setTradeRows((prev) => prev.filter((r) => r.listing_id !== listing_id));
     } catch (e) {
-      toast.error(e?.response?.data?.detail || 'Не удалось удалить объявление');
+      if (e?.response?.status === 409) {
+        toast.error('Лот изменился. Проверьте остаток перед снятием.');
+        await loadTrades();
+      } else {
+        toast.error(e?.response?.data?.detail || 'Не удалось удалить объявление');
+      }
     } finally {
       setDeletingId(null);
     }
@@ -141,11 +153,13 @@ export default function BuyoutPanel({ token }) {
     setConfirmOpen(true);
   };
 
+  const trade = useTradeRequest();
   const doExecute = async () => {
     setExecuting(true);
     try {
       const body = { items: totals.payloadItems, mask_mode: maskMode, bot_username: maskMode === 'specific' ? botUsername : null };
-      const res = await axios.post(`${API}/admin/buyout/execute`, body, { headers });
+      const res = await trade(body, payload => axios.post(`${API}/admin/buyout/execute`, payload, { headers }));
+      if (!res) return;
       setConfirmOpen(false);
       setResult(res.data);
       toast.success(`Выкуплено ${res.data.total_units} ед. на ${fmtCity(res.data.total_cost_city)} $CITY`);
@@ -399,7 +413,7 @@ export default function BuyoutPanel({ token }) {
                     <td className="px-3 py-2 text-center text-cyan-400">{fmtCity(row.price_per_unit_city)} $CITY</td>
                     <td className="px-3 py-2 text-center text-amber-300">{fmtCity(row.total_city)} $CITY</td>
                     <td className="px-3 py-2 text-center">
-                      <button onClick={() => deleteListing(row.listing_id)} disabled={deletingId === row.listing_id}
+                      <button onClick={() => deleteListing(row)} disabled={deletingId === row.listing_id}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs bg-red-600/20 text-red-300 border border-red-600/40 hover:bg-red-600/30 disabled:opacity-40"
                         data-testid={`trade-delete-${row.listing_id}`}>
                         {deletingId === row.listing_id ? <Loader2 className="w-3 h-3 animate-spin" /> : <X className="w-3 h-3" />} Удалить

@@ -49,6 +49,8 @@ KINDS: Dict[str, tuple] = {
     "arcade_record":        ("in", "Игры: рекорд из тренировки засчитан в рейтинг", "Покупки"),
     "alliance_create":      ("in", "Создание альянсов", "Покупки"),
     "delivery_speedup":     ("in", "Ускорение доставки", "Покупки"),
+    "credit_principal":     ("in", "Возврат тела государственного кредита", "Кредиты"),
+    "credit_interest":      ("in", "Проценты и пени по кредитам", "Кредиты"),
     "credit_repaid":        ("in", "Возврат кредитов (тело + проценты)", "Кредиты"),
     "founder_pass_sale":    ("in", "Founder Pass — продажа долей", "Founder Pass"),
     "founder_payout_back":  ("in", "Founder Pass — корректировка (возврат выплаты)", "Founder Pass"),
@@ -56,6 +58,7 @@ KINDS: Dict[str, tuple] = {
     # ── expenses (real money paid to players) ──
     "founder_payout":       ("out", "Выплаты по Founder Pass", "Founder Pass"),
     "referral_activation":  ("out", "Бонусы за активацию рефералов", "Рефералы и партнёры"),
+    "partner_reversal":    ("in", "Возврат партнёрской выплаты", "Рефералы и партнёры"),
     "partner_commission":   ("out", "Комиссии B2B-партнёрам", "Рефералы и партнёры"),
     "state_purchase":       ("out", "Покупка ресурсов государством", "Государство"),
     "credit_issued":        ("out", "Выдача кредитов", "Кредиты"),
@@ -75,7 +78,7 @@ def _day(d: Optional[datetime] = None) -> str:
 
 async def record(db, kind: str, ton: float, *, real_ton: Optional[float] = None, real: Optional[bool] = None,
                  user_id: Optional[str] = None, ref: Optional[str] = None, note: str = "",
-                 external: bool = False) -> None:
+                 external: bool = False, breakdown: Optional[dict] = None) -> None:
     """Add one entry. `ton` — the amount in TON (> 0). `real_ton` — the part paid with real money (default: all of
     it; `real=False` → none of it, e.g. a tax withheld from produced income)."""
     try:
@@ -93,11 +96,17 @@ async def record(db, kind: str, ton: float, *, real_ton: Optional[float] = None,
             "user_id": user_id, "ref": ref, "note": (note or "")[:300], "external": bool(external),
             "day": _day(now), "created_at": now.isoformat(),
         }
+        if breakdown is not None:
+            entry["breakdown"] = dict(breakdown)
         await db.platform_ledger.insert_one(dict(entry))
-        if entry["dir"] == "in":                                 # the season: its prize pool and the player's points
+        if entry["dir"] == "in" and kind not in ("partner_reversal","credit_principal","credit_interest"):                                 # the season: its prize pool and the player's points
             import season
-            season.on_ledger_bg(db, entry)
+            from core import atomic
+            atomic.later(season.on_ledger_bg, db, entry)
     except Exception as e:                                   # the ledger must never break a payment
+        from core import atomic
+        if atomic.active():
+            raise
         logger.warning(f"ledger.record {kind} {ton}: {e}")
 
 

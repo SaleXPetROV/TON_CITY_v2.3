@@ -117,7 +117,7 @@ def test_edit_counts_a_purchase_that_happened_a_moment_before(monkeypatch):
     run(go())
 
 
-def test_edit_of_a_sold_lot_and_double_cancel_are_refused(monkeypatch):
+def test_edit_refused_and_double_cancel_replays_original_receipt(monkeypatch):
     async def go():
         server, db = await world(monkeypatch)
         r = await server.cancel_listing("L1", current_user=U("u1"))
@@ -125,8 +125,7 @@ def test_edit_of_a_sold_lot_and_double_cancel_are_refused(monkeypatch):
         with pytest.raises(Exception) as e:
             await server.edit_listing("L1", server.ListingEditRequest(amount=20), current_user=U("u1"))
         assert e.value.status_code == 409 and "продан или снят" in e.value.detail
-        with pytest.raises(Exception):
-            await server.cancel_listing("L1", current_user=U("u1"))
+        assert await server.cancel_listing("L1", current_user=U("u1")) == r
         assert (await db.users.find_one({"id": "u1"}))["resources"]["energy"] == 50     # returned once
     run(go())
 

@@ -2,15 +2,18 @@
 
 Правило: «Недостаточно средств» — только если бонус + доступный реальный
 баланс меньше стоимости. Иначе списываем весь бонус, остаток — с реального.
-Атомарно (find_one_and_update), без ошибок округления float.
+Расчёт в Decimal, условный find_one_and_update с проверкой резерва.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict
 
 from pymongo import ReturnDocument
 
-EPS = 1e-9
+from core.money import number, credit, debit
+
+logger = logging.getLogger(__name__)
 CITY_PER_TON = 1000.0
 
 
@@ -22,20 +25,17 @@ def _f(v: Any) -> float:
 
 
 def split_amounts(bonus: float, real_available: float, amount: float) -> Dict[str, Any]:
-    """Расчёт частей платежа. bonus/real_available/amount — в TON."""
-    bonus = max(0.0, _f(bonus))
-    real_available = max(0.0, _f(real_available))
-    amount = _f(amount)
-    if bonus + real_available + EPS < amount:
-        return {"ok": False, "from_bonus": 0.0, "from_real": 0.0}
-    if bonus >= amount:
-        return {"ok": True, "from_bonus": amount, "from_real": 0.0}
-    # Списываем ВЕСЬ бонус ровно по сохранённому значению (без округления),
-    # остаток — с реального (с защитой от погрешности float).
-    from_real = amount - bonus
-    if from_real > real_available:
-        from_real = real_available
-    return {"ok": True, "from_bonus": bonus, "from_real": from_real}
+    """Spend whole microGRAMs only. Invalid inputs never become free purchases."""
+    failed = {"ok": False, "from_bonus": 0.0, "from_real": 0.0}
+    try:
+        cost = debit(amount)
+        promo = min(credit(bonus), cost)
+        cash = cost - promo
+        if cash > credit(real_available):
+            return failed
+    except ValueError:
+        return failed
+    return {"ok": True, "from_bonus": float(promo), "from_real": float(cash)}
 
 
 async def debit_user_split(
@@ -43,66 +43,64 @@ async def debit_user_split(
     match: dict,
     amount: float,
     *,
+    session=None,
     use_bonus: bool = True,
     respect_frozen: bool = True,
+    other_hold=0,
     extra_update: dict | None = None,
 ) -> Dict[str, Any]:
     """Атомарное списание `amount` TON: бонус → реальный.
 
     Возвращает {ok, from_bonus, from_real, bonus_balance, balance_ton} либо
     {ok: False, reason: 'insufficient'|'user_not_found'|'race', bonus_balance, balance_ton}.
-    `extra_update` — дополнительные операторы ($push/$set/...) в том же апдейте.
+    `extra_update` — дополнительные операторы ($push/$inc) в том же апдейте.
     """
-    amount = _f(amount)
-    # Legacy/drifted accounts may store balance fields as explicit `null`.
-    # Mongo `$inc` fails on null and `$gte` filters never match it, so the
-    # real-balance leg of a split payment would silently break. Coerce to a
-    # numeric 0 first (idempotent, only touches null values).
-    # Safety guard: a match like {"wallet_address": None} selects ANY user without
-    # a wallet (every email-only player) — debiting with it could charge a
-    # stranger. Refuse such matches instead of touching someone else's balance.
     if not match or any(v is None or v == "" for v in match.values()):
-        return {"ok": False, "reason": "user_not_found", "bonus_balance": 0.0, "balance_ton": 0.0}
-    await db.users.update_one({**match, "bonus_balance": None}, {"$set": {"bonus_balance": 0.0}})
-    await db.users.update_one({**match, "balance_ton": None}, {"$set": {"balance_ton": 0.0}})
-    proj = {"_id": 0, "id": 1, "bonus_balance": 1, "balance_ton": 1, "frozen_city_for_tenders": 1}
-    if amount <= 0:
-        u = await db.users.find_one(match, proj)
-        if u is None:
-            return {"ok": False, "reason": "user_not_found"}
-        if extra_update:
-            await db.users.update_one(match, extra_update)
-        return {"ok": True, "from_bonus": 0.0, "from_real": 0.0,
-                "bonus_balance": _f(u.get("bonus_balance")), "balance_ton": _f(u.get("balance_ton"))}
-
-    for _ in range(4):
-        u = await db.users.find_one(match, proj)
+        return {"ok": False, "reason": "user_not_found"}
+    try:
+        amount = debit(amount)
+        other_hold = number(other_hold)
+    except ValueError:
+        return {"ok": False, "reason": "invalid_amount"}
+    # Compatibility parameter retained. No caller can spend pledged funds.
+    if not respect_frozen:
+        raise ValueError("escrow_required")
+    for op, fields in (extra_update or {}).items():
+        if op not in ("$inc", "$push") or any(
+            key.split(".")[0] in ("bonus_balance", "balance_ton", "frozen_city_for_tenders")
+            for key in fields
+        ):
+            raise ValueError("unsafe_extra_update")
+    proj = {"id": 1, "bonus_balance": 1, "balance_ton": 1, "frozen_city_for_tenders": 1, "tender_reserved_micro": 1, "tender_reserve_version": 1}
+    opts = {'session': session} if session is not None else {}
+    for _ in range(8):
+        u = await db.users.find_one(match, proj, **opts)
         if not u:
             return {"ok": False, "reason": "user_not_found"}
-        bonus = _f(u.get("bonus_balance")) if use_bonus else 0.0
-        real = _f(u.get("balance_ton"))
-        frozen = _f(u.get("frozen_city_for_tenders")) / CITY_PER_TON if respect_frozen else 0.0
-        if frozen > 0 and real - frozen + bonus < amount:
-            # before refusing: is the frozen part real? (a finished contract may have left a residue)
-            try:
-                from frozen_tenders import effective_frozen_city
-                frozen = await effective_frozen_city(db, u) / CITY_PER_TON
-            except Exception:
-                pass
-        real_available = max(0.0, real - frozen)
-        parts = split_amounts(bonus, real_available, amount)
+        try:
+            bonus = number(u.get("bonus_balance") or 0) if use_bonus else number(0)
+            real = number(u.get("balance_ton") or 0)
+            frozen = await locked_real(db, u, session)
+        except ValueError:
+            logger.error("Invalid wallet or tender hold for user_id=%s", u.get("id"))
+            return {"ok": False, "reason": "inconsistent_balance"}
+        available = max(0, real - frozen - other_hold)
+        parts = split_amounts(bonus, available, amount)
         if not parts["ok"]:
-            return {"ok": False, "reason": "insufficient", "bonus_balance": bonus,
-                    "balance_ton": real, "available": bonus + real_available}
+            return {"ok": False, "reason": "insufficient", "bonus_balance": float(bonus),
+                    "balance_ton": float(real), "available": float(bonus + available)}
         from_bonus, from_real = parts["from_bonus"], parts["from_real"]
-
-        filt: dict = dict(match)
-        inc: dict = {}
-        if from_bonus > 0:
-            filt["bonus_balance"] = {"$gte": from_bonus - EPS}
+        # Re-read on any change to the funding split or tender counter.
+        filt = {**match, "_id": u["_id"], "frozen_city_for_tenders": u.get("frozen_city_for_tenders")}
+        for key in ("tender_reserved_micro", "tender_reserve_version"):
+            filt[key] = u.get(key)
+        inc = {}
+        if from_bonus:
+            filt["bonus_balance"] = {"$eq": u["bonus_balance"], "$gte": from_bonus}
             inc["bonus_balance"] = -from_bonus
-        if from_real > 0:
-            filt["balance_ton"] = {"$gte": from_real + frozen - EPS}
+        if from_real:
+            required = number(from_real) + frozen + other_hold
+            filt["balance_ton"] = {"$eq": u["balance_ton"], "$gte": float(required)}
             inc["balance_ton"] = -from_real
         update: dict = {"$inc": inc} if inc else {}
         for k, v in (extra_update or {}).items():
@@ -112,10 +110,10 @@ async def debit_user_split(
                 update[k] = v
         try:
             res = await db.users.find_one_and_update(
-                filt, update, return_document=ReturnDocument.AFTER, projection=proj,
+                filt, update, return_document=ReturnDocument.AFTER, projection=proj, **opts,
             )
         except Exception as e:                       # FerretDB (test setups): findAndModify without "fields"
-            if getattr(e, "code", None) != 238:
+            if session is not None or getattr(e, "code", None) != 238:
                 raise
             res = await db.users.find_one_and_update(filt, update, return_document=ReturnDocument.AFTER)
         if res:
@@ -142,6 +140,8 @@ def total_available_ton(user_doc: dict, respect_frozen: bool = True) -> float:
     bonus = _f(user_doc.get("bonus_balance"))
     real = _f(user_doc.get("balance_ton"))
     frozen = _f(user_doc.get("frozen_city_for_tenders")) / CITY_PER_TON if respect_frozen else 0.0
+    if frozen < 0 or bonus < 0 or real < 0:
+        return 0.0
     return bonus + max(0.0, real - frozen)
 
 
@@ -170,3 +170,38 @@ def insufficient_detail(lang: str | None, need_ton: float, have_ton: float) -> d
         "have_city": have_city,
         "message": label("insufficient_funds_detail", lang).format(need=f"{need_city:g}", have=f"{have_city:g}"),
     }
+
+
+async def locked_real(db, row, session=None):
+    """Pending withdrawals, rental and Spot funds have already left balance_ton.
+    Tender holds remain in balance_ton and must be excluded even after counter drift.
+    """
+    from frozen_tenders import actual_reserved, city_to_micro
+    stored = city_to_micro(row.get("frozen_city_for_tenders"))
+    micro = row.get("tender_reserved_micro", stored)
+    if type(micro) is bool or not isinstance(micro, int) or micro < 0:
+        raise ValueError("invalid_tender_counter")
+    live = await actual_reserved(db, row["id"], session) if row.get("id") else 0
+    return number(max(stored, micro, live)) / 1_000_000
+
+
+async def submit_withdrawal(db, uid, amount, document, other_hold=0):
+    """Debit once and create the corresponding pending obligation in the same commit."""
+    from core import atomic
+    from core.money import micros
+    from fastapi import HTTPException
+
+    async def work(store, op):
+        from core.loan_funding import outstanding_hold
+        user = await store.users.find_one({"id":uid})
+        if not user:
+            raise HTTPException(404,"player_missing")
+        hold = await outstanding_hold(store,user)
+        paid = await debit_user_split(store, {"id": uid}, amount, use_bonus=False, other_hold=max(other_hold,hold))
+        if not paid["ok"]:
+            raise HTTPException(400, "Недостаточно свободных средств")
+        await store.transactions.insert_one({**document, "user_id": uid, "operation_id": op,
+                                              "reserved_micro": micros(debit(amount))})
+        return {"balance_ton": paid["balance_ton"]}
+    return await atomic.once(db, "withdraw", uid, document["id"],
+                             [amount, document["tx_type"], document.get("to_address")], work)

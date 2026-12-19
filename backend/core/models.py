@@ -244,6 +244,7 @@ class MarketListing(BaseModel):
 class BuyFromMarketRequest(BaseModel):
     listing_id: str
     amount: float
+    request_id: str
 
 
 class ResourceListingRequest(BaseModel):
