@@ -55,9 +55,20 @@ def world(monkeypatch, tmp_path=None):
     return db, c, who
 
 
-def perfect(seed, reaction=400, n=100, jitter=True):
+def reveal(c, s, n=100):
+    """The items the app gets (commit-reveal: the seed stays secret): the first portion of the start, then /items."""
+    items = list(s["items"])
+    while len(items) < n:
+        got = c.post("/api/minigames/sorter/items", json={"session_id": s["session_id"], "from": len(items)}).json()["items"]
+        if not got:
+            break
+        items += got
+    return items
+
+
+def perfect(items, reaction=400, n=100, jitter=True):
     t, acts = 0, []
-    for it in ms.make_items(seed)[:n]:
+    for it in items[:n]:
         r = min(reaction + ((it["i"] * 37) % 120 if jitter else 0), it["window"] - 10)
         a = {"i": it["i"], "b": -1 if it["hazard"] else it["type"], "t": t + r}
         t = a["t"] + ms.GAP_MS
@@ -70,7 +81,7 @@ def play(db, c, n=100, reaction=400, jitter=True):
     run(db.minigame_sessions.update_one({"id": s["session_id"]}, {"$set": {
         "started_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=3)).isoformat()}}))
     return c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"],
-                                                        "actions": perfect(s["seed"], reaction, n, jitter)}).json()
+                                                        "actions": perfect(reveal(c, s, n), reaction, n, jitter)}).json()
 
 
 # ───────────── thresholds ─────────────
@@ -183,7 +194,7 @@ def test_points_only_while_the_games_are_on(monkeypatch):
     run(db.admin_settings.update_one({"type": "arcade"}, {"$set": {"enabled": False}}))
     run(db.minigame_sessions.update_one({"id": s["session_id"]}, {"$set": {
         "started_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=3)).isoformat()}}))
-    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(reveal(c, s))}).json()
     assert r["points"] > 0 and r["campaign_points"] == 0 and r["chest"]["given"] is False
     assert r["best_score"] == r["points"]                                     # the record still counts
 
@@ -465,7 +476,7 @@ def test_daily_cap_and_flat_reaction(monkeypatch):
 def test_impossible_game_gets_zero_and_is_logged(monkeypatch):
     db, c, who = world(monkeypatch)
     s = c.post("/api/minigames/sorter/start").json()                          # started just now
-    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(reveal(c, s))}).json()
     assert r["rejected"] and r["points"] == 0 and r["chest"]["given"] is False
     assert run(db.mg_anomalies.count_documents({"reason": "impossible"})) == 1
 

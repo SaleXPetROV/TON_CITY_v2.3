@@ -6,6 +6,8 @@
  * A won chest is opened by the server at once; it flies onto the screen right after the game and shows what dropped.
  * If the player leaves in the middle of a game, the game is finished in the background (fetch keepalive):
  * what was won is opened anyway and a notification (in-app + Telegram) shows it.
+ * Commit-reveal (anti-bot): the start gives only the commitment sha256(session_id:seed) and the first items; the
+ * next items come in portions (/minigames/sorter/items) while the game goes on; the seed is revealed by the finish.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -14,7 +16,7 @@ import { X, Star, Gift, Info } from 'lucide-react';
 import { useLanguage } from '@/context/LanguageContext';
 import { useTranslation } from '@/lib/translations';
 import { fill } from '@/lib/translationsMore';
-import { makeItems, GAP_MS, MIN_REACTION_MS, LIVES, mult } from '@/minigames/sorterCore';
+import { GAP_MS, MIN_REACTION_MS, LIVES, MAX_ITEMS, mult } from '@/minigames/sorterCore';
 import { MgLeaderboard, PrizeBadge, nm, STARS, mgCall } from '@/components/minigames/mgShared';
 import ChestReveal from '@/components/minigames/ChestReveal';
 
@@ -30,9 +32,31 @@ function useCountdown(iso) {
   return { d: Math.floor(s / 86400), h: Math.floor((s % 86400) / 3600), m: Math.floor((s % 3600) / 60) };
 }
 
-/** The game itself: one item at a time, 4 bins + «Skip»; the item's time bar is inside the item window (top). */
-function SorterRound({ seed, onDone, t, actionsRef }) {
-  const items = useRef(makeItems(seed)).current;
+const PREFETCH_ITEMS = 15;   // ask for the next portion when fewer items than this are left ahead
+
+/** The game itself: one item at a time, 4 bins + «Skip»; the item's time bar is inside the item window (top).
+ * The items are not computed here (the seed is secret until the finish): they come from the server in portions. */
+function SorterRound({ session, onDone, t, actionsRef }) {
+  const itemsRef = useRef(session.items || []);
+  const items = itemsRef.current;                    // grows in place as portions arrive
+  const total = session.total_items || MAX_ITEMS;
+  const fetching = useRef(false);
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
+  const [, setKnown] = useState(items.length);
+  const loadMore = useCallback(async () => {
+    if (!alive.current || fetching.current || itemsRef.current.length >= total) return;
+    fetching.current = true;
+    let retry = 0;
+    try {
+      const r = await mgCall('/minigames/sorter/items', { method: 'POST', body: JSON.stringify({ session_id: session.session_id, from: itemsRef.current.length }) });
+      for (const x of r.items || []) if (x.i === itemsRef.current.length) itemsRef.current.push(x);
+      setKnown(itemsRef.current.length);
+      if (!(r.items || []).length) retry = r.retry_ms || 400;
+    } catch (e) { retry = e.status === 404 || e.status === 409 ? 0 : 1000; /* the game is over / network: later */ }
+    finally { fetching.current = false; }
+    if (retry && alive.current) setTimeout(loadMore, retry);
+  }, [session.session_id, total]);
   const [idx, setIdx] = useState(0);
   const [score, setScore] = useState(0);
   const [combo, setCombo] = useState(0);
@@ -67,16 +91,23 @@ function SorterRound({ seed, onDone, t, actionsRef }) {
     setFlash(ok ? 'ok' : 'bad');
     setResolving(true);
     const resolvedAt = b === null ? s.activeAt + it.window : now;
-    setTimeout(() => {
+    const advance = () => {
+      if (!alive.current || s.done) return;
       setFlash(null);
-      if (livesNow <= 0 || idx + 1 >= items.length) { finish(); return; }   // out of lives: game over
+      if (livesNow <= 0 || idx + 1 >= total) { finish(); return; }   // out of lives: game over
+      if (idx + 1 >= itemsRef.current.length) { loadMore(); setTimeout(advance, 100); return; }   // the next portion is on its way
       s.activeAt = resolvedAt + GAP_MS;
       s.busy = false;
       setDelayMs(Math.max(0, s.activeAt - (performance.now() - s.start)));
       setResolving(false);
       setIdx(idx + 1);
-    }, Math.max(0, resolvedAt + GAP_MS - (performance.now() - s.start)));
-  }, [idx, items, combo, lives, finish]);
+    };
+    setTimeout(advance, Math.max(0, resolvedAt + GAP_MS - (performance.now() - s.start)));
+  }, [idx, items, total, combo, lives, finish, loadMore]);
+
+  useEffect(() => {                                      // keep a portion of items ahead of the player
+    if (itemsRef.current.length - idx <= PREFETCH_ITEMS) loadMore();
+  }, [idx, loadMore]);
 
   useEffect(() => {                                      // time out of the current item (the bar itself is CSS)
     const s = st.current;
@@ -247,7 +278,7 @@ export default function SorterGamePage({ user }) {
       </div>
 
       {session ? (
-        <SorterRound seed={session.seed} onDone={done} t={t} actionsRef={roundRef} />
+        <SorterRound session={session} onDone={done} t={t} actionsRef={roundRef} />
       ) : (
         <div className="space-y-4">
           {result && (
@@ -258,6 +289,11 @@ export default function SorterGamePage({ user }) {
               <div className="text-xs text-white/70">{fill(t('mg_cleared'), { n: result.cleared ?? 0 })} · {t('mg_combo')} {result.best_combo ?? 0}</div>
               <div className="flex justify-center gap-1">{[1, 2, 3].map((k) => <Star key={k} className={`w-6 h-6 ${k <= result.stars ? 'text-yellow-300 fill-yellow-300' : 'text-white/20'}`} />)}</div>
               {result.xp > 0 && <div className="text-emerald-300 font-bold">{fill(t('mg_reward_xp'), { n: result.xp })}</div>}
+              {result.seed != null && result.commit && (
+                <div className="text-[10px] text-white/40 break-all" data-testid="sorter-fair-check">
+                  {fill(t('mg_fair_check'), { seed: result.seed, hash: `${String(result.commit).slice(0, 16)}…` })}
+                </div>
+              )}
               {result.new_best && <div className="text-amber-300 font-bold">{t('mg_new_best')}</div>}
               {result.rejected && <div className="text-red-300 text-xs">{t('mg_rejected')}</div>}
               {result.chest && !result.rejected && (result.chest.reason === 'low_stars' || result.chest.reason === 'daily_limit') && (
