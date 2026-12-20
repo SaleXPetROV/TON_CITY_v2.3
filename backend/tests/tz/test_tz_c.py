@@ -922,8 +922,9 @@ def test_c9_level0_seller_conversion_keeps_real_ledger_balanced(monkeypatch):
 
 
 @pytest.mark.tz("C9", "C7")
-def test_c9_owner_rule_level0_buyer_pays_seller_in_bonus(monkeypatch):
-    """Решение владельца: покупатель с бизнесом 0 уровня → продавец получает оплату на bonus."""
+def test_c9_owner_rule_level1_seller_paid_in_the_buyers_asset(monkeypatch):
+    """Решение владельца (20.12.2026): продавец с бизнесом 1+ уровня получает теми деньгами, какими заплатили, —
+    даже если покупатель владеет бизнесом 0 уровня (его реальные деньги остаются реальными)."""
     async def run(db):
         s = await market_env(db, monkeypatch, {})
         await db.users.insert_one({"id": "z", "username": "z", "balance_ton": 0.03, "bonus_balance": 0.0,
@@ -933,7 +934,7 @@ def test_c9_owner_rule_level0_buyer_pays_seller_in_bonus(monkeypatch):
         await db.market_listings.insert_one(lot(amount=10))
         await s.buy_from_market(s.BuyFromMarketRequest(listing_id="L", amount=10, request_id="x"), user("z"))
         got_real, got_bonus = await seller_delta(db)
-        assert got_bonus > 0 and got_real == 0, (got_real, got_bonus)
+        assert got_real > 0 and got_bonus == 0, (got_real, got_bonus)
     rs(run)
 
 

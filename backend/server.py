@@ -3749,14 +3749,13 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
 
     
     # The seller eligibility rule may restrict proceeds to bonus. It never unlocks bonus as real.
-    # Owner's rule: a seller without a real business, or a BUYER who owns a level-0 (free) business, means the
-    # seller is paid on the bonus balance; the buyer's real part is then booked to the City treasury (C9).
+    # Owner's rule: a seller without a business or with a level-0 (free) one is paid on the bonus balance; the
+    # buyer's real part is then booked to the City treasury (C9). A level 1+ seller gets what the buyer paid with.
     import zero_business as _zb
     from core.settlement import book_converted_real
     _seller_ids = {listing.get("seller_id"), listing.get("seller_user_id"), listing.get("seller_email"), listing.get("seller_wallet")}
     platform_seller = listing.get("seller_id") in (market_maker.CITY_MARKET_ID, "BOT_ADMIN")
-    bonus_only = False if platform_seller else await _zb.seller_paid_in_bonus(
-        db, _seller_ids, _zb.user_identifiers(buyer) | {buyer_id})
+    bonus_only = False if platform_seller else await _zb.seller_paid_in_bonus(db, _seller_ids)
     fill_op = operation_id or str(uuid.uuid4())       # one primary posting per fill (ledger.record is idempotent)
     if operation_id:
         # Store the scoring policy with the trade. The settlement transaction supplies the actual real amount.
@@ -7018,7 +7017,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
       • level 0 / no business → referrer's BONUS balance (bonus_balance)
       • level >= 1            → referrer's REAL balance (balance_ton)
     The same rule applies to B2B partner referrers. `force_bonus` — the sale itself paid the seller in bonus
-    (zero_business.seller_paid_in_bonus): the referrer's cut is bonus too.
+    (zero_business.seller_paid_in_bonus: no business or a level-0 one): the referrer's cut is bonus too.
     A cut paid on the BONUS balance is a bonus credit, not real taken from the tax: the platform keeps the whole
     real tax (admin_tax = seller_tax) so every real unit the buyer paid stays posted (8.1).
     Returns (admin_tax, referral_amount, referrer_id, to_bonus)."""

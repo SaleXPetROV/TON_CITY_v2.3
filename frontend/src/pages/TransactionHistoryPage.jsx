@@ -52,8 +52,8 @@ const TYPE_ICONS = {
   default: <Wallet className="w-5 h-5 text-text-muted" />,
 };
 
-// «paid to the bonus balance» mark (owner's rule: a seller without a real business, or a buyer with a level-0
-// business, is paid on the bonus balance; server field seller_paid_to / to_balance)
+// «paid to the bonus balance» mark (owner's rule: a seller without a business or with a level-0 one is paid on
+// the bonus balance; server field seller_paid_to / to_balance)
 const TO_BONUS_MARK = {
   ru: 'на бонусный', en: 'to bonus', es: 'al bono', zh: '计入奖励余额', fr: 'sur le bonus',
   de: 'aufs Bonusguthaben', ja: 'ボーナス残高へ', ko: '보너스 잔액으로', id: 'ke saldo bonus',

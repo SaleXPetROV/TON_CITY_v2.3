@@ -356,11 +356,11 @@ async def clear_delivery(db, expected, now):
         fee = gross - net
         require(await db.users.update_one({"_id": seller["_id"], "resources."+res: {"$gte": qty}},
             {"$inc": {"resources."+res: -qty}}, session=cmd.session))
-        # Owner's rule (zero_business.seller_paid_in_bonus): a customer with a level-0 business, or a seller without
-        # a real business, means the seller is paid in bonus; the customer's real goes to the City treasury, posted.
+        # Owner's rule (zero_business.seller_paid_in_bonus): a seller without a business or with a level-0 one is
+        # paid in bonus; the customer's real goes to the City treasury, posted.
         import zero_business as _zb
-        to_bonus = await _zb.seller_paid_in_bonus(db, _zb.user_identifiers(seller), _zb.user_identifiers(buyer),
-                                                  session=cmd.session)
+        _seller_ids = _zb.user_identifiers(seller)
+        to_bonus = await _zb.seller_paid_in_bonus(db, _seller_ids)
         if net and to_bonus:
             from core.settlement import PLATFORM_ACCOUNT
             import ledger
@@ -370,6 +370,7 @@ async def clear_delivery(db, expected, now):
                                           session=cmd.session)
             require(await db.users.update_one({"_id": seller["_id"]},
                                               {"$inc": {"bonus_balance": float(grams(net))}}, session=cmd.session))
+            await _zb.note_lease_bonus(db, _seller_ids, float(grams(net)), session=cmd.session)
             await ledger.record(db, "bonus_settlement_real", float(grams(net)), user_id=buyer["id"],
                                 ref=f"{cmd.id}:bonus_settlement_real", operation_id=cmd.id, session=cmd.session,
                                 note=f"tender {cid}", breakdown={"account": PLATFORM_ACCOUNT, "contract_id": cid})

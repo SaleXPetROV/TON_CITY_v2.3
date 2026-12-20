@@ -80,18 +80,6 @@ async def should_credit_bonus(db, user_ids) -> bool:
     return any((d.get("level", 1) == 0) for d in docs)
 
 
-async def owns_level0_business(db, user_ids, *, session=None) -> bool:
-    """The player holds a free (level-0) business under any of his identifiers (id, wallet, e-mail)."""
-    ids = [i for i in (user_ids or []) if i]
-    if not ids:
-        return False
-    return await db.businesses.find_one(
-        {"$or": [{"owner": {"$in": ids}}, {"owner_wallet": {"$in": ids}}, {"rental_owner": {"$in": ids}}],
-         "is_trial": {"$ne": True}, "tutorial": {"$ne": True},
-         "$and": [{"$or": [{"level": 0}, {"is_zero_business": True}]}]},
-        {"_id": 1}, session=session) is not None
-
-
 def user_identifiers(user) -> set:
     if not user:
         return set()
@@ -102,16 +90,26 @@ def user_identifiers(user) -> set:
     return {v for v in values if v}
 
 
-async def seller_paid_in_bonus(db, seller_ids, buyer_ids=None, *, session=None) -> bool:
+async def seller_paid_in_bonus(db, seller_ids) -> bool:
     """Owner's rule for every player-to-player resource sale (market lot, order book, tender delivery):
-    the seller is paid on the BONUS balance when
-      • the seller has no business or holds a level-0 one (should_credit_bonus), or
-      • the BUYER owns a level-0 (free) business — so money bought with a free business cannot be farmed into
-        another player's real balance.
+      • a seller with no business or a level-0 one is paid on the BONUS balance, whatever the buyer paid with;
+      • a seller with a level 1+ business is paid in what the buyer paid with: real → real, bonus → bonus,
+        a mixed payment → the net after tax in the same real/bonus proportion (core.settlement.settle).
     Free-business owners may still buy and sell resources."""
-    if buyer_ids and await owns_level0_business(db, buyer_ids, session=session):
-        return True
     return await should_credit_bonus(db, seller_ids)
+
+
+async def note_lease_bonus(db, user_ids, amount, *, session=None) -> bool:
+    """Count bonus a player earned while holding a free (level-0) business on that business
+    (`lease_bonus_earned`): when the lease ends the business is taken back with this bonus
+    (zero_lease._expire_zero_business). Gifts, quests, referrals and promo bonus are not counted."""
+    ids = [i for i in (user_ids or []) if i]
+    if not ids or not amount or amount <= 0:
+        return False
+    res = await db.businesses.update_one(
+        {**owner_query(ids), "level": 0, "is_zero_business": True, "is_trial": {"$ne": True}},
+        {"$inc": {"lease_bonus_earned": float(amount)}}, session=session)
+    return bool(res.modified_count)
 
 
 async def city_market_payout_is_real(db, user_ids) -> bool:

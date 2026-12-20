@@ -85,6 +85,7 @@ Im Menü ☰: Handbuch, Verlauf, Belohnungen, Marktplatz, Einstellungen, Hilfe, 
 - Den Warenpreis legst du selbst fest, wie alle Spieler. Die Stadt kauft zu ihrem **Ankaufspreis** – für alle Spieler gleich. Das Geld aus Verkäufen geht aufs Bonuskonto.
 - Solange es Stufe 0 hat, kann ein anderer Spieler es zum Kartenpreis ×{{zero_mult}} kaufen. Dann gehört es ihm, und du kannst ein neues nehmen.
 - Ohne Upgrade bis zum Ende geht das Unternehmen an die Stadt zurück und das Grundstück wird frei. Wir warnen 24, 12 und 2 Stunden vorher.
+- Geht das Unternehmen an die Stadt zurück, wird der in der Mietzeit durch Verkäufe verdiente Bonus mit eingezogen. Boni aus Quests, Geschenken und Empfehlungen bleiben.
 > Ein Gratis-Unternehmen kannst du nur nehmen, wenn du noch nie eines der Stufe 1 hattest.""",
         show=["Tippe auf «Im Verkauf» — die Liste der Gratis-Unternehmen der Stadt öffnet sich."],
     ),
@@ -307,6 +308,7 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
 2. **Limit**-Order: dein Preis pro Stück (auf den Cent). Gibt es Käufer zu diesem Preis oder höher, wird ein Teil sofort verkauft — zu ihrem Preis.
 3. **Markt**-Order: verkauft sofort an die Käufer im Buch, vom höchsten Preis abwärts; Unverkauftes kommt ins Lager zurück.
 4. Gib die Menge ein und tippe auf „Verkaufen“. Steuer und netto stehen über der Taste.
+- Wohin das Geld geht: ohne Unternehmen oder mit einem der Stufe 0 aufs Bonuskonto, egal womit der Käufer zahlt. Mit einem Unternehmen ab Stufe 1 in dem, womit der Käufer zahlt: Hauptgeld aufs Hauptkonto, Bonus aufs Bonuskonto, eine gemischte Zahlung nach Steuer im selben Verhältnis.
 [[table:taxes]]
 > Eine Order ohne Verkauf geht nach {{lot_hours}} Stunden ins Lager zurück. Den Preis legst du selbst fest – auch mit einem Geschäft der Stufe 0.""",
         show=['„Verkaufen“ — aus dem Lager verkaufen.'],

@@ -85,6 +85,7 @@ Le menu ☰ contient le Wiki, l’Historique, les Récompenses, le Marketplace, 
 - Vous fixez vous-même le prix des marchandises, comme tous les joueurs. La Ville achète à son **prix de rachat**, le même pour tous. L’argent des ventes va au compte bonus.
 - Tant qu’elle est au niveau 0, un autre joueur peut l’acheter au prix de la carte ×{{zero_mult}}. Elle devient alors la sienne et vous pouvez en prendre une autre.
 - Sans amélioration avant la fin, l’entreprise revient à la Ville et la parcelle est libérée. Nous prévenons 24, 12 et 2 heures avant.
+- Quand l’entreprise revient à la Ville, le bonus gagné par vos ventes pendant la location est retiré avec elle. Les bonus des quêtes, cadeaux et parrainages restent.
 > Vous ne pouvez prendre une entreprise gratuite que si vous n’avez jamais eu d’entreprise de niveau 1.""",
         show=["Touchez « En vente » : la liste des entreprises offertes par la Ville s’ouvre."],
     ),
@@ -307,6 +308,7 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
 2. Ordre **à cours limité** : votre prix à l’unité (au centime). S’il y a des acheteurs à ce prix ou plus, une partie se vend aussitôt, à leur prix.
 3. Ordre **au marché** : vend tout de suite aux acheteurs du carnet, du prix le plus haut vers le bas ; l’invendu revient à l’entrepôt.
 4. Indiquez la quantité et touchez « Vendre ». La taxe et le net sont au-dessus du bouton.
+- Où va l’argent : sans entreprise ou avec une entreprise de niveau 0, sur le compte bonus, quel que soit le moyen de paiement de l’acheteur. Avec une entreprise de niveau 1 ou plus, dans la monnaie de l’acheteur : argent principal sur le compte principal, bonus sur le compte bonus, un paiement mixte, après taxe, dans la même proportion.
 [[table:taxes]]
 > Un ordre invendu après {{lot_hours}} heures revient à l’entrepôt. Vous fixez le prix vous-même, aussi avec une entreprise de niveau 0.""",
         show=['« Vendre » — vente depuis l’entrepôt.'],

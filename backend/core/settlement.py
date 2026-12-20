@@ -1,8 +1,9 @@
 """One funding rule for the order book, resource market and land sales.
 
-Seller paid in bonus only (`bonus_only`): the seller has no business or a level-0 one, or the buyer owns a
-level-0 business (owner's rule, zero_business.seller_paid_in_bonus). The real part the buyer paid for the
-seller's net is then platform money: `Settlement.converted_real` is booked to the City treasury with a wallet
+Seller paid in bonus only (`bonus_only`): the seller has no business or a level-0 one (owner's rule,
+zero_business.seller_paid_in_bonus). A level 1+ seller is paid in what the buyer paid with, a mixed payment in
+the same real/bonus proportion after tax. The real part the buyer paid for a bonus-only seller's net is then
+platform money: `Settlement.converted_real` is booked to the City treasury with a wallet
 posting and a `bonus_settlement_real` ledger entry (book_converted_real) — it never disappears.
 """
 from dataclasses import dataclass
@@ -66,15 +67,23 @@ def escrow_part(escrow, bonus, cost):
 
 
 async def credit_proceeds(db, match, split, *, session=None):
-    """Legacy documents can store explicit null. Never overwrite an existing numeric amount."""
+    """Credit a seller. Legacy documents can store explicit null; never overwrite an existing numeric amount.
+    Bonus credited while the seller holds a free (level-0) business is counted on it (lease_bonus_earned) and
+    taken back when the lease ends."""
     increments = split.increments()
-    user = await db.users.find_one(match, {k: 1 for k in increments}, session=session)
+    proj = {k: 1 for k in increments}
+    if split.bonus:
+        proj.update(id=1, wallet_address=1, email=1)
+    user = await db.users.find_one(match, proj, session=session)
     if not user:
         return False
     for field in increments:
         if field in user and user[field] is None:
             await db.users.update_one({"_id": user["_id"], field: None}, {"$set": {field: 0}}, session=session)
     result = await db.users.update_one({"_id": user["_id"]}, {"$inc": increments}, session=session)
+    if result.matched_count and split.bonus:
+        import zero_business
+        await zero_business.note_lease_bonus(db, zero_business.user_identifiers(user), split.bonus, session=session)
     return bool(result.matched_count)
 
 

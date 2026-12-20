@@ -5,7 +5,10 @@ Lifecycle additions on top of ``zero_business.py``:
   * 12h before expiry the owner gets a localized "lease expiring" notice.
   * At expiry the business is removed, its plot becomes free again, the auto
     marketplace lot is delisted and all the owner's active resource orders tied
-    to it are cancelled (resources returned). The owner then gets a notice.
+    to it are cancelled (resources returned). The bonus the owner earned while
+    holding it (`lease_bonus_earned`, counted by zero_business.note_lease_bonus)
+    is taken back with it, at most what the bonus balance still holds; gifts,
+    quests, referrals and promo bonus stay. The owner then gets a notice.
   * Any resource lot that sits unsold on the market for >= 48h is auto-cancelled
     and its resources returned to the seller with a "goods returned" notice.
 """
@@ -162,9 +165,10 @@ async def process_zero_lease(db) -> dict:
                 await notify_user(
                     db, user, title=None, message=None,
                     type_key="zero_lease_expiring", priority="high",
-                    i18n_key=("zero_lease_expiring_bonus" if float(biz.get("lease_ton_bonus") or 0) > 0
+                    i18n_key=("zero_lease_expiring_earned" if float(biz.get("lease_bonus_earned") or 0) > 0
                               else "zero_lease_expiring"),
-                    i18n_vars={"biz": _biz_name(biz, lang), "hours": threshold},
+                    i18n_vars={"biz": _biz_name(biz, lang), "hours": threshold,
+                               "city": _city(biz.get("lease_bonus_earned"))},
                     # in-app: «Улучшить за X TON» button (NotificationCenter)
                     payload={"kind": "zero_lease_upgrade", "business_id": biz.get("id"),
                              "upgrade_cost_ton": cost_ton, "balance_ton": have_ton,
@@ -231,6 +235,42 @@ async def restore_wrongly_seized_zero_leases(db) -> int:
     return restored
 
 
+def _city(ton: float) -> str:
+    """A bonus amount in $CITY for a notice: «1 234.5»."""
+    return f"{round(float(ton or 0) * 1000, 2):,.2f}".replace(",", " ").rstrip("0").rstrip(".")
+
+
+async def _take_lease_bonus(db, business: dict, user, session) -> float:
+    """Inside the expiry transaction: take back the bonus earned on this free business, capped by what the bonus
+    balance still holds (spent bonus is gone). Booked in the ledger and the player's history once per business."""
+    earned = round(float(business.get("lease_bonus_earned") or 0), 6)
+    if earned <= 0 or not user or not user.get("id"):
+        return 0.0
+    fresh = await db.users.find_one({"id": user["id"]}, {"bonus_balance": 1}, session=session)
+    take = round(min(earned, max(0.0, float((fresh or {}).get("bonus_balance") or 0))), 6)
+    if take <= 0:
+        return 0.0
+    res = await db.users.update_one({"id": user["id"], "bonus_balance": {"$gte": take}},
+                                    {"$inc": {"bonus_balance": -take}}, session=session)
+    if not res.modified_count:          # the balance moved under us: the transaction retries
+        raise RuntimeError("zero_lease_bonus_changed")
+    op = f"zero_lease_clawback:{business['id']}"
+    import ledger
+    await ledger.record(db, "zero_lease_bonus_clawback", take, real=False, user_id=user["id"], ref=business["id"],
+                        operation_id=op, session=session, note=f"earned {earned}")
+    now = _now().isoformat()
+    await db.transactions.insert_one({
+        "_id": op, "id": op, "operation_id": op, "user_id": user["id"], "type": "zero_lease_bonus_clawback",
+        "tx_type": "zero_lease_bonus_clawback", "amount": -take, "amount_ton": -take,
+        "amount_city": -round(take * 1000, 2), "currency": "bonus",
+        "business_id": business["id"], "status": "completed",
+        "description": "Списан бонус, заработанный на бесплатном бизнесе за время аренды",
+        "details": {"business_id": business["id"], "business_type": business.get("business_type"),
+                    "earned_ton": earned, "taken_ton": take},
+        "created_at": now, "completed_at": now}, session=session)
+    return take
+
+
 async def _expire_zero_business(db, biz: dict) -> bool:
     """Remove an expired level-0 business, free its plot, cancel its lots."""
     business_id = biz.get("id")
@@ -239,6 +279,7 @@ async def _expire_zero_business(db, biz: dict) -> bool:
     from core import wallet
     import zero_business as zb
     user = await _find_owner_user(db, biz)
+    taken = {"ton": 0.0}
 
     async def expire(session):
         # A previous sweep or an upgrade may have won after the job read this row.
@@ -248,6 +289,7 @@ async def _expire_zero_business(db, biz: dict) -> bool:
         }, session=session)
         if not current:
             return False
+        taken["ton"] = await _take_lease_bonus(db, current, user, session)
         await zb.clawback_lease_bonus(db, owner, current, session=session, reason="expired")
         await db.land_listings.delete_many({"business_id": business_id, "is_zero_business": True}, session=session)
         await db.businesses.delete_one({"_id": current["_id"]}, session=session)
@@ -279,8 +321,8 @@ async def _expire_zero_business(db, biz: dict) -> bool:
             await notify_user(
                 db, user, title=None, message=None,
                 type_key="zero_lease_expired", priority="high",
-                i18n_key="zero_lease_expired",
-                i18n_vars={"biz": _biz_name(biz, lang)},
+                i18n_key="zero_lease_expired_bonus" if taken["ton"] else "zero_lease_expired",
+                i18n_vars={"biz": _biz_name(biz, lang), "city": _city(taken["ton"])},
             )
     except Exception as e:
         logger.error(f"_expire_zero_business notify failed for {business_id}: {e}")

@@ -46,13 +46,13 @@ async def market(db, monkeypatch):
         {"id": "r", "username": "r", "balance_ton": 0.0, "bonus_balance": 0.0},
         {"id": "z", "username": "z", "balance_ton": 1.0, "bonus_balance": 0.0, "resources": {}}])
     await db.businesses.insert_many([
-        {"id": "biz-s", "owner": "s", "level": 1, "business_type": "helios"},
-        {"id": "biz-z", "owner": "z", "level": 0, "is_zero_business": True, "business_type": "helios"}])
+        {"id": "biz-s", "owner": "s", "level": 0, "is_zero_business": True, "business_type": "helios"},
+        {"id": "biz-z", "owner": "z", "level": 1, "business_type": "helios"}])
     return server, notify
 
 
-# ───────────────────────── owner's rule: buyer with a level-0 business ─────────────────────────
-def test_level0_buyer_market_purchase_pays_seller_bonus_and_books_real_once(monkeypatch):
+# ───────────────────────── owner's rule: seller with a level-0 business ─────────────────────────
+def test_level0_seller_market_sale_paid_bonus_books_real_once_and_counts_lease_bonus(monkeypatch):
     async def run(db):
         s, notify = await market(db, monkeypatch)
         await db.market_listings.insert_one(lot(amount=100))
@@ -80,10 +80,12 @@ def test_level0_buyer_market_purchase_pays_seller_bonus_and_books_real_once(monk
         tax_entry = await db.platform_ledger.find_one({"kind": "market_tax"})
         assert tax_entry["real_ton"] == pytest.approx(tx["tax_real"])
         assert notify.await_args.kwargs["to_bonus"] is True
+        # the bonus earned on the free business is counted on it (taken back when the lease ends)
+        assert (await db.businesses.find_one({"id": "biz-s"}))["lease_bonus_earned"] == pytest.approx(tx["seller_bonus"])
     isolated(run)
 
 
-def test_level0_buyer_spot_bid_pays_seller_bonus(monkeypatch):
+def test_level0_seller_spot_fill_paid_bonus(monkeypatch):
     import spot_market as sm
     from core import atomic
 
@@ -106,16 +108,16 @@ def test_level0_buyer_spot_bid_pays_seller_bonus(monkeypatch):
     isolated(run)
 
 
-def test_level0_customer_tender_delivery_pays_seller_bonus():
+def test_level0_seller_tender_delivery_paid_bonus():
     from core import tender_escrow as te
 
     async def run(db):
         await db.users.insert_many([{"id": "b", "balance_ton": 10.0, "resources": {}},
                                     {"id": "s", "balance_ton": 10.0, "bonus_balance": 0.0,
                                      "resources": {"energy": 20}}])
-        await db.businesses.insert_many([{"id": "biz-s", "owner": "s", "level": 1, "business_type": "helios"},
-                                         {"id": "biz-b", "owner": "b", "level": 0, "is_zero_business": True,
-                                          "business_type": "helios"}])
+        await db.businesses.insert_many([{"id": "biz-s", "owner": "s", "level": 0, "is_zero_business": True,
+                                          "business_type": "helios"},
+                                         {"id": "biz-b", "owner": "b", "level": 1, "business_type": "helios"}])
         await db.tenders.insert_one({"id": "t", "buyer_id": "b", "total_amount_needed": 100, "status": "OPEN",
                                      "current_filled_amount": 0, "resource_type": "energy"})
         await db.tender_contracts.insert_one({"id": "c", "buyer_id": "b", "seller_id": "s", "tender_id": "t",
@@ -137,6 +139,7 @@ def test_level0_customer_tender_delivery_pays_seller_bonus():
         assert await db.platform_ledger.count_documents({"kind": "bonus_settlement_real"}) == 1
         pay_in = await db.transactions.find_one({"type": "contract_payment_in"})
         assert pay_in["seller_paid_to"] == "bonus"
+        assert (await db.businesses.find_one({"id": "biz-s"}))["lease_bonus_earned"] == pytest.approx(0.09)
     isolated(run)
 
 

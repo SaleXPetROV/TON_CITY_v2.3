@@ -85,6 +85,7 @@ Menu ☰ berisi Wiki, Riwayat, Hadiah, Marketplace, Pengaturan, Bantuan, Aturan,
 - Harga barang Anda tentukan sendiri, seperti semua pemain. Kota membeli dengan **harga belinya** — sama untuk semua pemain. Uang penjualan masuk ke akun bonus.
 - Selama level 0, pemain lain bisa membelinya dengan harga peta ×{{zero_mult}}. Lalu bisnis itu menjadi miliknya, dan Anda bisa mengambil yang baru.
 - Jika tidak ditingkatkan sampai batas waktu, bisnis kembali ke Kota dan lahannya kosong. Kami mengingatkan 24, 12, dan 2 jam sebelumnya.
+- Jika bisnis kembali ke Kota, bonus yang Anda peroleh dari penjualan selama sewa ikut ditarik. Bonus dari misi, hadiah, dan referal tetap ada.
 > Bisnis gratis hanya bisa diambil jika Anda belum pernah punya bisnis level 1.""",
         show=["Ketuk «Dijual» — daftar bisnis gratis dari Kota terbuka."],
     ),
@@ -307,6 +308,7 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
 2. Order **limit**: harga Anda per unit (hingga sen). Jika ada pembeli di harga itu atau lebih tinggi, sebagian langsung terjual — di harga mereka.
 3. Order **pasar**: langsung menjual ke pembeli di buku, dari harga tertinggi ke bawah; yang tidak terjual kembali ke gudang.
 4. Masukkan jumlah dan ketuk «Jual». Pajak dan jumlah bersih ada di atas tombol.
+- Ke mana uangnya masuk: tanpa bisnis atau dengan bisnis level 0 — ke akun bonus, apa pun cara bayar pembeli. Dengan bisnis level 1 ke atas — sesuai cara bayar pembeli: uang utama ke akun utama, bonus ke akun bonus, pembayaran campuran setelah pajak dengan proporsi yang sama.
 [[table:taxes]]
 > Order yang tidak terjual setelah {{lot_hours}} jam kembali ke gudang. Harga Anda tentukan sendiri, juga dengan bisnis level 0.""",
         show=['«Jual» — menjual dari gudang.'],

@@ -266,6 +266,30 @@ NOTIF: Dict[str, Dict[str, Tuple[str, str]]] = {
         "ko": ("⏳ 체험 사업 임대 만료 임박", "체험 사업 «{biz}»의 임대가 {hours}시간 후 만료됩니다! 레벨 1로 업그레이드하면 영구히 보유할 수 있습니다. 그렇지 않으면 보너스 잔액 전체가 회수됩니다."),
         "id": ("⏳ Sewa bisnis uji coba segera berakhir", "Sewa bisnis uji coba «{biz}» Anda berakhir dalam {hours} jam! Tingkatkan ke level 1 untuk menyimpannya selamanya. Jika tidak, seluruh saldo bonus Anda akan ditarik."),
     },
+    # the same, when the player has earned bonus on the free business: it is taken back if the lease ends
+    "zero_lease_expiring_earned": {
+        "en": ("⏳ Test business lease expires soon", "The lease of your test business «{biz}» expires in {hours} hours! Upgrade it to level 1 to keep it forever. Otherwise the bonus you earned during the lease ({city} $CITY) will be taken back with the business."),
+        "ru": ("⏳ Срок аренды бизнеса истекает", "Срок аренды тестового бизнеса «{biz}» истекает через {hours} часов! Прокачайте бизнес до 1-го уровня, чтобы сохранить его навсегда. Иначе бонус, заработанный за время аренды ({city} $CITY), будет списан вместе с бизнесом."),
+        "es": ("⏳ La prueba del negocio caduca pronto", "¡El alquiler de tu negocio de prueba «{biz}» caduca en {hours} horas! Mejóralo a nivel 1 para conservarlo para siempre. Si no, la bonificación ganada durante el alquiler ({city} $CITY) se retirará junto con el negocio."),
+        "zh": ("⏳ 测试企业租期即将到期", "您的测试企业«{biz}»租期将在 {hours} 小时后到期！升级到 1 级即可永久保留。否则，租期内赚取的奖励（{city} $CITY）将随企业一起收回。"),
+        "fr": ("⏳ La location de l'entreprise expire bientôt", "La location de votre entreprise d'essai «{biz}» expire dans {hours} heures ! Améliorez-la au niveau 1 pour la garder pour toujours. Sinon, le bonus gagné pendant la location ({city} $CITY) sera retiré avec l'entreprise."),
+        "de": ("⏳ Testunternehmen-Miete läuft bald ab", "Die Miete deines Testunternehmens «{biz}» läuft in {hours} Stunden ab! Bringe es auf Stufe 1, um es dauerhaft zu behalten. Andernfalls wird der während der Miete verdiente Bonus ({city} $CITY) mit dem Unternehmen eingezogen."),
+        "ja": ("⏳ お試しビジネスの期限が近づいています", "お試しビジネス «{biz}» の期限があと {hours} 時間で切れます！レベル1にアップグレードすると永久に保持できます。そうしない場合、期間中に獲得したボーナス（{city} $CITY）はビジネスとともに回収されます。"),
+        "ko": ("⏳ 체험 사업 임대 만료 임박", "체험 사업 «{biz}»의 임대가 {hours}시간 후 만료됩니다! 레벨 1로 업그레이드하면 영구히 보유할 수 있습니다. 그렇지 않으면 임대 기간에 번 보너스({city} $CITY)가 사업과 함께 회수됩니다."),
+        "id": ("⏳ Sewa bisnis uji coba segera berakhir", "Sewa bisnis uji coba «{biz}» Anda berakhir dalam {hours} jam! Tingkatkan ke level 1 untuk menyimpannya selamanya. Jika tidak, bonus yang Anda peroleh selama sewa ({city} $CITY) akan ditarik bersama bisnisnya."),
+    },
+    # ── Аренда тестового бизнеса завершена, заработанный бонус списан ──
+    "zero_lease_expired_bonus": {
+        "en": ("🏢 Business lease ended", "The lease of your test business «{biz}» has ended. The plot is free again. The bonus earned during the lease was taken back: {city} $CITY."),
+        "ru": ("🏢 Срок аренды бизнеса завершён", "Срок аренды тестового бизнеса «{biz}» завершён. Поле снова свободно. Бонус, заработанный за время аренды, списан: {city} $CITY."),
+        "es": ("🏢 El alquiler del negocio ha terminado", "El alquiler de tu negocio de prueba «{biz}» ha terminado. La parcela está libre de nuevo. Se retiró la bonificación ganada durante el alquiler: {city} $CITY."),
+        "zh": ("🏢 企业租期已结束", "您的测试企业«{biz}»租期已结束。地块再次空闲。租期内赚取的奖励已收回：{city} $CITY。"),
+        "fr": ("🏢 La location de l'entreprise est terminée", "La location de votre entreprise d'essai «{biz}» est terminée. La parcelle est de nouveau libre. Le bonus gagné pendant la location a été retiré : {city} $CITY."),
+        "de": ("🏢 Unternehmensmiete beendet", "Die Miete deines Testunternehmens «{biz}» ist beendet. Das Grundstück ist wieder frei. Der während der Miete verdiente Bonus wurde eingezogen: {city} $CITY."),
+        "ja": ("🏢 ビジネスの期限が終了しました", "お試しビジネス «{biz}» の期限が終了しました。区画は再び空きになりました。期間中に獲得したボーナスは回収されました：{city} $CITY。"),
+        "ko": ("🏢 사업 임대 종료", "체험 사업 «{biz}»의 임대가 종료되었습니다. 부지가 다시 비어 있습니다. 임대 기간에 번 보너스가 회수되었습니다: {city} $CITY."),
+        "id": ("🏢 Sewa bisnis berakhir", "Sewa bisnis uji coba «{biz}» Anda telah berakhir. Lahan kembali kosong. Bonus yang diperoleh selama sewa telah ditarik: {city} $CITY."),
+    },
     # ── Аренда тестового бизнеса завершена: поле снова свободно ──
     "zero_lease_expired": {
         "en": ("🏢 Business lease ended", "The lease of your test business «{biz}» has ended. The plot is free again."),
