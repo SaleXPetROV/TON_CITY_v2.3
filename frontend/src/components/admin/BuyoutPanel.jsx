@@ -165,7 +165,10 @@ export default function BuyoutPanel({ token }) {
       toast.success(`Выкуплено ${res.data.total_units} ед. на ${fmtCity(res.data.total_cost_city)} $CITY`);
       load();
     } catch (e) {
-      toast.error(e?.response?.data?.detail || 'Ошибка выкупа');
+      const detail = e?.response?.data?.detail;
+      toast.error(detail === 'city_bonus_budget_exhausted'
+        ? 'Дневной бонусный бюджет Города исчерпан. Поднимите его в «Городском рынке» или выкупите меньше.'
+        : detail || 'Ошибка выкупа');
     } finally {
       setExecuting(false);
     }

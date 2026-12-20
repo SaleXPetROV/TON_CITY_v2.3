@@ -580,7 +580,8 @@ async def game_chest(db, uid: str, session_id: str, stars: int, cfg: Dict, notif
     else:
         uc = await grant_container(db, uid, cid, "game", session_id, notify=notify)
         out.update(given=True, user_container_id=uc["id"], opened=uc.get("status") == "opened", chest=await public_chest(db, uc))
-    out["chests_today"] = await chests_today(db, uid)
+    # a racing account of the same cluster may hold a slot it is about to give back: never show more than the budget
+    out["chests_today"] = min(per_day, await chests_today(db, uid)) if per_day > 0 else await chests_today(db, uid)
     out["chests_per_day"] = per_day
     return out
 

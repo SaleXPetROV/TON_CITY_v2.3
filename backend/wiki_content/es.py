@@ -112,7 +112,8 @@ En el menú ☰ están la Wiki, Historial, Recompensas, Marketplace, Ajustes, Ay
         s="Por qué no se puede comprar cualquier lugar del mapa.",
         b="""La ciudad se abre por distritos. Solo puedes comprar un lugar de un distrito abierto y solo entre los que ya están a la venta.
 - Los distritos y lugares nuevos se abren poco a poco: sigue «En venta» y los anuncios.
-- Un distrito cerrado se ve en el mapa, pero allí aún no se puede comprar.""",
+- Un distrito cerrado se ve en el mapa, pero allí aún no se puede comprar.
+- Cuando se ocupa el 80 % de todas las parcelas, la ciudad añade un nuevo bloque de 4 distritos con los mismos tipos de negocio, como máximo una vez al día.""",
     ),
     "tiers": dict(
         t="Niveles de negocio",
@@ -159,7 +160,7 @@ Pagas por cada punto que falta. Los puntos por debajo del 50% cuestan el doble: 
         s='Más nivel, más mercancía y almacén; con el nivel 1 el negocio es tuyo para siempre.',
         b="""- **Nivel 0 → 1** cuesta el precio del negocio en el mapa, solo desde la cuenta principal. Después, el negocio es tuyo para siempre y los ingresos van a la cuenta principal.
 - Luego, niveles hasta el 10: más mercancía por turno y más almacén, pero también más insumos.
-- Mejorar al nivel 2 y superiores también pide un recurso de nivel 3; cada tipo de negocio tiene el suyo:
+- Mejorar al nivel 2 y superiores también pide un recurso; cada tipo de negocio tiene el suyo. Los negocios de nivel 1 se mejoran con bienes de nivel 2; los demás, con recursos de niveles 2 y 3:
 [[table:upgrade_res]]
 - Un recurso de recompensa de nivel 3 (del plan o del City Pass) no sirve para mejorar: hace falta uno propio; el de recompensa solo se activa como efecto.
 - El precio del siguiente nivel está en el botón «Mejorar».
@@ -284,6 +285,7 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
 - Dónde conseguirlos: los producen los negocios de nivel 3, los venden jugadores en el mercado y son recompensas de City Pass. Uno es gratis por el [[first-days|plan de 3 días]].
 - Un recurso de recompensa no se puede vender ni gastar en una [[upgrade|mejora]] del negocio: solo se puede activar como efecto.
 - El mismo efecto no puede funcionar dos veces; como máximo dos potenciadores y efectos a la vez.
+- Todos los efectos, potenciadores y el patrocinador se suman solo hasta un límite: producción como máximo ×1,30, consumo de materia prima como mínimo ×0,80, probabilidad de producción doble como máximo 10 %. Si un negocio llega al límite, su ficha lo muestra.
 > Un recurso nunca se activa solo: espera en el almacén hasta que toques «Activar».""",
         show=['La pestaña «Potenciadores»: recursos de nivel 3 de regalo y el botón «Activar».'],
     ),
@@ -331,7 +333,8 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
 - La Ciudad solo compra recursos de **nivel 1**.
 - Compra la primera venta de un novato casi al momento.
 - Todo lo que la Ciudad compra a los jugadores lo paga solo a la cuenta bonus, sea cual sea el nivel del negocio del vendedor. Compra a su precio de recompra (la orden de la Ciudad en el libro).
-- Todo lo que compra, la Ciudad lo vuelve a poner en el mercado.""",
+- Todo lo que compra, la Ciudad lo vuelve a poner en el mercado.
+- Cuánto stock mantiene la Ciudad depende de la demanda: cuantas más ventas diarias y vendedores activos, mayor el stock, hasta un tope general.""",
     ),
     "tenders": dict(
         t="Licitaciones",
@@ -344,6 +347,7 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
 - Entrega: a la hora de entrega la mercancía sale del almacén del proveedor y viaja hacia ti por las calles de la isla: de {{dl_min}} a {{dl_max}} min según el camino. Todos ven el camión; su ruta solo la ven tú y el proveedor.
 - Un camión en camino se puede «Entregar ahora»: {{dl_speed}} $CITY por cada minuto que falta (mínimo {{dl_fee}}). Puede pagar el comprador o el proveedor.
 - Un apagón solo ocurre cuando lo anuncia la administración (normalmente la ciudad está iluminada). Durante un apagón el camión tarda 1,5 veces más por un distrito a oscuras: no se detiene, va más lento y su hora de llegada se retrasa. Si la carga no cabe en el almacén, espera en la puerta y se descarga sola cuando haya sitio.
+- La carga que espera en la puerta se estropea como los bienes por encima del límite del almacén —{{spoil_over}} % al día— y se da de baja tras 14 días en la puerta.
 > Si falta recurso o dinero, hay 24 horas para corregirlo; luego el acuerdo se rompe con penalización.""",
         show=["Abre «Contratos».", "«Bolsa»: pedidos abiertos de jugadores."],
     ),
@@ -353,7 +357,8 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
         b="""Un contrato de cooperación es un suministro diario de un recurso de un negocio a otro durante hasta 90 días.
 - El proveedor fija el recurso, la cantidad diaria, el precio y el plazo.
 - Si el proveedor es un negocio de nivel 3, su efecto actúa sobre el negocio receptor mientras dure el contrato.
-- Se puede cancelar en cualquier momento; lo entregado se queda con el receptor.""",
+- Se puede cancelar en cualquier momento; lo entregado se queda con el receptor.
+- Un contrato abastece de materia prima solo a los negocios cuya necesidad diaria completa cubre su volumen. Puedes indicar a qué negocios va el contrato: ellos reciben la materia prima primero.""",
     ),
     "analytics": dict(
         t="Analítica de precios",

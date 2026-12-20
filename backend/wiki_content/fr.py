@@ -112,7 +112,8 @@ Le menu ☰ contient le Wiki, l’Historique, les Récompenses, le Marketplace, 
         s="Pourquoi on ne peut pas acheter n’importe quel emplacement.",
         b="""La ville s’ouvre quartier par quartier. Vous ne pouvez acheter qu’un emplacement d’un quartier ouvert, parmi ceux déjà mis en vente.
 - Les nouveaux quartiers et emplacements s’ouvrent peu à peu : suivez « En vente » et les annonces.
-- Un quartier fermé se voit sur la carte, mais rien ne s’y achète encore.""",
+- Un quartier fermé se voit sur la carte, mais rien ne s’y achète encore.
+- Quand 80 % de toutes les parcelles sont prises, la ville ajoute un nouveau bloc de 4 quartiers avec les mêmes types d’entreprise — au plus une fois par jour.""",
     ),
     "tiers": dict(
         t="Échelons d’entreprise",
@@ -159,7 +160,7 @@ Vous payez chaque point manquant. Les points sous 50 % coûtent double : à 1 $C
         s='Plus de niveau, plus de marchandises et d’entrepôt ; au niveau 1, l’entreprise est à vous pour toujours.',
         b="""- **Niveau 0 → 1** coûte le prix de l’entreprise sur la carte, depuis le compte principal uniquement. Ensuite, elle est à vous pour toujours et les revenus vont au compte principal.
 - Puis des niveaux jusqu’à 10 : plus de marchandises par quart et un plus grand entrepôt, mais aussi plus d’intrants.
-- Passer au niveau 2 et au-delà demande aussi une ressource d’échelon 3 ; chaque type d’entreprise a la sienne :
+- Passer au niveau 2 et au-delà demande aussi une ressource ; chaque type d’entreprise a la sienne. Les entreprises d’échelon 1 s’améliorent avec des produits d’échelon 2, les autres avec des ressources d’échelons 2 et 3 :
 [[table:upgrade_res]]
 - Une ressource de récompense d’échelon 3 (du plan ou du City Pass) ne sert pas aux améliorations : il faut la vôtre ; celle de récompense s’active seulement comme effet.
 - Le prix du niveau suivant figure sur le bouton « Améliorer ».
@@ -284,6 +285,7 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
 - Où les trouver : les entreprises d’échelon 3 les produisent, des joueurs les vendent sur le marché, le City Pass en donne. Une est gratuite pour le [[first-days|plan de 3 jours]].
 - Une ressource de récompense ne se vend pas et ne sert pas à une [[upgrade|amélioration]] : elle s’active seulement comme effet.
 - Le même effet ne peut pas tourner deux fois ; pas plus de deux boosts et effets à la fois.
+- Tous les buffs, boosters et le protecteur ne se cumulent que jusqu’à une limite : production ×1,30 au plus, consommation de matières premières ×0,80 au moins, chance de production double 10 % au plus. Quand une entreprise atteint la limite, sa fiche l’indique.
 > Une ressource ne s’active jamais seule : elle attend dans l’entrepôt que vous touchiez « Activer ».""",
         show=['L’onglet « Boosts » : les ressources d’échelon 3 offertes et le bouton « Activer ».'],
     ),
@@ -331,7 +333,8 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
 - La Ville n’achète que l’**échelon 1**.
 - Elle achète la première vente d’un débutant presque tout de suite.
 - Tout ce que la Ville achète aux joueurs est payé uniquement sur le compte bonus, quel que soit le niveau de l’entreprise du vendeur. Elle achète à son prix de rachat (l’ordre de la Ville dans le carnet).
-- Tout ce que la Ville achète, elle le remet sur le marché.""",
+- Tout ce que la Ville achète, elle le remet sur le marché.
+- Le stock que garde la Ville dépend de la demande : plus il y a de ventes quotidiennes et de vendeurs actifs, plus le stock est grand, dans la limite d’un plafond global.""",
     ),
     "tenders": dict(
         t="Appels d’offres",
@@ -344,6 +347,7 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
 - Livraison : à l’heure de livraison, la marchandise quitte l’entrepôt du fournisseur et roule vers vous par les rues de l’île — de {{dl_min}} à {{dl_max}} min selon le trajet. Tout le monde voit le camion ; seuls vous et le fournisseur voyez sa route.
 - Un camion en route peut être « Livré maintenant » : {{dl_speed}} $CITY par minute restante (au moins {{dl_fee}}). L’acheteur ou le fournisseur peut payer.
 - Un black-out n’a lieu que lorsque l’administration l’annonce (d’ordinaire la ville est éclairée). Pendant un black-out, le camion met 1,5 fois plus de temps dans un quartier éteint : il ne s’arrête pas, il roule plus lentement et son heure d’arrivée recule. Si la cargaison ne rentre pas dans l’entrepôt, elle attend au portail et se décharge seule dès qu’il y a de la place.
+- La cargaison qui attend à la porte s’abîme comme la marchandise au-delà de la limite de l’entrepôt — {{spoil_over}} % par jour — et est radiée après 14 jours à la porte.
 > S’il manque des ressources ou de l’argent, vous avez 24 heures pour corriger ; ensuite l’accord est rompu avec une pénalité.""",
         show=["Ouvrez « Contrats ».", "« Bourse » : les commandes ouvertes des joueurs."],
     ),
@@ -353,7 +357,8 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
         b="""Un contrat de coopération est une livraison quotidienne d’une ressource d’une entreprise à une autre, jusqu’à 90 jours.
 - Le fournisseur fixe la ressource, la quantité par jour, le prix et la durée.
 - Si le fournisseur est une entreprise d’échelon 3, son effet agit sur l’entreprise destinataire tant que dure le contrat.
-- On peut l’annuler à tout moment ; ce qui a été livré reste au destinataire.""",
+- On peut l’annuler à tout moment ; ce qui a été livré reste au destinataire.
+- Un contrat n’alimente en matières premières que les entreprises dont il couvre entièrement le besoin quotidien. Vous pouvez indiquer les entreprises qu’il sert : elles sont servies en premier.""",
     ),
     "analytics": dict(
         t="Analyse des prix",

@@ -112,7 +112,8 @@ Im Menü ☰: Handbuch, Verlauf, Belohnungen, Marktplatz, Einstellungen, Hilfe, 
         s="Warum nicht jeder Platz der Karte gekauft werden kann.",
         b="""Die Stadt öffnet sich Bezirk für Bezirk. Kaufen kannst du nur einen Platz in einem offenen Bezirk und nur unter denen, die schon im Verkauf sind.
 - Neue Bezirke und Plätze kommen nach und nach — achte auf «Im Verkauf» und die Ankündigungen.
-- Ein geschlossener Bezirk ist auf der Karte zu sehen, aber dort kann noch nichts gekauft werden.""",
+- Ein geschlossener Bezirk ist auf der Karte zu sehen, aber dort kann noch nichts gekauft werden.
+- Sind 80 % aller Grundstücke belegt, baut die Stadt einen neuen Block aus 4 Bezirken mit denselben Unternehmenstypen an — höchstens einmal am Tag.""",
     ),
     "tiers": dict(
         t="Unternehmensstufen",
@@ -159,7 +160,7 @@ Du zahlst für jeden fehlenden Prozentpunkt. Punkte unter 50 % kosten das Doppel
         s='Höhere Stufe, mehr Ware und Lager; ab Stufe 1 gehört das Unternehmen dir für immer.',
         b="""- **Stufe 0 → 1** kostet den Kartenpreis des Unternehmens, nur vom Hauptkonto. Danach gehört es dir für immer, und die Einnahmen gehen aufs Hauptkonto.
 - Dann Stufen bis 10: mehr Ware pro Schicht und ein größeres Lager, aber auch mehr Rohstoffe.
-- Ein Upgrade auf Stufe 2 und höher braucht zusätzlich eine Ressource der Stufe 3 — jeder Unternehmenstyp eine eigene:
+- Ein Upgrade auf Stufe 2 und höher braucht zusätzlich eine Ressource — jeder Unternehmenstyp eine eigene. Unternehmen der Stufe 1 werden mit Waren der Stufe 2 verbessert, die anderen mit Ressourcen der Stufen 2 und 3:
 [[table:upgrade_res]]
 - Eine Belohnungsressource der Stufe 3 (aus dem Plan oder City Pass) zählt für ein Upgrade nicht — du brauchst eine eigene; die Belohnung lässt sich nur als Effekt aktivieren.
 - Der Preis der nächsten Stufe steht auf der Taste «Upgrade».
@@ -284,6 +285,7 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
 - Woher: Unternehmen der Stufe 3 produzieren sie, Spieler verkaufen sie auf dem Markt, der City Pass gibt sie als Belohnung. Eine gibt es gratis für den [[first-days|3-Tage-Plan]].
 - Eine Belohnungsressource ist nicht verkäuflich und nicht für ein [[upgrade|Upgrade]] nutzbar — sie lässt sich nur als Effekt aktivieren.
 - Derselbe Effekt kann nicht doppelt laufen; höchstens zwei Booster und Effekte gleichzeitig.
+- Alle Buffs, Booster und der Schutzherr addieren sich nur bis zu einer Grenze: Ausstoß höchstens ×1,30, Rohstoffverbrauch mindestens ×0,80, Chance auf doppelten Ausstoß höchstens 10 %. Erreicht ein Unternehmen die Grenze, zeigt es seine Karte.
 > Eine Ressource aktiviert sich nie von selbst: sie wartet im Lager, bis du «Aktivieren» tippst.""",
         show=['Der Reiter «Booster»: geschenkte Ressourcen der Stufe 3 und die Taste «Aktivieren».'],
     ),
@@ -331,7 +333,8 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
 - Die Stadt kauft nur Ressourcen der **Stufe 1**.
 - Den ersten Verkauf eines Neulings kauft sie fast sofort.
 - Alles, was die Stadt von Spielern kauft, zahlt sie nur aufs Bonuskonto – egal, welche Stufe das Unternehmen des Verkäufers hat. Sie kauft zu ihrem Ankaufspreis (die Order der Stadt im Orderbuch).
-- Alles Gekaufte stellt die Stadt wieder auf den Markt.""",
+- Alles Gekaufte stellt die Stadt wieder auf den Markt.
+- Wie viel Vorrat die Stadt hält, hängt von der Nachfrage ab: je mehr Tagesverkäufe und aktive Verkäufer, desto größer der Vorrat, bis zu einer Obergrenze.""",
     ),
     "tenders": dict(
         t="Ausschreibungen",
@@ -344,6 +347,7 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
 - Lieferung: Zur Lieferzeit verlässt die Ware das Lager des Lieferanten und fährt über die Straßen der Insel zu dir — je nach Weg {{dl_min}} bis {{dl_max}} Min. Den Lkw sehen alle, seinen Weg nur du und der Lieferant.
 - Ein Lkw unterwegs kann „Jetzt liefern“: {{dl_speed}} $CITY pro verbleibender Minute (mindestens {{dl_fee}}). Zahlen kann der Käufer oder der Lieferant.
 - Einen Blackout gibt es nur, wenn die Verwaltung ihn ausruft (normalerweise ist die Stadt beleuchtet). Im Blackout braucht der Lkw durch einen dunklen Bezirk 1,5-mal so lange — er hält nicht an, er fährt langsamer, und die Ankunft verschiebt sich. Passt die Ladung nicht ins Lager, wartet sie am Tor und wird von selbst entladen, sobald Platz ist.
+- Fracht, die am Tor wartet, verdirbt wie Ware über dem Lagerlimit — {{spoil_over}} % pro Tag — und wird nach 14 Tagen am Tor abgeschrieben.
 > Fehlt Ware oder Geld, hast du 24 Stunden Zeit; danach platzt der Vertrag mit einer Strafe.""",
         show=["Öffne «Verträge».", "«Börse» — offene Bestellungen der Spieler."],
     ),
@@ -353,7 +357,8 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
         b="""Ein Kooperationsvertrag ist eine tägliche Lieferung einer Ressource von einem Unternehmen an ein anderes, bis zu 90 Tage.
 - Der Lieferant legt Ressource, Tagesmenge, Preis und Dauer fest.
 - Ist der Lieferant ein Unternehmen der Stufe 3, wirkt sein Effekt auf das empfangende Unternehmen, solange der Vertrag läuft.
-- Er kann jederzeit gekündigt werden; Geliefertes bleibt beim Empfänger.""",
+- Er kann jederzeit gekündigt werden; Geliefertes bleibt beim Empfänger.
+- Ein Vertrag versorgt nur die Unternehmen mit Rohstoffen, deren ganzen Tagesbedarf seine Menge deckt. Im Vertrag lässt sich festlegen, welche Unternehmen er beliefert: Sie werden zuerst versorgt.""",
     ),
     "analytics": dict(
         t="Preisanalyse",

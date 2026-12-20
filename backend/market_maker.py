@@ -279,6 +279,23 @@ async def _inc_daily(db, inc: Dict[str, Any], set_: Optional[Dict[str, Any]] = N
     await db.mm_daily.update_one({"day": _day()}, upd, upsert=True)
 
 
+async def reserve_bonus_budget(db, cost_ton: float) -> None:
+    """The administration's buyout is the City buying too (owner's rule: the City pays bonus only), so it
+    spends the same daily bonus budget, bonus_daily_cap_city. Reserved on the day's row with a guarded $inc:
+    parallel buyouts can never overspend it. 409 when the budget is short — nothing is paid."""
+    cfg = await get_config(db)
+    room = float(cfg["bonus_daily_cap_city"]) / 1000.0 - float(cost_ton)
+    if room < -1e-9:
+        raise HTTPException(409, "city_bonus_budget_exhausted")
+    day = _day()
+    await db.mm_daily.update_one({"day": day}, {"$setOnInsert": {"day": day, "bonus_spent_ton": 0.0}}, upsert=True)
+    done = await db.mm_daily.update_one(
+        {"day": day, "$or": [{"bonus_spent_ton": {"$lte": room + 1e-9}}, {"bonus_spent_ton": {"$exists": False}}]},
+        {"$inc": {"bonus_spent_ton": float(cost_ton), "admin_bonus_spent_ton": float(cost_ton)}})
+    if not done.modified_count:
+        raise HTTPException(409, "city_bonus_budget_exhausted")
+
+
 async def stock(db) -> Dict[str, Dict[str, float]]:
     rows = await db.mm_inventory.find({}, {"_id": 0}).to_list(500)
     return {r["resource"]: r for r in rows}

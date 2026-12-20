@@ -280,9 +280,20 @@ def tables(names: List[str], lang: str, v: Dict[str, Any]) -> Dict[str, Any]:
                 UPGRADE_COSTS_TABLE, BUSINESSES = {}, {}
             rows = []
             for code, lv in UPGRADE_COSTS_TABLE.items():
-                r = (lv.get(2) or {}).get("resource")
-                if r and code in BUSINESSES:
-                    rows.append([f"{{biz:{code}}}", f"{{res:{r}}}"])
+                if code not in BUSINESSES:
+                    continue
+                spans = []  # [resource, first level, last level], consecutive levels merged
+                for level in sorted(lv):
+                    r = (lv[level] or {}).get("resource")
+                    if not r:
+                        continue
+                    if spans and spans[-1][0] == r and spans[-1][2] == level - 1:
+                        spans[-1][2] = level
+                    else:
+                        spans.append([r, level, level])
+                if spans:
+                    rows.append([f"{{biz:{code}}}", ", ".join(
+                        f"{{res:{r}}} ({a}–{b})" if a != b else f"{{res:{r}}} ({a})" for r, a, b in spans)])
             out[n] = {"head": [u["biz_col"], u["res_col"]], "rows": rows, "note": u["upg_note"]}
         elif n == "credit":
             out[n] = {"head": [u["lender"], u["rate"]], "rows": [[u["state"], f"{v['credit_rate']}%"],

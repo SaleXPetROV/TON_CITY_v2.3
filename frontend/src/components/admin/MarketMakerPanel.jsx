@@ -72,7 +72,7 @@ function DailyBars({ series }) {
 const PLAYER_LIMIT_KEYS = new Set(['newbie_delay_min', 'auto_price_delay_min']);
 
 const FIELDS = [
-  { key: 'bonus_daily_cap_city', label: 'Лимит бонусных выплат всем игрокам в день ($CITY)', step: '100' },
+  { key: 'bonus_daily_cap_city', label: 'Бонусный бюджет Города в день: автовыкуп и выкуп администрацией ($CITY)', step: '100' },
   { key: 'per_newbie_daily_cap_city', label: 'Лимит бонусных выплат одному игроку в день ($CITY)', step: '10' },
   { key: 'buy_discount_pct', label: 'Выкуп: дешевле базовой цены на (%)', step: '1' },
   { key: 'sell_markup_pct', label: 'Продажа: дороже базовой цены на (%)', step: '1' },

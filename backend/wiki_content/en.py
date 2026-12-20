@@ -112,7 +112,8 @@ The ☰ menu holds the Wiki, History, Game rewards, Marketplace, Settings, Help,
         s="Why not every spot on the map can be bought.",
         b="""The city opens district by district. You can buy only a spot in an open district and only among those already put up for sale.
 - New districts and spots open over time — watch «For sale» and the announcements.
-- A closed district shows on the map, but nothing there can be bought yet.""",
+- A closed district shows on the map, but nothing there can be bought yet.
+- When 80% of all plots are taken, the city adds a new block of 4 districts with the same business types — at most once a day.""",
     ),
     "tiers": dict(
         t="Business tiers",
@@ -159,7 +160,7 @@ You pay for each missing percent. Percents below 50% cost double: at 1 $CITY per
         s='A higher level means more goods and a bigger warehouse; level 1 makes the business yours for good.',
         b="""- **Level 0 → 1** costs the business’s map price, from the main account only. After that the business is yours for good and income goes to the main account.
 - Then levels up to 10: more goods per shift and a bigger warehouse, but more inputs too.
-- An upgrade to level 2 and higher also needs a tier-3 resource — each business type has its own:
+- An upgrade to level 2 and higher also needs a resource — each business type has its own. Tier-1 businesses are upgraded with tier-2 goods, the others with tier-2 and tier-3 resources:
 [[table:upgrade_res]]
 - A tier-3 reward resource (from the plan or City Pass) does not count for an upgrade — you need your own; a reward one can only be switched on as a buff.
 - The price of the next level is on the «Upgrade» button.
@@ -284,6 +285,7 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
 - Where to get them: tier-3 businesses produce them, players sell them on the market, City Pass gives them as rewards. One is free for the [[first-days|3-day plan]].
 - A reward resource cannot be sold or spent on a business [[upgrade|upgrade]] — it can only be switched on as a buff.
 - The same buff cannot run twice; no more than two boosters and buffs at the same time.
+- All buffs, boosters and the patron stack only up to a limit: output at most ×1.30, raw-material use at least ×0.80, chance of double output at most 10%. When a business hits the limit, its card shows it.
 > A resource never switches on by itself: it waits in the warehouse until you tap «Activate».""",
         show=['The «Boosters» tab: gift tier-3 resources and the «Activate» button.'],
     ),
@@ -331,7 +333,8 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
 - The City buys **tier-1** resources only.
 - It buys a newcomer's first sale almost at once.
 - For everything the City buys from players it pays only to the bonus account — whatever the seller's business level. It buys at its buy price (the City's order in the book).
-- Everything the City buys it puts back on the market.""",
+- Everything the City buys it puts back on the market.
+- How much stock the City keeps depends on demand: the more daily sales and active sellers, the larger the stock, up to an overall ceiling.""",
     ),
     "tenders": dict(
         t="Tenders",
@@ -344,6 +347,7 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
 - Delivery: at the delivery hour the goods leave the supplier's warehouse and drive to you along the island's roads — {{dl_min}} to {{dl_max}} min depending on the route. Everyone sees the truck; only you and the supplier see its road.
 - A truck on the road can be «Delivered now»: {{dl_speed}} $CITY per minute left (at least {{dl_fee}}). The buyer or the supplier can pay.
 - A blackout happens only when the administration announces one (normally the city is lit). In a blackout a truck takes 1.5× as long through a dark district — it doesn't stop, it drives slower and its arrival time moves. If the cargo doesn't fit in the warehouse it waits at the gate and unloads by itself when there is room.
+- Cargo waiting at the gate spoils like goods over the warehouse limit — {{spoil_over}}% a day — and is written off after 14 days at the gate.
 > If resources or money run short, there are 24 hours to fix it; then the deal breaks with a penalty.""",
         show=["Open «Contracts».", "«Exchange» — players' open orders."],
     ),
@@ -353,7 +357,8 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
         b="""A cooperation contract is a daily supply of a resource from one business to another for up to 90 days.
 - The supplier sets the resource, the amount per day, the price and the term.
 - If the supplier is a tier-3 business, its buff works on the receiving business while the contract lasts.
-- It can be cancelled at any time; what was delivered stays with the receiver.""",
+- It can be cancelled at any time; what was delivered stays with the receiver.
+- A contract feeds raw materials only to the businesses whose whole daily need its amount covers. You can name the businesses a contract serves: they get the raw materials first.""",
     ),
     "analytics": dict(
         t="Price analytics",

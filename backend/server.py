@@ -13725,6 +13725,7 @@ async def _buyout_batch(db, data, admin, op):
             continue
         buyer_nick = data.bot_username if data.mask_mode == "specific" else pick_buyout_nick()
         await market_commit.validate_price(db, listing["resource_type"], listing["price_per_unit"])
+        await market_maker.reserve_bonus_budget(db, round(amount * float(listing["price_per_unit"]), 6))
         res = await _admin_buyout_apply_sale(listing, amount, buyer_nick, admin_name)
         results.append(res)
         total_units += res["amount"]

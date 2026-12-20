@@ -76,12 +76,11 @@ def test_m1_city_buyback_pays_no_referral(monkeypatch):
         req = s.AdminBuyoutExecute(items=[{"listing_id": "L", "amount": 5}], request_id="buy1")
         await s.admin_buyout_execute(req, admin)
         seller = await db.users.find_one({"id": "s"})
-        assert seller["balance_ton"] > 0, "выкуп должен заплатить продавцу real"
+        # правило владельца: Город платит за товар только бонусом
+        assert seller["bonus_balance"] > 0 and seller["balance_ton"] == 0, seller
         # Городской рынок (market maker) — второй канал выкупа Городом
-        await mm.save_config(db, {"player_limits_enabled": False, "daily_budget_ton": 1,
-                                  "buy_discount_pct": 0, "real_buy_enabled": True})
+        await mm.save_config(db, {"player_limits_enabled": False, "buy_discount_pct": 0})
         await db.market_listings.insert_one(lot("L2"))
-        await db.mm_daily.insert_one({"day": mm._day()})
         await mm.run_buy_side(db, s._admin_buyout_apply_sale, only_listing="L2")
         assert await db.mm_trades.count_documents({}) >= 1
         ref = await db.users.find_one({"id": "r"})

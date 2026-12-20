@@ -112,7 +112,8 @@ Menu ☰ berisi Wiki, Riwayat, Hadiah, Marketplace, Pengaturan, Bantuan, Aturan,
         s="Mengapa tidak semua tempat di peta bisa dibeli.",
         b="""Kota dibuka per distrik. Anda hanya bisa membeli tempat di distrik yang terbuka, dan hanya yang sudah dijual.
 - Distrik dan tempat baru dibuka bertahap — pantau «Dijual» dan pengumuman.
-- Distrik tertutup terlihat di peta, tetapi belum bisa dibeli.""",
+- Distrik tertutup terlihat di peta, tetapi belum bisa dibeli.
+- Saat 80% dari semua petak terisi, kota menambah blok baru berisi 4 distrik dengan jenis bisnis yang sama — paling sering sekali sehari.""",
     ),
     "tiers": dict(
         t="Tingkat bisnis",
@@ -159,7 +160,7 @@ Anda membayar setiap persen yang kurang. Persen di bawah 50% berharga dua kali l
         s='Level lebih tinggi, barang dan gudang lebih banyak; di level 1 bisnis milik Anda selamanya.',
         b="""- **Level 0 → 1** seharga bisnis di peta, hanya dari akun utama. Setelah itu bisnis milik Anda selamanya dan penghasilan masuk ke akun utama.
 - Lalu level hingga 10: lebih banyak barang per shift dan gudang lebih besar, tetapi juga lebih banyak bahan.
-- Peningkatan ke level 2 dan seterusnya juga butuh sumber daya tingkat 3 — tiap jenis bisnis punya sendiri:
+- Peningkatan ke level 2 dan seterusnya juga butuh sumber daya — tiap jenis bisnis punya sendiri. Bisnis tingkat 1 ditingkatkan dengan barang tingkat 2, yang lain dengan sumber daya tingkat 2 dan 3:
 [[table:upgrade_res]]
 - Sumber daya hadiah tingkat 3 (dari rencana atau City Pass) tidak bisa dipakai untuk peningkatan — perlu milik sendiri; yang hadiah hanya bisa diaktifkan sebagai buff.
 - Harga level berikutnya tertera di tombol «Tingkatkan».
@@ -284,6 +285,7 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
 - Cara mendapatkan: diproduksi bisnis tingkat 3, dijual pemain di pasar, dan menjadi hadiah City Pass. Satu gratis untuk [[first-days|rencana 3 hari]].
 - Sumber daya hadiah tidak bisa dijual dan tidak bisa dipakai untuk [[upgrade|peningkatan]] bisnis — hanya bisa diaktifkan sebagai buff.
 - Buff yang sama tidak bisa berjalan dua kali; maksimal dua penguat dan buff sekaligus.
+- Semua buff, booster, dan pelindung hanya bertumpuk sampai batas: produksi paling banyak ×1,30, pemakaian bahan baku paling sedikit ×0,80, peluang produksi ganda paling tinggi 10%. Jika bisnis mencapai batas, kartunya menunjukkannya.
 > Sumber daya tidak pernah aktif sendiri: ia menunggu di gudang sampai Anda mengetuk «Aktifkan».""",
         show=['Tab «Penguat»: sumber daya tingkat 3 hadiah dan tombol «Aktifkan».'],
     ),
@@ -331,7 +333,8 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
 - Kota hanya membeli sumber daya **tingkat 1**.
 - Penjualan pertama pemula dibeli hampir seketika.
 - Semua yang dibeli Kota dari pemain hanya dibayar ke akun bonus — apa pun level bisnis penjualnya. Kota membeli dengan harga belinya (order Kota di buku order).
-- Semua yang dibeli Kota dipasang lagi di pasar.""",
+- Semua yang dibeli Kota dipasang lagi di pasar.
+- Berapa banyak stok yang disimpan Kota tergantung permintaan: makin banyak penjualan harian dan penjual aktif, makin besar stoknya, sampai batas keseluruhan.""",
     ),
     "tenders": dict(
         t="Tender",
@@ -344,6 +347,7 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
 - Pengiriman: pada jam pengiriman barang keluar dari gudang pemasok dan melaju ke tempatmu lewat jalan-jalan pulau — {{dl_min}} sampai {{dl_max}} menit tergantung rutenya. Truknya terlihat oleh semua orang; jalannya hanya oleh kamu dan pemasok.
 - Truk di jalan bisa «Kirim sekarang»: {{dl_speed}} $CITY per menit tersisa (minimal {{dl_fee}}). Pembeli atau pemasok boleh membayar.
 - Pemadaman hanya terjadi saat administrasi mengumumkannya (biasanya kota menyala). Saat pemadaman, truk butuh waktu 1,5 kali lebih lama melewati distrik gelap — truk tidak berhenti, hanya melaju lebih lambat dan waktu tibanya mundur. Jika muatan tidak muat di gudang, ia menunggu di gerbang dan dibongkar sendiri saat ada tempat.
+- Muatan yang menunggu di gerbang rusak seperti barang di atas batas gudang — {{spoil_over}}% sehari — dan dihapus setelah 14 hari di gerbang.
 > Jika sumber daya atau uang kurang, ada 24 jam untuk memperbaiki; setelah itu kesepakatan putus dengan denda.""",
         show=["Buka «Kontrak».", "«Pertukaran» — pesanan terbuka pemain."],
     ),
@@ -353,7 +357,8 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
         b="""Kontrak kerja sama adalah pasokan harian sumber daya dari satu bisnis ke bisnis lain hingga 90 hari.
 - Pemasok menentukan sumber daya, jumlah per hari, harga, dan masa.
 - Jika pemasok adalah bisnis tingkat 3, buff-nya berlaku pada bisnis penerima selama kontrak berjalan.
-- Bisa dibatalkan kapan saja; yang sudah terkirim tetap milik penerima.""",
+- Bisa dibatalkan kapan saja; yang sudah terkirim tetap milik penerima.
+- Kontrak hanya memasok bahan baku ke bisnis yang seluruh kebutuhan hariannya tertutup oleh volumenya. Anda bisa menyebut bisnis mana yang dilayani kontrak: bisnis itu mendapat bahan baku lebih dulu.""",
     ),
     "analytics": dict(
         t="Analitik harga",

@@ -602,9 +602,11 @@ async def _mm_world(db, monkeypatch, sellers):
 def test_m18_best_price_first_among_5000_and_treasury_cap(monkeypatch):
     async def run(db):
         s, mm = await _mm_world(db, monkeypatch, ["old", "new"])
-        await fund(db, "treasury:city", 30_000)                    # 0.03 GRAM = 10 ед. по 0.003
-        await mm.save_config(db, {"player_limits_enabled": False, "daily_budget_ton": 5,
-                                  "buy_discount_pct": 0, "real_buy_enabled": True, "max_player_share_pct": 100})
+        await fund(db, "treasury:city", 30_000)
+        # бюджет Города — бонусный: 30 $CITY = 0.03 GRAM = 10 ед. по 0.003
+        await mm.save_config(db, {"player_limits_enabled": False, "bonus_daily_cap_city": 30,
+                                  "per_newbie_daily_cap_city": 1000, "buy_discount_pct": 0,
+                                  "max_player_share_pct": 100})
         await db.market_listings.insert_many([lot(f"o{i:04d}", "old", price=.0035, amount=1,
                                                   created="2026-01-01T00:00:00+00:00") for i in range(4995)])
         await db.market_listings.insert_many([lot(k, "new", price=.003, amount=5, created="2026-12-17T10:00:00+00:00")
@@ -614,7 +616,9 @@ def test_m18_best_price_first_among_5000_and_treasury_cap(monkeypatch):
         sold = sorted([x["id"] async for x in db.market_listings.find({"status": "sold"})])
         assert sold == ["n-a", "n-b"]                               # детерминированно: цена, время, id
         assert await db.market_listings.count_documents({"seller_id": "old", "status": "active"}) == 4995
-        assert await account(db, "treasury:city") == 0
+        assert await account(db, "treasury:city") == 30_000         # Город не платит real
+        spent = (await db.mm_daily.find_one({"day": mm._day()}))["bonus_spent_ton"]
+        assert spent == pytest.approx(0.03)                           # бюджет выбран ровно до предела
         await assert_no_negatives(db, ("users", "wallet_accounts"))
     rs(run)
 
@@ -626,8 +630,9 @@ def test_m18_stock_target_scales_with_demand_and_sellers(monkeypatch):
         sellers = [f"s{i}" for i in range(50)]
         s, mm = await _mm_world(db, monkeypatch, sellers)
         await fund(db, "treasury:city", 100 * 10**6)
-        await mm.save_config(db, {"player_limits_enabled": False, "daily_budget_ton": 100, "buy_discount_pct": 0,
-                                  "real_buy_enabled": True, "max_player_share_pct": 100})
+        await mm.save_config(db, {"player_limits_enabled": False, "bonus_daily_cap_city": 100_000,
+                                  "per_newbie_daily_cap_city": 100_000, "buy_discount_pct": 0,
+                                  "max_player_share_pct": 100})
         now = datetime.now(UTC)
         await db.mm_trades.insert_many([{"id": f"d{i}", "side": "sell", "resource": "energy", "units": 3000,
                                          "total_ton": 9.0, "ts": (now - timedelta(days=i + 1)).isoformat()}

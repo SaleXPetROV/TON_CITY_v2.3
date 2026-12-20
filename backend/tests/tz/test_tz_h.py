@@ -246,20 +246,28 @@ def test_h2_tender_release_returns_reserve_once_and_frees_funds():
 
 
 # ═════════════════════════════════ H3 ═════════════════════════════════
-async def _buyout_seed(db, monkeypatch, treasury_micro):
+async def _buyout_seed(db, monkeypatch, budget_city):
+    # Owner's rule (20 Dec 2026): the City pays for goods in bonus only, so the buyout budget is the City's
+    # daily bonus budget (bonus_daily_cap_city), not the treasury.
+    import market_maker as mm
     s = await trade_server(db, monkeypatch)
     await db.users.insert_many([{"id": "s", "balance_ton": 0.0, "bonus_balance": 0.0}])
     await db.businesses.insert_one({"id": "bs", "level": 1, "owner": "s", "business_type": "helios"})
     await db.market_listings.insert_one(listing("L", amount=10))
-    if treasury_micro is not None:
-        await fund(db, "treasury:city", treasury_micro)
+    await fund(db, "treasury:city", 1_000_000)
+    await mm.save_config(db, {"bonus_daily_cap_city": budget_city})
     return s
+
+
+async def _bonus_spent(db):
+    import market_maker as mm
+    return float((await db.mm_daily.find_one({"day": mm._day()}) or {}).get("bonus_spent_ton", 0) or 0)
 
 
 @pytest.mark.tz("H3")
 def test_h3_fifty_parallel_execute_same_request_pays_once(monkeypatch):
     async def run(db):
-        s = await _buyout_seed(db, monkeypatch, 1_000_000)
+        s = await _buyout_seed(db, monkeypatch, 1000)
         admin = SimpleNamespace(id="admin", username="admin", email=None)
         req = s.AdminBuyoutExecute(items=[{"listing_id": "L", "amount": 5}], request_id="click")
         results = await settle_all([s.admin_buyout_execute(req, admin) for _ in range(50)])
@@ -267,12 +275,15 @@ def test_h3_fifty_parallel_execute_same_request_pays_once(monkeypatch):
         assert all(r == results[0] for r in results)
         assert await db.transactions.count_documents({"tx_type": "market_purchase"}) == 1
         assert (await db.market_listings.find_one({"id": "L"}))["amount"] == 5
-        assert await account(db, "treasury:city") == 1_000_000 - 15_000
-        paid = (await user(db, "s"))["balance_ton"]
-        assert 0 < paid <= 0.015
+        assert await account(db, "treasury:city") == 1_000_000            # real из казны не тратится
+        assert await _bonus_spent(db) == pytest.approx(0.015)              # бюджет списан один раз
+        seller = await user(db, "s")
+        paid = seller["bonus_balance"]
+        assert seller["balance_ton"] == 0 and 0 < paid <= 0.015
         # повтор после успеха — сохранённый результат без новой выплаты
         assert await s.admin_buyout_execute(req, admin) == results[0]
-        assert (await user(db, "s"))["balance_ton"] == paid
+        assert (await user(db, "s"))["bonus_balance"] == paid
+        assert await _bonus_spent(db) == pytest.approx(0.015)
         await assert_no_negatives(db)
 
     rs(run)
@@ -281,7 +292,7 @@ def test_h3_fifty_parallel_execute_same_request_pays_once(monkeypatch):
 @pytest.mark.tz("H3")
 def test_h3_parallel_distinct_requests_never_oversell_or_overpay(monkeypatch):
     async def run(db):
-        s = await _buyout_seed(db, monkeypatch, 1_000_000)
+        s = await _buyout_seed(db, monkeypatch, 1000)
         admin = SimpleNamespace(id="admin", username="admin", email=None)
         reqs = [s.AdminBuyoutExecute(items=[{"listing_id": "L", "amount": 5}], request_id=f"r{i}")
                 for i in range(20)]
@@ -290,7 +301,9 @@ def test_h3_parallel_distinct_requests_never_oversell_or_overpay(monkeypatch):
         assert all(isinstance(e, HTTPException) for e in errors(results))
         assert await db.transactions.count_documents({"tx_type": "market_purchase"}) == 2
         assert (await db.market_listings.find_one({"id": "L"}))["amount"] == 0
-        assert await account(db, "treasury:city") == 1_000_000 - 30_000
+        assert await account(db, "treasury:city") == 1_000_000
+        assert await _bonus_spent(db) == pytest.approx(0.030)
+        assert (await user(db, "s"))["bonus_balance"] <= 0.030 + 1e-9
         await assert_no_negatives(db)
 
     rs(run)
@@ -299,7 +312,7 @@ def test_h3_parallel_distinct_requests_never_oversell_or_overpay(monkeypatch):
 @pytest.mark.tz("H3")
 def test_h3_insufficient_budget_never_completes(monkeypatch):
     async def run(db):
-        s = await _buyout_seed(db, monkeypatch, 10_000)      # 0,01 GRAM < 0,015
+        s = await _buyout_seed(db, monkeypatch, 10)          # бюджет 10 $CITY = 0,01 GRAM < 0,015
         admin = SimpleNamespace(id="admin", username="admin", email=None)
         req = s.AdminBuyoutExecute(items=[{"listing_id": "L", "amount": 5}], request_id="poor")
         results = await settle_all([s.admin_buyout_execute(req, admin) for _ in range(20)])
@@ -307,10 +320,12 @@ def test_h3_insufficient_budget_never_completes(monkeypatch):
         assert not await db.operation_receipts.count_documents({"status": "completed"})
         assert not await db.transactions.count_documents({})
         assert (await db.market_listings.find_one({"id": "L"}))["amount"] == 10
-        assert (await user(db, "s"))["balance_ton"] == 0
-        assert await account(db, "treasury:city") == 10_000
-        # после пополнения тот же request_id исполняется (провал не был запомнен как completed)
-        await db.wallet_accounts.update_one({"account": "treasury:city"}, {"$set": {"available": 1_000_000}})
+        seller = await user(db, "s")
+        assert seller["balance_ton"] == 0 and seller["bonus_balance"] == 0
+        assert await _bonus_spent(db) == 0
+        # после увеличения бюджета тот же request_id исполняется (провал не был запомнен как completed)
+        import market_maker as mm
+        await mm.save_config(db, {"bonus_daily_cap_city": 1000})
         assert (await s.admin_buyout_execute(req, admin))["status"] == "completed"
 
     rs(run)
@@ -483,11 +498,13 @@ def test_h5_device_cluster_shares_daily_chest_budget(monkeypatch):
 
 # ═════════════════════════════════ H6 ═════════════════════════════════
 async def _mm(db, monkeypatch, treasury_micro, **cfg):
+    # Owner's rule (20 Dec 2026): the City Market pays bonus only; its budget is bonus_daily_cap_city and the
+    # per-player (device group) cap is per_newbie_daily_cap_city. The treasury must never be touched.
     import market_maker as mm
     s = await trade_server(db, monkeypatch)
     await fund(db, "treasury:city", treasury_micro)
-    await mm.save_config(db, {"real_buy_enabled": True, "newbie_buy_enabled": True, "buy_discount_pct": 0,
-                              "daily_budget_ton": 10.0, "player_daily_cap_ton": 100.0,
+    await mm.save_config(db, {"newbie_buy_enabled": True, "buy_discount_pct": 0,
+                              "bonus_daily_cap_city": 10_000, "per_newbie_daily_cap_city": 100_000,
                               "player_daily_cap_units": 100000, "max_player_share_pct": 100, **cfg})
     await db.mm_daily.insert_one({"day": mm._day()})
     return s, mm
@@ -503,18 +520,20 @@ async def _sellers(db, ids):
 @pytest.mark.parametrize("limits", [False, True])
 def test_h6_treasury_never_negative_with_any_flags(monkeypatch, limits):
     async def run(db):
-        s, mm = await _mm(db, monkeypatch, 50_000, player_limits_enabled=limits)   # 0,05 GRAM
+        s, mm = await _mm(db, monkeypatch, 50_000, player_limits_enabled=limits,
+                          bonus_daily_cap_city=50)                          # бюджет 0,05 GRAM бонусом
         ids = [f"s{i}" for i in range(20)]
         await _sellers(db, ids)
         await db.market_listings.insert_many([listing("L" + u, seller=u) for u in ids])   # по 0,03 GRAM
         await settle_all([mm.run_buy_side(db, s._admin_buyout_apply_sale, only_listing="L" + u) for u in ids])
-        left = await account(db, "treasury:city")
-        assert left >= 0
-        bought = sum(t["total_ton"] for t in await db.mm_trades.find({"payout": "real"}).to_list(None))
-        assert bought <= 0.05 + 1e-9
-        assert left == 50_000 - round(bought * 1_000_000)
-        paid = await cash(db, ids)
-        assert paid <= bought + 1e-9
+        assert await account(db, "treasury:city") == 50_000              # казна не тратится вовсе
+        trades = await db.mm_trades.find({}).to_list(None)
+        assert trades and all(t["payout"] == "bonus" for t in trades)
+        bought = sum(t["total_ton"] for t in trades)
+        assert bought <= 0.05 + 1e-9                                     # бюджет не превышен параллельно
+        assert await cash(db, ids) == 0                                  # real продавцам не платится
+        bonus = sum(u["bonus_balance"] for u in await db.users.find({"id": {"$in": ids}}).to_list(None))
+        assert bonus <= bought + 1e-9
         await assert_no_negatives(db)
 
     rs(run)
@@ -523,7 +542,7 @@ def test_h6_treasury_never_negative_with_any_flags(monkeypatch, limits):
 @pytest.mark.tz("H6")
 def test_h6_parallel_lots_do_not_bypass_per_user_and_device_cap(monkeypatch):
     async def run(db):
-        s, mm = await _mm(db, monkeypatch, 10_000_000, player_limits_enabled=False, player_daily_cap_ton=0.06)
+        s, mm = await _mm(db, monkeypatch, 10_000_000, player_limits_enabled=False, per_newbie_daily_cap_city=60)
         await _sellers(db, ["a", "b"])
         await db.fingerprints.insert_many([{"user_id": "a", "visitor_id": "dev"}, {"user_id": "b", "visitor_id": "dev"}])
         lots = [listing(f"L{i}", seller="a" if i % 2 else "b") for i in range(20)]
@@ -531,7 +550,7 @@ def test_h6_parallel_lots_do_not_bypass_per_user_and_device_cap(monkeypatch):
         await settle_all([mm.run_buy_side(db, s._admin_buyout_apply_sale, only_listing=l["id"]) for l in lots])
         bought = sum(t["total_ton"] for t in await db.mm_trades.find({}).to_list(None))
         assert bought <= 0.06 + 1e-9, bought                    # одно устройство = один игрок
-        assert 10_000_000 - await account(db, "treasury:city") <= 60_000
+        assert await account(db, "treasury:city") == 10_000_000
 
     rs(run)
 
