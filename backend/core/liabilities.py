@@ -37,11 +37,21 @@ async def commitments(db, bonus):
     refunds = await total(db.transactions, "amount_ton", {"tx_type":"refund","status":{"$in":["pending","processing"]}}, "$amount", True)
     loans = await total(db.credits, "remaining", {"status":{"$in":["active","overdue"]}})
     activations = await total(db.transactions, "qualification_bonus", {"qualification_state":"hold"})
+    # qualified referrals whose bonus waits for the referral pool (core.referral_qualification, C8)
+    activations = round(activations + await total(db.qualified_referrals, "bonus",
+                                                  {"paid": False, "payout_pending": {"$exists": True}}), 9)
+    # Alliance treasuries (CITY): members' real and bonus contributions, paid back to players as bonus (H13)
+    alliances = round(await total(db.alliances, "treasury_city", {"status": {"$ne": "disbanded"}}) / 1000, 9)
+    from core import wallet
+    founder_reserve = (await db.wallet_accounts.find_one({"_id": wallet.key("account", "pool:founder", "real")},
+                                                         {"available": 1}) or {}).get("available", 0) / 1e6
     return {"season_pool":round(seasons,6), "rally_prizes":round(rally,6), "activation_ceiling":activations,
-            "founder_ceiling":round(founder,6), "b2b_outstanding":round(partner,6), "refunds_due":refunds,
+            "founder_ceiling":round(founder,6), "founder_reserve":round(founder_reserve,6),
+            "b2b_outstanding":round(partner,6), "refunds_due":refunds,
+            "alliance_treasury":round(alliances,6),
             "loan_receivables":loans, "bonus_face":round(bonus,6), "bonus_expected":expected,
             "cohort_issued":issued, "cohort_redeemed":redeemed,
-            "stress_ceiling":round(seasons+rally+activations+founder+partner+refunds+bonus,6)}
+            "stress_ceiling":round(seasons+rally+activations+founder+partner+refunds+alliances+bonus,6)}
 
 
 async def snapshot(db, assets, real, bonus, pending):

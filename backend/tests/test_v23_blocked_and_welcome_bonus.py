@@ -102,10 +102,13 @@ def test_level0_is_auto_listed_in_both_claim_paths():
     """Owner's decision (after v2.3): a claimed level-0 business is put up for
     sale at map_price × 1.2 so another player can buy it out until it is
     upgraded to level 1. Both claim sites must list it."""
+    import re
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     src = open(os.path.join(here, "routes", "ton_island.py"), encoding="utf-8").read()
-    assert src.count("await _list_zero_business(") == 2
-    assert "create_zero_listing(" in src
+    # both claim sites (buy a free plot / build on an own plot) go through core.zero_trial.claim with the same
+    # listing callback, which creates the lot inside the claim transaction
+    assert len(re.findall(r"claim_trial\([^\n]*register_trial", src)) == 2
+    assert "create_zero_listing(" in src and "async def register_trial(" in src
 
 
 # ── 5. Scheduler job registered ─────────────────────────────────────────────

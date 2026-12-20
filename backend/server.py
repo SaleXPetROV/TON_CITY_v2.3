@@ -2622,7 +2622,7 @@ async def _city_cell(db, city_id, x, y, current_user):
     # B2B partner land-sale commission (credit the buyer's partner, if any)
     try:
         from b2b_partners import credit_land_sale
-        await credit_land_sale(db, user_id, upd["from_real"])
+        await credit_land_sale(db, user_id, upd["from_real"], ref=plot_id)
     except Exception as _e:
         raise
     
@@ -2955,7 +2955,7 @@ async def _legacy_cell(db, request, current_user):
     # B2B partner land-sale commission (credit the buyer's partner, if any)
     try:
         from b2b_partners import credit_land_sale
-        await credit_land_sale(db, current_user.id, _upd["from_real"])
+        await credit_land_sale(db, current_user.id, _upd["from_real"], ref=plot["id"])
     except Exception as _e:
         raise
 
@@ -3193,7 +3193,7 @@ async def build_business(request: BuildBusinessRequest, current_user: User = Dep
     )
     try:
         import ledger as _ledger
-        await _ledger.record(db, "business_build", total_cost, real_ton=(_deb or {}).get("from_real"), user_id=current_user.id, ref=request.plot_id)
+        await _ledger.record(db, "business_build", total_cost, real_ton=(_deb or {}).get("from_real"), user_id=current_user.id, ref=request.plot_id, operation_id=business.id)
     except Exception:
         pass
     
@@ -3749,9 +3749,15 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
 
     
     # The seller eligibility rule may restrict proceeds to bonus. It never unlocks bonus as real.
+    # Owner's rule: a seller without a real business, or a BUYER who owns a level-0 (free) business, means the
+    # seller is paid on the bonus balance; the buyer's real part is then booked to the City treasury (C9).
     import zero_business as _zb
+    from core.settlement import book_converted_real
     _seller_ids = {listing.get("seller_id"), listing.get("seller_user_id"), listing.get("seller_email"), listing.get("seller_wallet")}
-    bonus_only = await _zb.should_credit_bonus(db, _seller_ids)
+    platform_seller = listing.get("seller_id") in (market_maker.CITY_MARKET_ID, "BOT_ADMIN")
+    bonus_only = False if platform_seller else await _zb.seller_paid_in_bonus(
+        db, _seller_ids, _zb.user_identifiers(buyer) | {buyer_id})
+    fill_op = operation_id or str(uuid.uuid4())       # one primary posting per fill (ledger.record is idempotent)
     if operation_id:
         # Store the scoring policy with the trade. The settlement transaction supplies the actual real amount.
         import season as _season
@@ -3769,9 +3775,16 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
         moved = await db.users.update_one(buyer_filter, {"$inc": {f"resources.{listing['resource_type']}": amount}})
         if not moved.matched_count:
             raise HTTPException(409, "buyer_missing")
-        if split.proceeds:
+        if split.proceeds and not platform_seller:
             if not await credit_proceeds(db, seller_filter, split):
                 raise HTTPException(409, "seller_missing")
+    # Money no player receives is booked once: the City Market's net (L3) or the converted real part (C9).
+    _book_note = f"{amount} {listing.get('resource_type', '')}"
+    if platform_seller:
+        await book_converted_real(db, fill_op, buyer_id, split, reference=listing_id, note=_book_note,
+                                  kind="city_market_sale")
+    elif split.converted_real:
+        await book_converted_real(db, fill_op, buyer_id, split, reference=listing_id, note=_book_note)
     if _mkt_upd["from_bonus"]:
         await market_commit.mark_bonus(db, buyer_id, listing["resource_type"], amount)
     seller_receives, seller_tax = split.proceeds, split.fee
@@ -3895,10 +3908,10 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     # SOURCE business (the one whose resource is sold) — see apply_referral_tax_split.
     _seller_ref_doc = await db.users.find_one(seller_filter, {"_id": 0, "id": 1, "referrerId": 1, "username": 1})
     real_tax, referral_amount, referrer_id, ref_to_bonus = await apply_referral_tax_split(
-        _seller_ref_doc, _mkt_upd["from_real"], split.real_fee, listing.get("business_id"))
-    if real_tax and _seller_ref_doc:
+        _seller_ref_doc, _mkt_upd["from_real"], split.real_fee, listing.get("business_id"), force_bonus=bonus_only)
+    if real_tax and _seller_ref_doc and not bonus_only:   # a bonus-only sale creates no real partner income
         from b2b_partners import credit_yield
-        await credit_yield(db, _seller_ref_doc["id"], split.real, real_tax, buyer_id)
+        await credit_yield(db, _seller_ref_doc["id"], split.real, real_tax, buyer_id, ref=fill_op)
     admin_tax = round(real_tax + split.bonus_fee, 6)
     if referral_amount > 0 and referrer_id:
         # Track how much this seller contributed to their referrer (for the list UI).
@@ -3924,8 +3937,8 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
 
     try:
         import ledger as _ledger
-        await _ledger.record(db, "market_tax", admin_tax, real_ton=real_tax, user_id=buyer_id, ref=operation_id or listing_id,
-                             note=f"{amount} {listing.get('resource_type', '')}",
+        await _ledger.record(db, "market_tax", admin_tax, real_ton=real_tax, user_id=buyer_id, ref=fill_op,
+                             operation_id=fill_op, note=f"{amount} {listing.get('resource_type', '')}",
                              breakdown={"gross": total_cost, "funded_real": _mkt_upd["from_real"],
                                         "real_fee": split.real_fee, "bonus_fee": split.bonus_fee,
                                         "commission": referral_amount, "referrer": referrer_id,
@@ -3952,7 +3965,7 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     # both email- and wallet-authenticated users).
     seller_net_after_credit = round(seller_receives - credit_total_deducted, 6)
     if not operation_id:
-        tx = market_commit.receipt(listing, buyer_id, buyer_wallet, amount, total_cost, _mkt_upd, split, str(uuid.uuid4()))
+        tx = market_commit.receipt(listing, buyer_id, buyer_wallet, amount, total_cost, _mkt_upd, split, fill_op)
         tx.update(credit_deducted=credit_total_deducted, seller_net_after_credit=seller_net_after_credit)
         if not listing.get("tutorial"):
             try:
@@ -4001,8 +4014,8 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
             await _notify_after_commit(notify_sale,
                 db, seller_doc, city=False, buyer_name=buyer.get("username") or buyer.get("display_name"),
                 amount=amount, resource=listing["resource_type"], gross_ton=total_cost,
-                net_ton=seller_net_after_credit, credit_ton=credit_total_deducted,
-                payload={"received_city": round(seller_net_after_credit * 1000, 2),
+                net_ton=seller_net_after_credit, credit_ton=credit_total_deducted, to_bonus=split.paid_to == "bonus",
+                payload={"received_city": round(seller_net_after_credit * 1000, 2), "seller_paid_to": split.paid_to,
                          "credit_deducted_ton": credit_total_deducted,
                          "credit_deducted_city": round(credit_total_deducted * 1000, 2), "tax_ton": seller_tax},
             )
@@ -6998,13 +7011,16 @@ async def _resolve_referral_source_to_bonus(source_business_id):
     return (src_level is None) or (src_level <= 0)
 
 
-async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_business_id=None):
+async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_business_id=None, *, force_bonus=False):
     """If the seller has a referrer, divert 5% of the trade total (capped to the
     collected tax) to the referrer. The DESTINATION depends on the level of the
     seller's (referral's) SOURCE business (see _resolve_referral_source_to_bonus):
       • level 0 / no business → referrer's BONUS balance (bonus_balance)
       • level >= 1            → referrer's REAL balance (balance_ton)
-    The same rule applies to B2B partner referrers.
+    The same rule applies to B2B partner referrers. `force_bonus` — the sale itself paid the seller in bonus
+    (zero_business.seller_paid_in_bonus): the referrer's cut is bonus too.
+    A cut paid on the BONUS balance is a bonus credit, not real taken from the tax: the platform keeps the whole
+    real tax (admin_tax = seller_tax) so every real unit the buyer paid stays posted (8.1).
     Returns (admin_tax, referral_amount, referrer_id, to_bonus)."""
     db = _trade_db()
     try:
@@ -7018,7 +7034,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
         if not referrer_id or seller_tax <= 0:
             return seller_tax, 0.0, None, False
 
-        to_bonus = await _resolve_referral_source_to_bonus(source_business_id)
+        to_bonus = force_bonus or await _resolve_referral_source_to_bonus(source_business_id)
         balance_field = "bonus_balance" if to_bonus else "balance_ton"
         # Real earnings keep feeding the historical counter; bonus earnings are
         # tracked separately so the two never get mixed up in stats/UI.
@@ -7049,7 +7065,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
             )
             if upd.matched_count == 0:
                 return seller_tax, 0.0, None, False
-            return round(seller_tax - partner_amount, 6), partner_amount, referrer_id, to_bonus
+            return (seller_tax if to_bonus else round(seller_tax - partner_amount, 6)), partner_amount, referrer_id, to_bonus
         referral_amount = round(min(total_cost * REFERRAL_RATE, seller_tax), 6)
         if referral_amount <= 0:
             return seller_tax, 0.0, None, False
@@ -7060,7 +7076,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
         if upd.matched_count == 0:
             # Referrer no longer exists → the whole tax goes to the admin treasury.
             return seller_tax, 0.0, None, False
-        admin_tax = round(seller_tax - referral_amount, 6)
+        admin_tax = seller_tax if to_bonus else round(seller_tax - referral_amount, 6)
         return admin_tax, referral_amount, referrer_id, to_bonus
     except Exception as e:
         if atomic.active():
@@ -13358,7 +13374,8 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     if _ab_field == "balance_ton":                        # the state's purchase = real money paid out
         try:
             import ledger as _ledger
-            await _ledger.record(db, "state_purchase", seller_receives, user_id=listing.get("seller_id") or listing.get("seller_user_id"), ref=listing.get("id"), note=f"{amount} {resource_type} ({'Городской рынок' if city_market else 'выкуп администрацией'})")
+            await _ledger.record(db, "state_purchase", seller_receives, user_id=listing.get("seller_id") or listing.get("seller_user_id"), ref=listing.get("id"),
+                                 operation_id=f"{listing.get('id')}:{listing.get('amount')}:{amount}", note=f"{amount} {resource_type} ({'Городской рынок' if city_market else 'выкуп администрацией'})")
         except Exception:
             if atomic.active():
                 raise
@@ -13474,6 +13491,7 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
         "is_admin_buyout": not city_market,
         "is_city_market": city_market,
         "to_balance": "bonus" if _ab_field == "bonus_balance" else "real",
+        "seller_paid_to": allocation.paid_to,
         "admin_nick": buyer_nick,
         "admin_executor": admin_name,
         "status": "completed",
@@ -15183,7 +15201,7 @@ async def _repay_credit(db, credit_id, amount, current_user):
     _to_platform = pay_amount - (interest_part if (credit.get("lender_type") == "bank" and credit.get("lender_id")) else 0.0)
     try:
         import ledger as _ledger
-        await _ledger.record(db, "credit_repaid", _to_platform, user_id=user.get("id"), ref=credit_id)
+        await _ledger.record(db, "credit_repaid", _to_platform, user_id=user.get("id"), ref=credit_id, operation_id=repay_tx["id"])
     except Exception:
         if atomic.active():
             raise
@@ -17359,22 +17377,45 @@ async def _migrate_dedupe_plots() -> dict:
         keep, drops = docs[0], docs[1:]
         for d in drops:
             price = float(d.get("price_ton") or 0)
+            u = None
             if price > 0 and d.get("owner"):
                 owner_keys = await resolve_owner_keys(db, d["owner"])
                 u = await db.users.find_one(
                     {"$or": [{"id": k} for k in owner_keys]
                             + [{"email": k} for k in owner_keys]
                             + [{"wallet_address": k} for k in owner_keys]},
-                    {"_id": 1},
+                    {"_id": 1, "id": 1},
                 )
+
+            import ledger
+
+            async def _drop(session, d=d, u=u, price=price):
+                # The refund is a platform payout: one ledger posting per duplicate plot (idempotent by plot id),
+                # committed together with the refund and the removal. A repeated start pays nothing twice.
+                paid = False
                 if u:
-                    await db.users.update_one({"_id": u["_id"]}, {"$inc": {"balance_ton": price}})
-                    refunded += 1
-            if d.get("business_id"):
-                r = await db.businesses.delete_one({"id": d["business_id"]})
-                businesses_deleted += r.deleted_count
-            r2 = await db.plots.delete_one({"id": d["id"]})
-            plots_deleted += r2.deleted_count
+                    paid = await ledger.record(db, "plot_refund", price, user_id=u.get("id"), ref=d["id"],
+                                               operation_id="plot-dedupe:" + str(d["id"]), session=session,
+                                               note="Возврат за дублированный участок")
+                    if paid:
+                        await db.users.update_one({"_id": u["_id"]}, {"$inc": {"balance_ton": price}}, session=session)
+                biz = 0
+                if d.get("business_id"):
+                    biz = (await db.businesses.delete_one({"id": d["business_id"]}, session=session)).deleted_count
+                gone = (await db.plots.delete_one({"id": d["id"]}, session=session)).deleted_count
+                return paid, biz, gone
+
+            from core import wallet as _wallet
+            paid, biz, gone = await _wallet.transact(db, _drop)
+            if paid:
+                refunded += 1
+                try:
+                    from b2b_partners import reverse_earnings
+                    await reverse_earnings(db, ref=d["id"], reason="plot_refund")
+                except Exception as _rv:
+                    logger.warning("[plot-dedupe] partner reversal failed for %s: %s", d.get("id"), _rv)
+            businesses_deleted += biz
+            plots_deleted += gone
         logger.warning(
             "[plot-dedupe] kept %s at (%s,%s,%s); dropped %s duplicates",
             keep.get("id"), group["_id"].get("island_id"),

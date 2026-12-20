@@ -22,6 +22,29 @@ PROJECTION = {"id": 1, "buyer_id": 1, "seller_id": 1, "buyer_escrow_deposit": 1,
               "buyer_escrow_micro": 1, "seller_escrow_micro": 1, "amount_city": 1, "status": 1}
 
 
+INCIDENT_KIND = "tender_reserve"
+
+
+async def report_inconsistency(db, uid, reason, **details):
+    """H1: a negative / unreadable reserve or a counter that disagrees with the contracts is a consistency incident,
+    not spendable money. One open incident per (user, reason) in `reconciliation_incidents` (the admin «Сверка»),
+    written outside the caller's transaction so it survives the rollback of the blocked operation.
+    While the counter stays broken every real debit (core.balance.locked_real) and every tender transition
+    (checked_reserve → 409) of the user is refused; heal_all / reconcile_all(repair=True) restore it."""
+    from core import atomic
+    raw = db.source if isinstance(db, atomic.Database) else db      # motor's db.source would be a collection
+    try:
+        await raw.reconciliation_incidents.update_one(
+            {"_id": wallet.key("tender-incident", uid or "", reason)},
+            {"$setOnInsert": {"kind": INCIDENT_KIND, "user_id": uid, "reason": reason, "status": "open",
+                              "created_at": wallet.utc()},
+             "$set": {"last_seen": wallet.utc(), "details": {k: v for k, v in details.items() if v is not None}},
+             "$inc": {"seen": 1}},
+            upsert=True)
+    except Exception:
+        logger.exception("Tender reserve incident could not be recorded for user_id=%s", uid)
+
+
 def city_to_micro(value):
     """Round legacy fractional obligations up to a whole spendable unit."""
     return int((number(value if value is not None else 0) * 1000).to_integral_value(rounding=ROUND_CEILING))
@@ -76,6 +99,9 @@ async def checked_reserve(db, user, session):
             raise ValueError("tender_counter_drift")
     except ValueError as exc:
         logger.error("Tender reserve mismatch for user_id=%s", user["id"])
+        await report_inconsistency(db, user["id"], str(exc) or "tender_reserve_mismatch",
+                                   frozen_city=user.get("frozen_city_for_tenders"),
+                                   reserved_micro=user.get("tender_reserved_micro"))
         raise HTTPException(409, "tender_escrow_inconsistent") from exc
     return stored
 
@@ -94,11 +120,14 @@ async def _reconcile(db, uid, *, repair):
             covered = number(user.get("balance_ton", 0)) * 1_000_000 >= expected
         except ValueError:
             logger.error("Invalid tender collateral for user_id=%s", uid)
+            await report_inconsistency(db, uid, "invalid_contract")
             return {"status": "invalid_contract", "user_id": uid}
         try:
             same = verified_counter(user) == expected and number(counter or 0) == number(expected_city)
         except ValueError:
             same = False
+            await report_inconsistency(db, uid, "invalid_counter", frozen_city=counter,
+                                       reserved_micro=user.get("tender_reserved_micro"), expected_micro=expected)
         info = {"user_id": uid, "expected_micro": expected, "covered": covered}
         if same and covered:
             return {"status": "ok", **info}
@@ -132,6 +161,7 @@ async def effective_frozen_city(db, user) -> float:
         stored = city(verified_counter(user))
     except ValueError:
         logger.error("Invalid frozen tender amount for user_id=%s", uid)
+        await report_inconsistency(db, uid, "invalid_counter", frozen_city=user.get("frozen_city_for_tenders"))
         stored = None
     if not uid:
         return stored or 0.0

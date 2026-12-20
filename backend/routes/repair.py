@@ -309,7 +309,7 @@ def create_repair_router(db):
                         )
                     import ledger as _ledger
                     await _ledger.record(store, "repair", cost_ton, real_ton=deb["from_real"],
-                                         user_id=user.get("id"), ref=op_id)
+                                         user_id=user.get("id"), ref=op_id, operation_id=op_id)
                     await store.transactions.insert_one(_tx_doc(user, business_id, q, deb, now_iso, op_id))
                     return deb
 

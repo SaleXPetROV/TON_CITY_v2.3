@@ -134,6 +134,13 @@ async def report(db) -> Dict[str, Any]:
         alerts.append({"level":"critical", "text":f"Расхождение с сетью {cash['difference']:+.6f} GRAM."})
     if cash["spot_real"] < 0:
         alerts.append({"level":"critical", "text":"Нарушена разбивка резерва Spot."})
+    if game.get("founder_ceiling", 0) > game.get("founder_reserve", 0) + 1e-9:
+        alerts.append({"level":"warning", "text":f"Резерв Founder Pass {game['founder_reserve']:.6f} GRAM меньше "
+                                                  f"обязательств {game['founder_ceiling']:.6f} GRAM. Пополните pool:founder."})
+    tender_incidents = await db.reconciliation_incidents.count_documents({"kind": "tender_reserve", "status": "open"})
+    if tender_incidents:
+        alerts.append({"level":"critical", "text":f"Несогласованные резервы тендеров: {tender_incidents}. "
+                                                  "Операции этих игроков заблокированы до исправления."})
     if game["bonus_face"] and game["bonus_expected"] is None:
         alerts.append({"level":"warning","text":"Нет закрытых когорт бонусов. Для стресс-сценария учтён весь номинал."})
     if coverage is not None and coverage < float(s["alert_coverage_ton"]):

@@ -215,7 +215,8 @@ async def apply_credit_deduction(
             _bank_part = interest_part if (credit.get("lender_type") == "bank" and credit.get("lender_id")) else 0.0
             try:
                 import ledger as _ledger
-                await _ledger.record(db, "credit_repaid", payment - _bank_part, user_id=credit.get("borrower_id"), ref=credit.get("id"), note="удержание с продажи")
+                await _ledger.record(db, "credit_repaid", payment - _bank_part, user_id=credit.get("borrower_id"), ref=credit.get("id"),
+                                     operation_id=str(uuid.uuid4()), note="удержание с продажи")
             except Exception:
                 from core import atomic
                 if atomic.active():
@@ -303,8 +304,9 @@ async def daily_charge(db, cid, uid, requested, now):
                                                       {"$inc":{"balance_ton":interest}})
                 if not result.matched_count:
                     raise ValueError("missing_lender")
-        await ledger.record(store, "credit_repaid", amount-interest, user_id=uid, ref=cid)
-        await store.transactions.insert_one({"id": str(uuid.uuid4()), "tx_type":"credit_payment",
+        payment_id = str(uuid.uuid4())
+        await ledger.record(store, "credit_repaid", amount-interest, user_id=uid, ref=cid, operation_id=payment_id)
+        await store.transactions.insert_one({"id": payment_id, "tx_type":"credit_payment",
             "type":"credit_payment", "user_id":uid, "credit_id":cid, "amount_ton":-amount,
             "bank_interest":interest, "status":"completed", "created_at":now.isoformat()})
         return amount

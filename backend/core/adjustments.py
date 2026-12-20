@@ -122,6 +122,8 @@ async def founder(store, detail):
     cap = float(h.get("max_payout") or 0)
     if not 0 <= paid <= cap:
         raise HTTPException(409,"founder_limit")
+    from founder_pass import check_payout           # L8: only the published profit share, never a free amount
+    await check_payout(store, h, amount)
     await store.founder_pass_holdings.update_one({"_id":h["_id"]},
         {"$set":{"paid_total":paid,"status":"completed" if paid==cap else "active","updated_at":detail["created_at"]},
          "$push":{"payouts":{"amount":amount,"by":detail["approver"],"tx_id":detail["operation_id"],

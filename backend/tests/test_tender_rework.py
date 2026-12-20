@@ -12,6 +12,9 @@ from test_wallet_commands import isolated, balanced
 async def seed(db):
     await db.users.insert_many([{"id": uid, "balance_ton": 10., "resources": {"energy": 20 if uid == "s" else 0}}
                                 for uid in ("b", "s")])
+    # the seller produces for the tender with a real (level 1) business: he is paid in real money
+    # (a seller without a business, or a customer with a level-0 one, is paid in bonus — owner's rule)
+    await db.businesses.insert_one({"id": "shop", "owner": "s", "level": 1, "business_type": "helios"})
     await db.tenders.insert_one({"id": "t", "buyer_id": "b", "total_amount_needed": 10, "current_filled_amount": 0,
                                  "status": "OPEN", "resource_type": "energy"})
     await db.tender_contracts.insert_one({"id": "c", "buyer_id": "b", "seller_id": "s", "seller_business_id": "shop",

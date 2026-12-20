@@ -425,7 +425,7 @@ def create_business_mgmt_router(db):
         try:
             import ledger as _ledger
             await _ledger.record(db, "business_upgrade", upgrade_ton_cost, real_ton=_up_from_real, user_id=user.get("id"),
-                                 ref=business_id, note=f"Улучшение до ур. {upgrade_data.get('level', '')}")
+                                 ref=business_id, operation_id=f"{business_id}:{upgrade_data.get('level', '')}", note=f"Улучшение до ур. {upgrade_data.get('level', '')}")
         except Exception:
             pass
 

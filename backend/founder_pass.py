@@ -24,6 +24,17 @@ the plan's CURRENT settings from the admin are used):
     arcade_extra_attempts      +N paid attempts in every Arcade game
     arcade_xp_bonus_pct        +% XP in the Arcade
     badge                      «💎 Investor» badge in the player profile
+RESERVE (L8): the price of every Pass goes to the wallet account pool:founder. A Pass is sold only with a fully
+funded payout cap: max_payout = min(price × cap_pct, free reserve after the price is added), where free reserve =
+pool:founder − Σ (max_payout − paid_total) of active shares. The admin can top the reserve up from the City
+treasury (POST /api/admin/founder-pass/reserve, finance admin) before selling more passes at the full cap.
+PROFIT SHARE (L8): a payout is allowed only up to the published formula
+    eligible = revenue_real − refunds − chargebacks − taxes − expenses_real   (never below 0)
+    entitled(share) = Σ over published periods ending after the share was bought  eligible × share_pct / 100,
+                      capped at max_payout;  payable = entitled − paid_total
+revenue_real / expenses_real are read from the platform ledger for the period (compute_profit), taxes and other
+expenses are entered by the finance admin; the report keeps every input, so the result is reproducible. Zero
+eligible profit → zero variable payout. Payouts come only from pool:founder (core.adjustments, two admins).
 PAYOUTS: the admin records a payout → it is credited to the player's REAL balance (balance_ton) with a transaction
 «founder_payout» («Выплата Founder Pass от администрации») in his history, a notification, and an expense entry in the
 platform ledger («Доходы»). A payout cannot exceed what is left up to the cap.
@@ -212,12 +223,47 @@ async def _taken(db, tier_id: str) -> int:
     return await db.founder_pass_holdings.count_documents({"tier_id": tier_id, "status": {"$in": list(COUNTED_HOLD)}})
 
 
-async def _tier_view(db, cfg: Dict[str, Any], t: Dict[str, Any]) -> Dict[str, Any]:
+POOL = "pool:founder"
+RESERVE_SOURCE = "treasury:city"
+PROFIT_FORMULA = ("eligible = revenue_real − refunds − chargebacks − taxes − expenses_real (≥ 0); "
+                  "payout = eligible × share_pct / 100 per period, in total ≤ max_payout")
+# platform-ledger kinds that are not profit: investments, loans coming back, Founder Pass flows
+NOT_REVENUE = {"founder_pass_sale", "founder_payout_back", "credit_principal", "credit_repaid"}
+NOT_EXPENSE = {"founder_payout", "credit_issued"}
+
+
+async def reserve_status(db, session=None) -> Dict[str, float]:
+    """pool:founder balance, the contractual ceiling of active shares and what is still free (GRAM)."""
+    from core import wallet
+    row = await db.founder_pass_holdings.aggregate([
+        {"$match": {"status": "active"}},
+        {"$group": {"_id": None, "c": {"$sum": {"$max": [0, {"$subtract": [{"$ifNull": ["$max_payout", 0]},
+                                                                           {"$ifNull": ["$paid_total", 0]}]}]}}}},
+    ], session=session).to_list(1)
+    committed = round(float(row[0]["c"]) if row else 0.0, 6)
+    pool = await db.wallet_accounts.find_one({"_id": wallet.key("account", POOL, "real")}, {"available": 1},
+                                             session=session)
+    reserve = round(int((pool or {}).get("available") or 0) / 1e6, 6)
+    return {"reserve": reserve, "committed": committed, "free": round(reserve - committed, 6)}
+
+
+def _funded_cap(full_cap: float, free: float) -> float:
+    """The payout cap actually covered by the reserve, rounded down to 0.01 GRAM."""
+    import math
+    return max(0.0, min(round(full_cap, 2), math.floor(max(0.0, free) * 100 + 1e-6) / 100.0))
+
+
+async def _tier_view(db, cfg: Dict[str, Any], t: Dict[str, Any], free: Optional[float] = None) -> Dict[str, Any]:
     taken = await _taken(db, t["id"]) + int(t.get("slots_taken_manual") or 0)
     left = max(0, int(t["slots_total"]) - taken)
+    full = round(t["price"] * cfg["cap_pct"] / 100.0, 2)
+    if free is None:
+        free = (await reserve_status(db))["free"]
+    cap = _funded_cap(full, free + float(t["price"]))
     return {**{k: t[k] for k in ("id", "name", "price", "share_pct", "slots_total", "badge", "perks")},
             "slots_left": left, "sold_out": left <= 0,
-            "max_payout": round(t["price"] * cfg["cap_pct"] / 100.0, 2)}
+            "max_payout": cap, "max_payout_full": full,
+            "cap_pct": round(cap * 100.0 / float(t["price"]), 2) if t["price"] else cfg["cap_pct"]}
 
 
 async def is_visible(db, cfg: Dict[str, Any], user: Dict[str, Any]) -> bool:
@@ -238,7 +284,71 @@ def _pub_app(a: Dict[str, Any]) -> Dict[str, Any]:
 
 def _pub_hold(h: Dict[str, Any]) -> Dict[str, Any]:
     return {k: h.get(k) for k in ("id", "tier_id", "tier_name", "price", "currency", "share_pct", "cap_pct",
-                                   "max_payout", "paid_total", "status", "created_at", "perks")}
+                                   "max_payout", "paid_total", "status", "created_at", "perks", "entitled")}
+
+
+# ── profit share (L8) ─────────────────────────────────────────────────────
+async def compute_profit(db, start: str, end: str, *, taxes: float = 0.0, other_expenses: float = 0.0,
+                         chargebacks: float = 0.0) -> Dict[str, Any]:
+    """Eligible net profit of [start, end) from the platform ledger and the admin's inputs — reproducible."""
+    revenue = expenses = 0.0
+    async for e in db.platform_ledger.find({"created_at": {"$gte": start, "$lt": end}, "external": {"$ne": True}},
+                                           {"_id": 0, "kind": 1, "dir": 1, "real_ton": 1}):
+        amount = float(e.get("real_ton") or 0)
+        if e.get("dir") == "in" and e.get("kind") not in NOT_REVENUE:
+            revenue += amount
+        elif e.get("dir") == "out" and e.get("kind") not in NOT_EXPENSE:
+            expenses += amount
+    refunds = 0.0
+    async for t in db.transactions.find({"tx_type": "refund", "status": "completed",
+                                         "created_at": {"$gte": start, "$lt": end}}, {"_id": 0, "amount_ton": 1}):
+        refunds += abs(float(t.get("amount_ton") or 0))
+    inputs = {"revenue_real": round(revenue, 6), "expenses_real": round(expenses, 6), "refunds": round(refunds, 6),
+              "chargebacks": round(_num(chargebacks, 0, 0), 6), "taxes": round(_num(taxes, 0, 0), 6),
+              "other_expenses": round(_num(other_expenses, 0, 0), 6)}
+    eligible = max(0.0, inputs["revenue_real"] - inputs["refunds"] - inputs["chargebacks"] - inputs["taxes"]
+                   - inputs["expenses_real"] - inputs["other_expenses"])
+    return {**inputs, "eligible_net_profit": round(eligible, 6), "formula": PROFIT_FORMULA, "start": start, "end": end}
+
+
+async def publish_profit_report(db, period: str, start: str, end: str, admin: str, **inputs) -> Dict[str, Any]:
+    """Publish (once, immutable) the period's eligible profit. Re-publishing the same period is refused."""
+    period = re.sub(r"[^A-Za-z0-9_.:-]", "", str(period or ""))[:40]
+    if not period or not start or not end or str(start) >= str(end):
+        raise HTTPException(status_code=422, detail="fp_period_invalid")
+    report = await compute_profit(db, str(start), str(end), **inputs)
+    doc = {"_id": period, "period": period, **report, "status": "published", "published_by": admin,
+           "published_at": _now()}
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db.founder_profit_reports.insert_one(dict(doc))
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="fp_period_published")
+    doc.pop("_id", None)
+    return doc
+
+
+async def entitlement(db, holding: Dict[str, Any], session=None) -> Dict[str, float]:
+    """What the share may receive under the published formula (see the module doc)."""
+    share = _num(holding.get("share_pct"), 0, 0, 100)
+    since = str(holding.get("created_at") or "")
+    entitled = 0.0
+    async for r in db.founder_profit_reports.find({"status": "published", "end": {"$gt": since}},
+                                                  {"_id": 0, "eligible_net_profit": 1}, session=session):
+        entitled += max(0.0, float(r.get("eligible_net_profit") or 0)) * share / 100.0
+    cap = float(holding.get("max_payout") or 0)
+    entitled = round(min(entitled, cap), 6)
+    return {"entitled": entitled, "payable": round(max(0.0, entitled - float(holding.get("paid_total") or 0)), 6)}
+
+
+async def check_payout(db, holding: Dict[str, Any], amount: float, session=None) -> None:
+    """Called by core.adjustments before a founder_payout moves money: within the published profit share."""
+    if amount <= 0:
+        return
+    room = await entitlement(db, holding, session)
+    if amount > room["payable"] + 1e-9:
+        raise HTTPException(status_code=409, detail={"code": "founder_payout_exceeds_eligible_profit",
+                                                     "payable": room["payable"], "entitled": room["entitled"]})
 
 
 async def player_view(db, user: Dict[str, Any], lang: str = "") -> Dict[str, Any]:
@@ -246,8 +356,12 @@ async def player_view(db, user: Dict[str, Any], lang: str = "") -> Dict[str, Any
     if not await is_visible(db, cfg, user):
         return {"visible": False}
     uid = user.get("id")
-    tiers = [await _tier_view(db, cfg, t) for t in cfg["tiers"] if t.get("active")]
+    free = (await reserve_status(db))["free"]
+    tiers = [await _tier_view(db, cfg, t, free) for t in cfg["tiers"] if t.get("active")]
     holds = await db.founder_pass_holdings.find({"user_id": uid, "status": {"$in": list(HOLD_STATUSES)}}, {"_id": 0}).sort("created_at", -1).to_list(20)
+    for h in holds:
+        h["entitled"] = (await entitlement(db, h))["entitled"]
+    reports = await db.founder_profit_reports.find({"status": "published"}, {"_id": 0}).sort("end", -1).to_list(8)
     note = cfg.get("note") or ""
     lang = (lang or "").lower()[:5]
     if note and lang and lang != "ru":
@@ -260,6 +374,7 @@ async def player_view(db, user: Dict[str, Any], lang: str = "") -> Dict[str, Any
         "visible": True, "enabled": bool(cfg.get("enabled")), "currency": cfg["currency"], "cap_pct": cfg["cap_pct"],
         "tiers": tiers, "note": note, "contact_url": contact_url(cfg.get("contact")),
         "holdings": [_pub_hold(h) for h in holds], "my_perks": await user_perks(db, uid),
+        "profit_formula": PROFIT_FORMULA if holds else None, "profit_reports": reports if holds else [],
         "balance_ton": round(float((await db.users.find_one({"id": uid}, {"_id": 0, "balance_ton": 1}) or {}).get("balance_ton") or 0), 6),
     }
 
@@ -285,32 +400,50 @@ async def buy(db, user: Dict[str, Any], tier_id: str) -> Dict[str, Any]:
     lock = await db.users.update_one({"id": uid, "fp_buying": {"$ne": True}}, {"$set": {"fp_buying": True}})
     if not lock.modified_count:
         raise HTTPException(status_code=409, detail="fp_busy")
+    from core import wallet
+    from core.money import debit, micros
+    hid = _uid()
+    units = micros(debit(price))
+
+    async def apply(cmd):
+        # One commit: the place, the payment into the reserve and the share. Nothing to refund on a sold-out race.
+        ses = cmd.session
+        # a write on the plan's slot counter makes concurrent buyers of the last place conflict and retry
+        await db.founder_pass_slots.update_one({"_id": tier["id"]}, {"$inc": {"seq": 1}}, upsert=True, session=ses)
+        taken = await db.founder_pass_holdings.count_documents(
+            {"tier_id": tier["id"], "status": {"$in": list(COUNTED_HOLD)}}, session=ses)
+        if taken + int(tier.get("slots_taken_manual") or 0) >= int(tier["slots_total"]):
+            raise HTTPException(status_code=400, detail="fp_sold_out")
+        await cmd.move("real", wallet.user(uid), POOL, units)
+        free = (await reserve_status(db, ses))["free"]
+        cap = _funded_cap(price * cfg["cap_pct"] / 100.0, free)
+        if cap <= 0:                               # older shares already use the whole reserve: no sale
+            raise HTTPException(status_code=400, detail="fp_reserve_required")
+        doc = await _make_holding(db, cfg, user_id=uid, username=user.get("username") or "", tier=tier, price=price,
+                                  admin="purchase", paid_in_app=True, holding_id=hid, max_payout=cap, session=ses,
+                                  sync=False)
+        await db.transactions.insert_one({
+            "id": _uid(), "user_id": uid, "type": "founder_pass_purchase", "tx_type": "founder_pass_purchase",
+            "amount": -price, "amount_ton": price, "currency": "TON", "status": "completed", "holding_id": hid,
+            "reserve_account": POOL, "max_payout": cap,
+            "description": f"Покупка Founder Pass {tier['name']} ({tier['share_pct']:g}% прибыли)", "created_at": _now()},
+            session=ses)
+        return {"holding_id": doc["id"], "max_payout": cap}
+
     try:
-        from core.balance import debit_user_split
-        paid = await debit_user_split(db, {"id": uid}, price, use_bonus=False)
-        if not paid["ok"]:
+        await wallet.execute(db, wallet.key("founder-pass-buy", uid, hid), wallet.user(uid), "founder_pass_buy",
+                             tier["id"], {"tier": tier["id"], "price": price, "holding": hid}, apply)
+    except HTTPException as exc:
+        if exc.status_code == 409 and exc.detail in ("insufficient_available_balance", "wallet_balance_conflict"):
             u = await db.users.find_one({"id": uid}, {"_id": 0, "balance_ton": 1}) or {}
             bal = round(float(u.get("balance_ton") or 0), 6)
             raise HTTPException(status_code=402, detail={"code": "fp_insufficient", "price": price, "balance": bal,
                                                          "missing": round(max(0.0, price - bal), 6)})
-        hid = _uid()
-        # the last place may have been taken a moment ago — check again with our share counted
-        await db.founder_pass_holdings.insert_one({"id": hid, "user_id": uid, "tier_id": tier["id"], "status": "reserving",
-                                                   "created_at": _now()})
-        taken = await db.founder_pass_holdings.count_documents(
-            {"tier_id": tier["id"], "status": {"$in": list(COUNTED_HOLD) + ["reserving"]}})
-        await db.founder_pass_holdings.delete_one({"id": hid, "status": "reserving"})
-        if taken + int(tier.get("slots_taken_manual") or 0) > int(tier["slots_total"]):
-            await db.users.update_one({"id": uid}, {"$inc": {"balance_ton": price}})
-            raise HTTPException(status_code=400, detail="fp_sold_out")
-        doc = await _make_holding(db, cfg, user_id=uid, username=user.get("username") or "", tier=tier, price=price,
-                                  admin="purchase", paid_in_app=True, holding_id=hid)
-        await db.transactions.insert_one({
-            "id": _uid(), "user_id": uid, "type": "founder_pass_purchase", "tx_type": "founder_pass_purchase",
-            "amount": -price, "amount_ton": price, "currency": "TON", "status": "completed", "holding_id": hid,
-            "description": f"Покупка Founder Pass {tier['name']} ({tier['share_pct']:g}% прибыли)", "created_at": _now()})
+        raise
     finally:
         await db.users.update_one({"id": uid}, {"$unset": {"fp_buying": ""}})
+    await sync_investor(db, uid)
+    doc = await db.founder_pass_holdings.find_one({"id": hid}, {"_id": 0})
     try:
         from minigame_rewards import notify_admin
         await notify_admin(db, f"💎 Founder Pass: @{user.get('username') or uid} купил {tier['name']} за {price:g} GRAM "
@@ -342,32 +475,43 @@ async def sync_investor(db, user_id: str) -> None:
 
 async def _make_holding(db, cfg, *, user_id: str, username: str, tier: Dict[str, Any], price: Optional[float] = None,
                         application_id: str = "", admin: str = "", paid_in_app: bool = False,
-                        holding_id: Optional[str] = None) -> Dict[str, Any]:
+                        holding_id: Optional[str] = None, max_payout: Optional[float] = None, session=None,
+                        sync: bool = True) -> Dict[str, Any]:
     p = round(_num(price, tier["price"], 0), 2) if price is not None else tier["price"]
+    if max_payout is None:
+        # a deal made outside the app: the cap is what the reserve already covers (the admin funds it first)
+        max_payout = _funded_cap(p * cfg["cap_pct"] / 100.0, (await reserve_status(db, session))["free"])
+        if max_payout <= 0:
+            raise HTTPException(status_code=400, detail="fp_reserve_required")
     doc = {"id": holding_id or _uid(), "user_id": user_id, "username": username, "tier_id": tier["id"], "tier_name": tier["name"],
-           "price": p, "currency": cfg["currency"], "share_pct": tier["share_pct"], "cap_pct": cfg["cap_pct"],
-           "max_payout": round(p * cfg["cap_pct"] / 100.0, 2), "paid_total": 0.0, "payouts": [], "status": "active",
+           "price": p, "currency": cfg["currency"], "share_pct": tier["share_pct"], "cap_pct": round(max_payout * 100.0 / p, 2) if p else cfg["cap_pct"],
+           "max_payout": round(max_payout, 2), "max_payout_full": round(p * cfg["cap_pct"] / 100.0, 2),
+           "paid_total": 0.0, "payouts": [], "status": "active",
            "perks": _clean_perks(tier.get("perks")),
            "paid_in_app": bool(paid_in_app),
            "application_id": application_id, "created_by": admin, "created_at": _now(), "updated_at": _now()}
-    await db.founder_pass_holdings.insert_one(dict(doc))
-    await sync_investor(db, user_id)                # the player is a founder from now on
+    opts = {"session": session} if session is not None else {}
+    await db.founder_pass_holdings.insert_one(dict(doc), **opts)
+    if sync:
+        await sync_investor(db, user_id)            # the player is a founder from now on
     try:
         import ledger
         await ledger.record(db, "founder_pass_sale", p, user_id=user_id, ref=doc["id"], real=True,
-                            external=not paid_in_app,
+                            external=not paid_in_app, operation_id=doc["id"], session=session,
                             note=(f"{tier['name']} — @{username}" if username else tier["name"])
                                  + (" (оплата с баланса)" if paid_in_app else " (сделка вне игры, добавлено админом)"))
     except Exception as e:
+        if session is not None:
+            raise
         logger.warning(f"ledger founder_pass_sale: {e}")
     bonus = int((doc["perks"] or {}).get("welcome_bonus_city") or 0)
     if bonus > 0:                                   # one-time welcome bonus to the bonus balance
-        await db.users.update_one({"id": user_id}, {"$inc": {"bonus_balance": bonus / 1000.0}})
+        await db.users.update_one({"id": user_id}, {"$inc": {"bonus_balance": bonus / 1000.0}}, **opts)
         await db.transactions.insert_one({
             "id": _uid(), "user_id": user_id, "type": "founder_pass_bonus", "tx_type": "founder_pass_bonus",
             "amount_ton": bonus / 1000.0, "currency": "BONUS", "status": "completed",
-            "description": f"Founder Pass {tier['name']}: бонус {bonus} $CITY", "created_at": _now()})
-        await db.founder_pass_holdings.update_one({"id": doc["id"]}, {"$set": {"welcome_bonus_paid": bonus}})
+            "description": f"Founder Pass {tier['name']}: бонус {bonus} $CITY", "created_at": _now()}, **opts)
+        await db.founder_pass_holdings.update_one({"id": doc["id"]}, {"$set": {"welcome_bonus_paid": bonus}}, **opts)
     return doc
 
 
@@ -566,6 +710,42 @@ def create_founder_pass_router(db, get_current_user, get_current_admin, finance_
             raise HTTPException(404,"holding_missing")
         return await propose(db,current_user.id,h["user_id"],{"asset":"real","delta":body.get("amount"),
             "ticket":body.get("ticket"),"reason":body.get("note")},"founder_payout",hid)
+
+    @a.get("/reserve")
+    async def adm_reserve(current_user=Depends(get_current_admin)):
+        return {**await reserve_status(db), "account": POOL, "source": RESERVE_SOURCE}
+
+    @a.post("/reserve")
+    async def adm_fund_reserve(body: Dict[str, Any], current_user=Depends(finance_admin or get_current_admin)):
+        """Top up pool:founder from the City treasury (a wallet posting; the ticket makes a retry harmless)."""
+        from core import wallet
+        if not finance_admin:
+            raise HTTPException(403, "finance_admin_required")
+        ticket = wallet.identifier(str(body.get("ticket") or ""), 80)
+        amount = _num(body.get("amount"), 0, 0)
+        if amount <= 0:
+            raise HTTPException(422, "invalid_amount")
+        await wallet.transfer(db, wallet.key("founder-reserve", ticket), "real", RESERVE_SOURCE, POOL, amount,
+                              "founder_reserve", ticket, {"by": current_user.id})
+        return {**await reserve_status(db), "account": POOL}
+
+    @a.get("/profit/preview")
+    async def adm_profit_preview(start: str, end: str, taxes: float = 0.0, other_expenses: float = 0.0,
+                                 chargebacks: float = 0.0, current_user=Depends(get_current_admin)):
+        return await compute_profit(db, start, end, taxes=taxes, other_expenses=other_expenses, chargebacks=chargebacks)
+
+    @a.get("/profit/reports")
+    async def adm_profit_reports(current_user=Depends(get_current_admin)):
+        return {"items": await db.founder_profit_reports.find({}, {"_id": 0}).sort("end", -1).to_list(200),
+                "formula": PROFIT_FORMULA}
+
+    @a.post("/profit/reports")
+    async def adm_profit_publish(body: Dict[str, Any], current_user=Depends(finance_admin or get_current_admin)):
+        if not finance_admin:
+            raise HTTPException(403, "finance_admin_required")
+        return await publish_profit_report(db, body.get("period"), body.get("start"), body.get("end"), current_user.id,
+                                           taxes=body.get("taxes") or 0, other_expenses=body.get("other_expenses") or 0,
+                                           chargebacks=body.get("chargebacks") or 0)
 
     @a.post("/holdings/{hid}/status")
     async def adm_hold_status(hid: str, body: Dict[str, Any], current_user=Depends(get_current_admin)):

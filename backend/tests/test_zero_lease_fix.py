@@ -45,7 +45,7 @@ async def _mk_zero_biz(db, owner_id, expires_at):
         "storage": {"capacity": 320, "items": {}},
         "built_at": _now().isoformat(),
     }
-    plot = {"id": plot_id, "island_id": "ton_island", "x": 5, "y": 5,
+    plot = {"id": plot_id, "island_id": "ton_island", "x": 5, "y": 5, "owner": owner_id,   # as on a real claimed plot
             "business_id": biz_id, "on_sale": True, "listing_id": listing_id}
     listing = {"id": listing_id, "business_id": biz_id, "plot_id": plot_id,
                "is_zero_business": True, "status": "active", "price": 6.0,
