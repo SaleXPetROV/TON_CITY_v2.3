@@ -19,7 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { toast } from 'sonner';
 import {
   getCurrentUser,
-  getAllBusinesses,
+  getAllBusinessesPaged,
   getBusinessTypes,
   getUserContracts,
   createContract,
@@ -116,7 +116,7 @@ export default function TradingPage() {
     try {
       const [userData, businessesData, typesData, contractsData] = await Promise.all([
         getCurrentUser(),
-        getAllBusinesses(),
+        getAllBusinessesPaged(),
         getBusinessTypes(),
         getUserContracts().catch(() => ({ contracts: [] }))
       ]);

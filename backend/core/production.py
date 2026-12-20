@@ -11,7 +11,7 @@ import hmac
 import json
 import os
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Optional
 
@@ -29,10 +29,16 @@ MAX_CATCHUP_US = SHIFT_DURATION_HOURS * 3600 * MICRO
 ONE = Decimal(1)
 ZERO = Decimal(0)
 SCHEMA = 1
-# M11 product candidates. Shadow mode preserves sold terms until approved.
+# M11 stacking caps, enforced by default. GRAM_PRODUCTION_CAPS=shadow (explicit
+# opt-out for a dry comparison) keeps the uncapped stack and only counts the
+# differences in production_runs.cap_differences.
 MAX_OUTPUT = Decimal("1.30")
 MIN_INPUT = Decimal("0.80")
 MAX_CRIT = Decimal("0.10")
+
+
+def caps_enforced() -> bool:
+    return os.getenv("GRAM_PRODUCTION_CAPS", "enforce").strip().lower() != "shadow"
 
 
 def decimal(value) -> Decimal:
@@ -67,12 +73,22 @@ def micros_elapsed(business: dict, now: datetime, *, wear=False) -> int:
     return min(MAX_CATCHUP_US, max(0, (now - start) // timedelta(microseconds=1)))
 
 
-def configuration(districts: dict, auto_delivery: bool, *, enforce: Optional[bool] = None) -> dict:
-    """Freeze recipes and effective local overrides once for the entire run."""
+def effect_configuration(districts: Optional[dict] = None, *, enforce: Optional[bool] = None) -> dict:
+    """The part of the run configuration that effective_buffs/patron_buff read."""
     from routes.buffs import RESOURCE_BUFFS
 
-    if enforce is None:
-        enforce = os.getenv("GRAM_PRODUCTION_CAPS", "shadow").lower() == "enforce"
+    return {
+        "districts": {str(k): v for k, v in (districts or {}).items()},
+        "enforce_caps": caps_enforced() if enforce is None else bool(enforce),
+        "caps": [str(MAX_OUTPUT), str(MIN_INPUT), str(MAX_CRIT)],
+        "boosts": {k: {field: v[field] for field in ("effect_type", "effect_value", "duration_days")}
+                   for k, v in RESOURCE_BUFFS.items()},
+        "patron_buffs": {k: dict(v["effect"]) for k, v in bc.TIER3_BUFFS.items()},
+    }
+
+
+def configuration(districts: dict, auto_delivery: bool, *, enforce: Optional[bool] = None) -> dict:
+    """Freeze recipes and effective local overrides once for the entire run."""
     recipes = {}
     for key, levels in bc.BUSINESS_LEVELS.items():
         business = bc.BUSINESSES[key]
@@ -86,12 +102,8 @@ def configuration(districts: dict, auto_delivery: bool, *, enforce: Optional[boo
                 "wear": bc.get_daily_wear(key, level), "tier": business["tier"],
             }
     cfg = {
-        "schema": SCHEMA, "recipes": recipes, "districts": {str(k): v for k, v in districts.items()},
-        "auto_delivery": auto_delivery, "enforce_caps": enforce,
-        "caps": [str(MAX_OUTPUT), str(MIN_INPUT), str(MAX_CRIT)],
-        "boosts": {k: {field: v[field] for field in ("effect_type", "effect_value", "duration_days")}
-                   for k, v in RESOURCE_BUFFS.items()},
-        "patron_buffs": {k: dict(v["effect"]) for k, v in bc.TIER3_BUFFS.items()},
+        "schema": SCHEMA, "recipes": recipes, "auto_delivery": auto_delivery,
+        **effect_configuration(districts, enforce=enforce),
         "prices": {key: value["base_price"] for key, value in bc.RESOURCE_TYPES.items()},
     }
     encoded = json.dumps(cfg, allow_nan=False, sort_keys=True, separators=(",", ":"))
@@ -203,6 +215,36 @@ def modifiers(effects, seed, business_id, *, capped):
     if capped:
         out, cost = min(out, MAX_OUTPUT), max(cost, MIN_INPUT)
     return out, cost, chance
+
+
+def summary(effects, enforce):
+    """What the player sees: the stacked multipliers, the value in force and
+    which cap cut it. Rolls (critical / free cycle) are reported separately."""
+    caps = {"output": MAX_OUTPUT, "inputs": MIN_INPUT, "critical_chance": MAX_CRIT}
+    raw = {"output": effects.output, "inputs": effects.inputs, "critical_chance": effects.crit}
+    final = dict(raw)
+    if enforce:
+        final = {"output": min(raw["output"], MAX_OUTPUT), "inputs": max(raw["inputs"], MIN_INPUT),
+                 "critical_chance": min(raw["critical_chance"], MAX_CRIT)}
+    return {
+        "stack": {k: float(v) for k, v in final.items()},
+        "uncapped": {k: float(v) for k, v in raw.items()},
+        "limited": sorted(k for k in caps if final[k] != raw[k]),
+        "caps": {k: float(v) for k, v in caps.items()},
+        "caps_applied": bool(enforce),
+        "wear": float(effects.wear),
+        "next_expiry": effects.expires_at,
+    }
+
+
+def preview(user, business, patron_effect=None, *, districts=None, now=None, cfg=None):
+    """Live summary for the business API (same rules as the tick)."""
+    cfg = cfg or effect_configuration(districts)
+    try:
+        effects = effective_buffs(user or {}, business, patron_effect or {}, cfg, now or datetime.now(timezone.utc))
+    except (ArithmeticError, ValueError, TypeError, KeyError):
+        return None  # a malformed buff never hides the business; the tick refuses it too
+    return summary(effects, cfg["enforce_caps"])
 
 
 def calculate_effective_wear(business, effects, config_version, now, *, shortage=False):

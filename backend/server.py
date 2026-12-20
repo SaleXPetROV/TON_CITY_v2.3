@@ -38,6 +38,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, ValidationError
 from core.referral_qualification import purchase as referral_purchase
 from core import market_commit
+from core import public_catalog
 from core.settlement import settle, credit_proceeds
 from core.money import credit, number
 from typing import List, Optional, Dict, Any, Union
@@ -2079,6 +2080,14 @@ async def _get_my_businesses_full_impl(current_user: User):
 
     result = []
     total_hourly = 0
+    # M11: stacked multipliers after the server caps, the same rule as the tick
+    from core import production as _production
+    try:
+        import blackout as _bk_fx
+        _fx_cfg = _production.effect_configuration(await _bk_fx.district_multipliers(db))
+    except Exception as _fe:
+        logger.debug(f"production effects: {_fe}")
+        _fx_cfg = None
     
     for biz in businesses:
         try:
@@ -2124,6 +2133,9 @@ async def _get_my_businesses_full_impl(current_user: User):
             biz_level = biz.get("level", 1)
             effective_user_buff = user_buff_mult * prod_mult_from_buff * _sp.skin_mult(ui["user"], biz, "production_multiplier")
             biz_cons_mult = user_cons_mult * _sp.skin_mult(ui["user"], biz, "consumption_multiplier")
+            if _fx_cfg and _fx_cfg["enforce_caps"]:      # M11: the preview obeys the tick's caps
+                effective_user_buff = min(effective_user_buff, float(_production.MAX_OUTPUT))
+                biz_cons_mult = max(biz_cons_mult, float(_production.MIN_INPUT) / (cons_mult_from_buff or 1.0))
             production = BusinessEconomics.calculate_effective_production(biz, patron_bonus, effective_user_buff)
             production["base_production"] = get_production(biz_type, biz_level)
             # Show buffed consumption breakdown (patron × user resource buff, e.g. lean_production × bio_module)
@@ -2273,6 +2285,9 @@ async def _get_my_businesses_full_impl(current_user: User):
                     "base_cost_ton": config.get("base_cost_ton"),
                 },
                 "production": production,
+                "production_effects": (_production.preview(ui["user"], biz, biz_buff, cfg=_fx_cfg)
+                                       if _fx_cfg and biz.get("level") != 0 and not biz.get("is_zero_business")
+                                       else biz.get("production_effects")),
                 "pending_income": 0,
                 "patron": patron_info,
                 "patron_buff": biz.get("patron_buff"),
@@ -2736,33 +2751,54 @@ async def _build_city(db, city_id, x, y, request, current_user):
 # ==================== PLOTS ROUTES (Legacy) ====================
 
 @api_router.get("/plots")
-async def get_all_plots():
-    """Get all plots with ownership info"""
-    plots = await db.plots.find({}, {"_id": 0}).to_list(10000)
-    businesses = await db.businesses.find({}, {"_id": 0}).to_list(10000)
-    business_map = {b["plot_id"]: b for b in businesses}
-    
-    result = []
-    for plot in plots:
-        business = business_map.get(plot["id"])
-        bt = BUSINESS_TYPES.get(business["business_type"]) if business else None
-        result.append({
-            "id": plot["id"],
-            "x": plot["x"],
-            "y": plot["y"],
-            "zone": plot.get("zone", "outskirts"),
-            "owner": plot.get("owner"),
-            "price": plot["price"],
-            "is_available": plot.get("is_available", True),
-            "is_rented": plot.get("is_rented", False),
-            "rent_price": plot.get("rent_price"),
-            "business_id": plot.get("business_id"),
-            "business_type": business["business_type"] if business else None,
-            "business_icon": bt["icon"] if bt else None,
-            "business_level": business.get("level", 1) if business else None
-        })
-    
-    return {"plots": result, "total": len(result)}
+async def get_all_plots(limit: int = public_catalog.DEFAULT_LIMIT, cursor: Optional[str] = None,
+                        owner: Optional[str] = None, zone: Optional[str] = None,
+                        x_min: Optional[int] = None, x_max: Optional[int] = None,
+                        y_min: Optional[int] = None, y_max: Optional[int] = None):
+    """Plots with ownership info — one page (ТЗ M19): ≤ 1000 rows, next page by `next_cursor`, filters on indexed
+    fields (owner, zone, a window of the map x/y), only public fields."""
+    await public_catalog.ensure_indexes(db)
+    limit = public_catalog.page_limit(limit)
+    flt: Dict[str, Any] = {}
+    if owner:
+        flt["owner"] = str(owner)
+    if zone:
+        flt["zone"] = str(zone)
+    for axis, lo, hi in (("x", x_min, x_max), ("y", y_min, y_max)):
+        rng = {k: int(v) for k, v in (("$gte", lo), ("$lte", hi)) if v is not None}
+        if rng:
+            flt[axis] = rng
+
+    async def load():
+        plots, nxt = await public_catalog.page(db, "plots", flt, public_catalog.PLOT_PROJECTION, limit, cursor)
+        ids = [p["id"] for p in plots]
+        business_map = {b["plot_id"]: b async for b in db.businesses.find(
+            {"plot_id": {"$in": ids}}, {"_id": 0, "plot_id": 1, "business_type": 1, "level": 1})} if ids else {}
+        result = []
+        for plot in plots:
+            business = business_map.get(plot["id"])
+            bt = BUSINESS_TYPES.get(business.get("business_type")) if business else None
+            result.append({
+                "id": plot["id"],
+                "x": plot.get("x"),
+                "y": plot.get("y"),
+                "zone": plot.get("zone", "outskirts"),
+                "owner": plot.get("owner"),
+                "price": plot.get("price"),
+                "is_available": plot.get("is_available", True),
+                "is_rented": plot.get("is_rented", False),
+                "rent_price": plot.get("rent_price"),
+                "business_id": plot.get("business_id"),
+                "business_type": business.get("business_type") if business else None,
+                "business_icon": bt["icon"] if bt else None,
+                "business_level": business.get("level", 1) if business else None
+            })
+        return {"plots": result, "total": len(result), "limit": limit, "next_cursor": nxt}
+
+    if owner:                                  # a player's own view: always fresh
+        return await load()
+    key = repr(("plots", limit, cursor, sorted(flt.items(), key=lambda kv: kv[0])))
+    return await public_catalog.cached(db, key, load)
 
 @api_router.get("/plots/coords/{x}/{y}")
 async def get_plot_by_coords(x: int, y: int):
@@ -2997,47 +3033,53 @@ async def get_business_types(lang: str = "ru"):
     return {"business_types": result}
 
 @api_router.get("/businesses")
-async def get_all_businesses():
-    """Get all businesses"""
-    # Trial Centers are virtual (no plot) and must never appear in the global
-    # map/business list — exclude them to avoid KeyError on `plot_id`.
-    businesses = await db.businesses.find({"is_trial": {"$ne": True}}, {"_id": 0}).to_list(10000)
-    
-    # Batch load all plots to avoid N+1 query
-    plot_ids = [b.get("plot_id") for b in businesses if b.get("plot_id")]
-    plots = await db.plots.find({"id": {"$in": plot_ids}}, {"_id": 0}).to_list(10000)
-    plots_map = {p["id"]: p for p in plots}
-    
-    result = []
-    for b in businesses:
-        plot = plots_map.get(b.get("plot_id"))
-        bt = BUSINESS_TYPES.get(b["business_type"], {})
-        income = calculate_business_income(
-            b["business_type"], 
-            b.get("level", 1), 
-            plot.get("zone", "outskirts") if plot else "outskirts",
-            len(b.get("connected_businesses", []))
-        )
-        result.append({
-            "id": b["id"],
-            "plot_id": b["plot_id"],
-            "owner": b["owner"],
-            "business_type": b["business_type"],
-            "business_name": bt.get("name", {}).get("en", "Unknown"),
-            "business_icon": bt.get("icon", "❓"),
-            "level": b.get("level", 1),
-            "xp": b.get("xp", 0),
-            "income": income,
-            "storage": b.get("storage", {}),
-            "connected_businesses": b.get("connected_businesses", []),
-            "is_active": b.get("is_active", True),
-            "building_progress": b.get("building_progress", 100),
-            "x": plot["x"] if plot else 0,
-            "y": plot["y"] if plot else 0,
-            "zone": plot.get("zone", "outskirts") if plot else "outskirts"
-        })
-    
-    return {"businesses": result}
+async def get_all_businesses(limit: int = public_catalog.DEFAULT_LIMIT, cursor: Optional[str] = None,
+                             owner: Optional[str] = None, business_type: Optional[str] = None):
+    """Businesses of the map — one page (ТЗ M19): ≤ 1000 rows, next page by `next_cursor`, public fields only
+    (no storage, money, device or operation fields). Filters: owner, business_type (indexed)."""
+    await public_catalog.ensure_indexes(db)
+    limit = public_catalog.page_limit(limit)
+    # Trial Centers are virtual (no plot) and must never appear in the global map/business list.
+    flt: Dict[str, Any] = {"is_trial": {"$ne": True}}
+    if owner:
+        flt["owner"] = str(owner)
+    if business_type:
+        flt["business_type"] = str(business_type)
+
+    async def load():
+        businesses, nxt = await public_catalog.page(db, "businesses", flt, public_catalog.BUSINESS_PROJECTION, limit, cursor)
+        plot_ids = [b.get("plot_id") for b in businesses if b.get("plot_id")]
+        plots_map = {p["id"]: p async for p in db.plots.find(
+            {"id": {"$in": plot_ids}}, public_catalog.PLOT_OF_BUSINESS_PROJECTION)} if plot_ids else {}
+        result = []
+        for b in businesses:
+            plot = plots_map.get(b.get("plot_id"))
+            bt = BUSINESS_TYPES.get(b.get("business_type"), {})
+            zone = plot.get("zone", "outskirts") if plot else "outskirts"
+            result.append({
+                "id": b["id"],
+                "plot_id": b.get("plot_id"),
+                "owner": b.get("owner"),
+                "business_type": b.get("business_type"),
+                "business_name": bt.get("name", {}).get("en", "Unknown"),
+                "business_icon": bt.get("icon", "❓"),
+                "level": b.get("level", 1),
+                "xp": b.get("xp", 0),
+                "income": calculate_business_income(b.get("business_type"), b.get("level", 1), zone,
+                                                    len(b.get("connected_businesses") or [])),
+                "connected_businesses": b.get("connected_businesses") or [],
+                "is_active": b.get("is_active", True),
+                "building_progress": b.get("building_progress", 100),
+                "x": plot.get("x", 0) if plot else 0,
+                "y": plot.get("y", 0) if plot else 0,
+                "zone": zone,
+            })
+        return {"businesses": result, "limit": limit, "next_cursor": nxt}
+
+    if owner:                                  # a player's own view: always fresh
+        return await load()
+    key = repr(("businesses", limit, cursor, business_type))
+    return await public_catalog.cached(db, key, load)
 
 @api_router.post("/businesses/build")
 async def build_business(request: BuildBusinessRequest, current_user: User = Depends(get_current_user)):
@@ -16516,8 +16558,13 @@ async def _willy_seed_on_start():
 
 async def _willy_seed_bg():
     try:
-        from willy.seed import seed as _willy_seed
-        n = await _willy_seed(db)
+        from willy.seed import refresh as _willy_refresh
+        # under the cross-worker lease; remembers the recipe version the answers quote (M12/M14)
+        _rv = recipe_versions._loaded[1] if recipe_versions._loaded and recipe_versions._loaded[0] == db.name else None
+        n = await _willy_refresh(db, _rv, wait=180)
+        if n is None:
+            logger.info("🤖 Willy GRAM: another worker is seeding the answers")
+            n = 0
         if n:
             logger.info(f"🤖 Willy GRAM: {n} answer(s) seeded/refreshed")
         from willy import index as _wi

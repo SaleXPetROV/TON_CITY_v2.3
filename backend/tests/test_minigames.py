@@ -31,10 +31,21 @@ def world(monkeypatch):
     return db, c, who, got
 
 
-def perfect(seed, reaction=400, n=100):
+def reveal(c, s, n=100):
+    """The items the app gets (commit-reveal: the seed stays secret): the first portion of the start, then /items."""
+    items = list(s["items"])
+    while len(items) < n:
+        got = c.post("/api/minigames/sorter/items", json={"session_id": s["session_id"], "from": len(items)}).json()["items"]
+        if not got:
+            break
+        items += got
+    return items
+
+
+def perfect(items, reaction=400, n=100):
     """A good player: right answers for n items, then stops tapping (loses the 3 lives by time)."""
     t, acts = 0, []
-    for it in ms.make_items(seed)[:n]:
+    for it in items[:n]:
         a = {"i": it["i"], "b": -1 if it["hazard"] else it["type"], "t": t + min(reaction, it["window"] - 10)}
         t = a["t"] + ms.GAP_MS; acts.append(a)
     return acts
@@ -46,12 +57,12 @@ def test_server_replays_the_score_and_cheats_get_nothing(monkeypatch):
     async def backdate(sid):                                       # pretend the game really lasted long enough
         await db.minigame_sessions.update_one({"id": sid}, {"$set": {"started_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).isoformat()}})
     asyncio.run(backdate(s["session_id"]))
-    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(reveal(c, s))}).json()
     assert r["stars"] == 3 and r["points"] >= 2000 and r["cleared"] >= 100 and r["xp"] == 35 and got == [("p1", 35)]
     assert c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": []}).status_code == 409   # once
     # superhuman reactions (60 ms) are not counted
     s2 = c.post("/api/minigames/sorter/start").json(); asyncio.run(backdate(s2["session_id"]))
-    r2 = c.post("/api/minigames/sorter/finish", json={"session_id": s2["session_id"], "actions": perfect(s2["seed"], reaction=60)}).json()
+    r2 = c.post("/api/minigames/sorter/finish", json={"session_id": s2["session_id"], "actions": perfect(reveal(c, s2), reaction=60)}).json()
     assert r2["stars"] == 0 and r2["points"] < 300                   # every tap ignored -> 3 items missed -> game over (only skipped hazards count)
     assert c.post("/api/minigames/sorter/start").status_code == 429                          # an admin limit of 2 games a day (0 = unlimited)
     ev = c.get("/api/minigames/event").json()
@@ -61,7 +72,7 @@ def test_server_replays_the_score_and_cheats_get_nothing(monkeypatch):
 def test_a_game_longer_than_real_time_is_rejected(monkeypatch):
     db, c, who, got = world(monkeypatch)
     s = c.post("/api/minigames/sorter/start").json()                 # started just now
-    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(reveal(c, s))}).json()
     assert r["rejected"] and r["points"] == 0 and r["xp"] == 0       # a 50-second game «finished» in 0 s
 
 
@@ -113,12 +124,12 @@ def test_no_chest_for_a_good_sorter_game_while_chests_are_off(monkeypatch):
     async def backdate(sid):
         await db.minigame_sessions.update_one({"id": sid}, {"$set": {"started_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=2)).isoformat()}})
     s = c.post("/api/minigames/sorter/start").json(); asyncio.run(backdate(s["session_id"]))
-    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(reveal(c, s))}).json()
     assert r["stars"] == 3 and r["chest"]["given"] is False and r["chest"]["reason"] == "chests_off"
     assert r["opened_chests"] == [] and r["nft_enabled"] is False
     assert asyncio.run(db.mg_user_containers.count_documents({"user_id": "p1"})) == 0
     asyncio.run(db.admin_settings.update_one({"type": "minigame_event"}, {"$set": {"game_chests_enabled": True}}))
     s = c.post("/api/minigames/sorter/start").json(); asyncio.run(backdate(s["session_id"]))
-    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(s["seed"])}).json()
+    r = c.post("/api/minigames/sorter/finish", json={"session_id": s["session_id"], "actions": perfect(reveal(c, s))}).json()
     assert r["stars"] == 3 and r["chest"].get("reason") != "chests_off"      # the admin switched chests on: the chest
     # is decided by its own rules again (given with a chest set up — test_minigame_rewards)
