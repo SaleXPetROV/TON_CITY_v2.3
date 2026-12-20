@@ -83,7 +83,12 @@ const FIELDS = [
   { key: 'auto_price_delay_min', label: 'Следующие лоты новичка: выкуп через (мин)', step: '1' },
   { key: 'player_daily_cap_ton', label: 'Лимит на игрока 1+ в день (GRAM)', step: '0.1' },
   { key: 'player_daily_cap_units', label: 'Лимит на игрока в день (ед.)', step: '10' },
-  { key: 'inventory_cap_units', label: 'Макс. запас города на ресурс (ед.)', step: '100' },
+  { key: 'inventory_cap_units', label: 'Мин. цель запаса на ресурс (ед.)', step: '100' },
+  { key: 'inventory_max_units', label: 'Потолок запаса на ресурс (ед.)', step: '1000' },
+  { key: 'inventory_cap_ton', label: 'Потолок стоимости запаса на ресурс (GRAM)', step: '10' },
+  { key: 'stock_cover_days', label: 'Цель запаса: дней продаж города', step: '0.5' },
+  { key: 'stock_units_per_seller', label: 'Цель запаса: ед. на активного продавца', step: '10' },
+  { key: 'demand_window_days', label: 'Спрос считать за (дней)', step: '1' },
   { key: 'max_player_share_pct', label: 'Макс. доля одного игрока 1+ в выкупе дня (%)', step: '1' },
 ];
 
@@ -309,7 +314,15 @@ export default function MarketMakerPanel({ token }) {
                   <td className="py-1 pr-3">{city(r.avg_buy_price_ton)}</td>
                   <td className="py-1 pr-3">{r.sold_units} ед.</td>
                   <td className="py-1 pr-3">{city(r.avg_sell_price_ton)}</td>
-                  <td className="py-1 pr-3">{r.stock_units} ед. · {ton(r.stock_value_ton)}</td>
+                  <td className="py-1 pr-3">
+                    {r.stock_units} ед. · {ton(r.stock_value_ton)}
+                    {r.stock_target && (
+                      <div className="text-[10px] text-text-muted" data-testid={`mm-target-${r.resource}`}
+                        title={`спрос ${r.stock_target.demand_per_day} ед./сут · продавцов ${r.stock_target.sellers} · потолок ${r.stock_target.ceiling} ед.`}>
+                        цель {r.stock_target.target} ед.
+                      </div>
+                    )}
+                  </td>
                   <td className="py-1 pr-3">{r.days_of_cover == null ? '—' : `${r.days_of_cover} дн.`}</td>
                   <td className="py-1 pr-3">
                     {r.stock_units > 0 ? (

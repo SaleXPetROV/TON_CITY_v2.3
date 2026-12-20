@@ -157,7 +157,8 @@ def test_player_cap_counts_linked_accounts_as_one():
 
 def test_stock_cap():
     async def go():
-        db = await _world({"inventory_cap_units": 30})
+        # the floor is the whole target when no demand and no per-seller room (M18 scaling: test_fix_c1_*)
+        db = await _world({"inventory_cap_units": 30, "stock_units_per_seller": 0})
         await _lot(db, "l1", units=100)
         sale = FakeSale()
         await mm._buy_pass(db, sale)

@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { 
-  getCurrentUser, getTransactions, getAllBusinesses, getLeaderboard 
+  getCurrentUser, getTransactions, getAllBusinessesPaged, getLeaderboard 
 } from '@/lib/api';
 import { toast } from 'sonner';
 import { useLanguage } from '@/context/LanguageContext';
@@ -43,7 +43,7 @@ export default function DashboardPage() {
       const [userData, txData, bizData, leaderData] = await Promise.all([
         getCurrentUser(),
         getTransactions().catch(() => ({ transactions: [] })),
-        getAllBusinesses(),
+        wallet?.account?.address ? getAllBusinessesPaged({ owner: wallet.account.address }) : { businesses: [] },   // only my businesses
         getLeaderboard(),
       ]);
       

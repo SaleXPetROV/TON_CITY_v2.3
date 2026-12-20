@@ -22,6 +22,7 @@ import EventBanner from '@/components/EventBanner';
 import SeasonButton, { useSeasonBrief } from '@/components/SeasonButton';
 import Snowfall from '@/components/Snowfall';
 import { buffTimeLeft } from '@/components/BusinessBuffs';
+import ProductionEffects from '@/components/ProductionEffects';
 // icons of the tier-3 buffs (same as backend/routes/buffs.py RESOURCE_BUFFS) — used when the stored buff has none
 const BUFF_ICON = { neuro_core: '🔮', gold_bill: '📜', license_token: '🎫', luck_chip: '🎲', war_protocol: '⚔️', bio_module: '🧬', gateway_code: '🔑' };
 import useQuestReadyCount from '@/hooks/useQuestReadyCount';
@@ -2091,6 +2092,8 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                   </div>
                 </div>
               </div>
+
+              <ProductionEffects business={selectedBusiness} />
 
               {/* === T3 Active Buffs (moved here from the main screen) === */}
               {((resourceBuffsData.active || []).length > 0 || (selectedBusiness.active_buffs || []).some((x) => x.kind !== 'resource')) && (

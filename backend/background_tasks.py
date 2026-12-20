@@ -589,6 +589,26 @@ async def process_credits():
 
 # ==================== WAREHOUSE SPOILAGE ====================
 
+SPOILAGE_BATCH = 500
+# only the fields the spoilage needs (core.warehouse: owner keys, alliance storage bonus) — not whole user documents
+SPOILAGE_PROJECTION = {"_id": 0, "id": 1, "username": 1, "resources": 1, "alliance_effects": 1,
+                       "wallet_address": 1, "email": 1}
+
+
+async def _spoilage_candidates(db, batch: int = SPOILAGE_BATCH):
+    """Players with a non-empty warehouse only, in batches by id (ТЗ M19): bounded memory, no full documents."""
+    flt = {"resources": {"$type": "object", "$ne": {}}}
+    last = ""
+    while True:
+        q = {**flt, "id": {"$type": "string", "$gt": last}}
+        rows = await db.users.find(q, SPOILAGE_PROJECTION).sort("id", 1).limit(batch).to_list(batch)
+        for row in rows:
+            yield row
+        if len(rows) < batch:
+            return
+        last = rows[-1]["id"]
+
+
 async def process_warehouse_spoilage():
     """
     Daily warehouse spoilage:
@@ -606,7 +626,7 @@ async def process_warehouse_spoilage():
         from core import warehouse as _whr
         spoiled_count = 0
 
-        async for user in db.users.find({}, {"_id": 0}):
+        async for user in _spoilage_candidates(db):
             uid = user.get("id", "")
             if not uid:
                 continue
@@ -645,10 +665,13 @@ async def process_warehouse_spoilage():
                 destroy_raw = min(raw_amt, max(1, int(remaining_spoil / w)))
                 if destroy_raw <= 0:
                     continue
-                await db.users.update_one(            # guard (ТЗ M5): never below zero
+                # guarded: a sale / production that took the goods meanwhile never drives the stock below zero
+                done = await db.users.update_one(
                     {"id": uid, f"resources.{resource}": {"$gte": destroy_raw}},
                     {"$inc": {f"resources.{resource}": -destroy_raw}}
                 )
+                if not done.modified_count:
+                    continue
                 remaining_spoil -= destroy_raw * w
 
             spoiled_count += 1

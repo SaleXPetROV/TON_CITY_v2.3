@@ -53,10 +53,27 @@ export const getCurrentUser = async () => {
 };
 
 // Plots
-export const getAllPlots = async () => {
-  const response = await api.get('/plots');
+// The public lists are paginated (≤ 1000 rows a page, the next page by `next_cursor`) and take filters
+// (plots: owner, zone, x_min/x_max/y_min/y_max; businesses: owner, business_type).
+export const getAllPlots = async (params = {}) => {
+  const response = await api.get('/plots', { params });
   return response.data;
 };
+
+/** Every page of a paginated public list — only for a filtered (small) set; stops after `maxPages`. */
+async function allPages(path, key, params = {}, maxPages = 20) {
+  const rows = [];
+  let cursor;
+  for (let n = 0; n < maxPages; n += 1) {
+    const { data } = await api.get(path, { params: { ...params, ...(cursor ? { cursor } : {}) } });
+    rows.push(...(data[key] || []));
+    cursor = data.next_cursor;
+    if (!cursor) break;
+  }
+  return { [key]: rows };
+}
+
+export const getAllPlotsPaged = (params = {}, maxPages) => allPages('/plots', 'plots', params, maxPages);
 
 export const getPlotByCoords = async (x, y) => {
   const response = await api.get(`/plots/coords/${x}/${y}`);
@@ -77,10 +94,12 @@ export const getBusinessTypes = async () => {
   return response.data;
 };
 
-export const getAllBusinesses = async () => {
-  const response = await api.get('/businesses');
+export const getAllBusinesses = async (params = {}) => {
+  const response = await api.get('/businesses', { params });
   return response.data;
 };
+
+export const getAllBusinessesPaged = (params = {}, maxPages) => allPages('/businesses', 'businesses', params, maxPages);
 
 export const buildBusiness = async (plotId, businessType) => {
   const response = await api.post('/businesses/build', {
