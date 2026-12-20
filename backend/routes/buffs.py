@@ -108,53 +108,69 @@ async def activate_t3(db, user: dict, resource_id: str, *, consume: bool = True)
             detail="tutorial_buff_needs_business",
         )
 
-    resources = user.get("resources", {})
+    # ТЗ M5: the unit is taken with a guard ($gte 1) in the SAME conditional update that writes
+    # the buff, and the buff list is compare-and-set against the snapshot it was validated on.
+    # Twenty parallel activations with one unit in stock give one buff and never a negative stock;
+    # a concurrent change of the buff list (another activation, an expiry clean-up) makes us re-read.
     tut_key = f"{base_resource_id}_tutorial"
-    qty_tutorial = int(resources.get(tut_key, 0) or 0)
-    qty_regular = 0 if gift_only else int(resources.get(base_resource_id, 0) or 0)
-    if consume and (qty_tutorial + qty_regular) < 1:
-        raise HTTPException(status_code=400, detail="Недостаточно ресурсов (нужна 1 ед.)")
-
-    active_buffs = user.get("active_resource_buffs", []) or []
-    now = datetime.now(timezone.utc)
-
-    # Drop expired
-    active_buffs = [
-        b for b in active_buffs
-        if b.get("expires_at") and
-           (to_aware(b["expires_at"]) or now) > now
-    ]
-
-    if any(b["resource_id"] == base_resource_id for b in active_buffs):
-        raise HTTPException(status_code=400, detail="Этот баф уже активен")
-    # not more than 2 effects at once — tier-3 buffs AND boosters together (core/effects.py)
-    from core.effects import can_activate, LIMIT_DETAIL
-    if not can_activate({**user, "active_resource_buffs": active_buffs}, f"t3:{base_resource_id}", now):
-        raise HTTPException(status_code=409, detail=LIMIT_DETAIL)
-
     buff = RESOURCE_BUFFS[base_resource_id]
-    expires = now + timedelta(days=buff["duration_days"])
+    flt_user = get_user_filter(user)
+    for attempt in range(5):
+        if attempt:
+            user = await db.users.find_one(flt_user, {"_id": 0})
+            if not user:
+                raise HTTPException(status_code=404, detail="Пользователь не найден")
+        resources = user.get("resources", {}) or {}
+        qty_tutorial = int(resources.get(tut_key, 0) or 0)
+        qty_regular = 0 if gift_only else int(resources.get(base_resource_id, 0) or 0)
+        if consume and (qty_tutorial + qty_regular) < 1:
+            raise HTTPException(status_code=400, detail="Недостаточно ресурсов (нужна 1 ед.)")
 
-    new_buff = {
-        "resource_id": base_resource_id,
-        "buff_name": buff["name"],
-        "buff_icon": buff["icon"],
-        "buff_description": buff["description"],
-        "effect_type": buff["effect_type"],
-        "effect_value": buff["effect_value"],
-        "activated_at": now.isoformat(),
-        "expires_at": expires.isoformat(),
-        "duration_days": buff["duration_days"],
-        "active": True,
-        "source": "player",          # switched on by the player (the reward is never switched on for him)
-    }
-    active_buffs.append(new_buff)
+        snapshot = user.get("active_resource_buffs")
+        now = datetime.now(timezone.utc)
+        # Drop expired
+        active_buffs = [
+            b for b in (snapshot or [])
+            if b.get("expires_at") and
+               (to_aware(b["expires_at"]) or now) > now
+        ]
 
-    # Consume 1 unit — tutorial-reward slot first, then regular stock (nothing when the unit comes from elsewhere).
-    update = {"$set": {"active_resource_buffs": active_buffs}}
-    if consume:
-        update["$inc"] = {f"resources.{tut_key}" if qty_tutorial > 0 else f"resources.{base_resource_id}": -1}
-    await db.users.update_one(get_user_filter(user), update)
+        if any(b["resource_id"] == base_resource_id for b in active_buffs):
+            raise HTTPException(status_code=400, detail="Этот баф уже активен")
+        # not more than 2 effects at once — tier-3 buffs AND boosters together (core/effects.py)
+        from core.effects import can_activate, LIMIT_DETAIL
+        if not can_activate({**user, "active_resource_buffs": active_buffs}, f"t3:{base_resource_id}", now):
+            raise HTTPException(status_code=409, detail=LIMIT_DETAIL)
+
+        expires = now + timedelta(days=buff["duration_days"])
+        new_buff = {
+            "resource_id": base_resource_id,
+            "buff_name": buff["name"],
+            "buff_icon": buff["icon"],
+            "buff_description": buff["description"],
+            "effect_type": buff["effect_type"],
+            "effect_value": buff["effect_value"],
+            "activated_at": now.isoformat(),
+            "expires_at": expires.isoformat(),
+            "duration_days": buff["duration_days"],
+            "active": True,
+            "source": "player",          # switched on by the player (the reward is never switched on for him)
+        }
+
+        # CAS on the buff list as it was read (missing field ⇔ null) + guard on the unit taken.
+        cond = dict(flt_user)
+        cond["active_resource_buffs"] = snapshot if snapshot is not None else None
+        update = {"$set": {"active_resource_buffs": active_buffs + [new_buff]}}
+        if consume:
+            # Consume 1 unit — tutorial-reward slot first, then regular stock.
+            spend = f"resources.{tut_key}" if qty_tutorial > 0 else f"resources.{base_resource_id}"
+            cond[spend] = {"$gte": 1}
+            update["$inc"] = {spend: -1}
+        done = await db.users.update_one(cond, update)
+        if done.modified_count:
+            break
+    else:
+        raise HTTPException(status_code=409, detail="Попробуйте ещё раз")
 
     res_info = RESOURCE_TYPES.get(base_resource_id, {})
     return {

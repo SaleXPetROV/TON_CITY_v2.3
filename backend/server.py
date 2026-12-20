@@ -6297,6 +6297,10 @@ async def _buy_land(db, data, current_user):
     listing = await db.land_listings.find_one({"id": data.listing_id, "status": "active"}, {"_id": 0})
     
     if not listing:
+        # ТЗ H4: лот существует, но уже продан/в обработке у другого покупателя —
+        # это конфликт гонки (409), а не «не найдено». Несуществующий лот — 404.
+        if await db.land_listings.find_one({"id": data.listing_id}, {"_id": 1}):
+            raise HTTPException(status_code=409, detail="LISTING_SOLD")
         raise HTTPException(status_code=404, detail="Listing not found or no longer active")
     
     # Check if buyer is trying to buy their own listing (compare by user ID)
@@ -7741,7 +7745,13 @@ async def get_dev_notice(lang: str = "ru"):
 
 @api_router.get("/economy/config")
 async def get_economy_config():
-    """Get full economy configuration for frontend"""
+    """Get full economy configuration for frontend.
+
+    ТЗ M10: only sinks that really work are published. The warehouse spoilage is the live rule of
+    warehouse_spoilage.py (admin «Порча склада»), not the old MIDNIGHT_DECAY_RATE constant;
+    there is no daily maintenance charge in the game, so no maintenance table is published."""
+    import warehouse_spoilage as _ws
+    _spoil = await _ws.get_settings(db)
     return {
         "businesses": {
             biz_type: {
@@ -7762,9 +7772,10 @@ async def get_economy_config():
         "tier_taxes": TIER_TAXES,
         "turnover_tax": TURNOVER_TAX_RATE,
         "patron_tax": PATRON_TAX_RATE,
-        "maintenance_costs": MAINTENANCE_COSTS,
         "warehouse": WAREHOUSE_CONFIG,
-        "midnight_decay_rate": MIDNIGHT_DECAY_RATE,
+        "midnight_decay_rate": round(float(_spoil["in_pct"]) / 100.0, 6),
+        "warehouse_spoilage": {k: _spoil[k] for k in ("enabled", "in_pct", "over_pct", "min_units",
+                                                      "hour_msk", "minute_msk")},
         "npc_price_floor": NPC_PRICE_FLOOR,
         "npc_price_ceiling": NPC_PRICE_CEILING,
         "monopoly_threshold": MONOPOLY_THRESHOLD,
@@ -9988,12 +9999,11 @@ class UserResourcesUpdate(BaseModel):
 
 @admin_router.post("/users/{user_id}/resources")
 async def update_user_resources(user_id: str, data: UserResourcesUpdate, admin: User = Depends(get_admin_user)):
-    """Update user resources"""
-    await db.users.update_one(
-        {"id": user_id},
-        {"$set": {"resources": data.resources, "resources_updated_at": datetime.now(timezone.utc).isoformat()}}
-    )
-    return {"status": "success"}
+    """Retired (ТЗ M3): an absolute ``$set`` of the warehouse erased concurrent ticks and
+    bypassed 2FA, the journal and the second admin. Resource changes go through
+    ``POST /admin/adjustments/{player_id}`` (core.adjustments: ``$inc`` delta with guard,
+    before/delta/after journal, operator + approver). Nothing is changed here."""
+    raise HTTPException(410, "use_admin_adjustment")
 
 from core import promo_codes
 from core.promo_codes import PromoCreateRequest, PromoFundingRequest
@@ -16126,6 +16136,21 @@ async def deliveries_speedup(shipment_id: str, current_user: User = Depends(get_
     import deliveries as _dl
     try:
         return await _dl.speedup(db, {"id": current_user.id}, shipment_id)
+    except _dl.DeliveryError as e:
+        raise _delivery_err(e)
+
+
+class DeliveryContractBusinesses(BaseModel):
+    business_ids: List[str] = []
+
+
+@api_router.put("/deliveries/contracts/{contract_id}/businesses")
+async def deliveries_bind_contract(contract_id: str, body: DeliveryContractBusinesses,
+                                   current_user: User = Depends(get_current_user)):
+    """ТЗ L5: the buyer names the businesses a delivery contract feeds (empty — automatic order)."""
+    import deliveries as _dl
+    try:
+        return await _dl.bind_contract(db, current_user.id, contract_id, body.business_ids)
     except _dl.DeliveryError as e:
         raise _delivery_err(e)
 

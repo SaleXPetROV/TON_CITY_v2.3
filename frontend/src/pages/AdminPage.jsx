@@ -800,18 +800,6 @@ export default function AdminPage({ user }) {
     }
   };
 
-  // User resource update
-  const updateUserResources = async (userId, resources) => {
-    try {
-      await axios.post(`${API}/admin/users/${userId}/resources`, { resources }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      toast.success('Ресурсы пользователя обновлены');
-    } catch (error) {
-      toast.error('Ошибка обновления ресурсов');
-    }
-  };
-
   // Supported broadcast languages (aliases per user requirement).
   const BROADCAST_LANGS = [
     { code: 'gb', label: '🇬🇧 English' },

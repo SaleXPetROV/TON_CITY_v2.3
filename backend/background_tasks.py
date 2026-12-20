@@ -645,8 +645,8 @@ async def process_warehouse_spoilage():
                 destroy_raw = min(raw_amt, max(1, int(remaining_spoil / w)))
                 if destroy_raw <= 0:
                     continue
-                await db.users.update_one(
-                    {"id": uid},
+                await db.users.update_one(            # guard (ТЗ M5): never below zero
+                    {"id": uid, f"resources.{resource}": {"$gte": destroy_raw}},
                     {"$inc": {f"resources.{resource}": -destroy_raw}}
                 )
                 remaining_spoil -= destroy_raw * w

@@ -12,6 +12,7 @@ const FIELDS = [
   ['min_per_tile', 'Минут на клетку дороги'], ['min_minutes', 'Доставка не быстрее, мин'], ['max_minutes', 'Доставка не дольше, мин'],
   ['speedup_city_per_min', 'Ускорение: $CITY за минуту'], ['speedup_min_fee', 'Ускорение: минимум, $CITY'],
   ['others_on_map', 'Чужих грузовиков на карте, до'], ['blackout_slowdown', 'Блэкаут: во сколько раз медленнее тёмная улица'],
+  ['gate_max_days', 'Груз у ворот списывается через, дней'],
 ];
 
 export default function AdminDeliveries() {
@@ -56,6 +57,7 @@ export default function AdminDeliveries() {
             <label className="flex items-center gap-2"><input type="checkbox" checked={!!s.speedup_enabled} onChange={(e) => setS({ ...s, speedup_enabled: e.target.checked })} />Платное ускорение</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={!!s.blackout_delays} onChange={(e) => setS({ ...s, blackout_delays: e.target.checked })} />В блэкаут грузовики едут медленнее по тёмным районам (блэкаут включает только админ)</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={!!s.auto_shift} onChange={(e) => setS({ ...s, auto_shift: e.target.checked })} />Автосмена, если всё сырьё бизнеса покрыто контрактами</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={!!s.gate_spoilage} onChange={(e) => setS({ ...s, gate_spoilage: e.target.checked })} />Груз у ворот портится как излишек склада (% из «Порча склада»)</label>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             {FIELDS.map(([k, label]) => (

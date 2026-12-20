@@ -367,9 +367,12 @@ def create_guide_router(db, apply_sale=None):
                            "effect_value": buff["effect_value"], "activated_at": now.isoformat(),
                            "expires_at": (now + timedelta(days=buff["duration_days"])).isoformat(),
                            "duration_days": buff["duration_days"], "active": True, "source": "guide_reward"})
-            await db.users.update_one({"id": uid}, {"$inc": {f"resources.{choice}_tutorial": -1},
-                                                    "$set": {"active_resource_buffs": active}})
-            return True
+            # ТЗ M5: guard on the gift unit + compare-and-set on the buff list that was read
+            done = await db.users.update_one(
+                {"id": uid, f"resources.{choice}_tutorial": {"$gte": 1},
+                 "active_resource_buffs": u.get("active_resource_buffs")},
+                {"$inc": {f"resources.{choice}_tutorial": -1}, "$set": {"active_resource_buffs": active}})
+            return bool(done.modified_count)
         except Exception as e:
             logger.warning(f"guide reward activation: {e}")
             return False

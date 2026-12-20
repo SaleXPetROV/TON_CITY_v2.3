@@ -1079,8 +1079,13 @@ def repair_cost_breakdown(cost_per_pct: float, durability: float) -> dict:
 
 def calculate_repair_cost(business_type: str, level: int, missing_durability: float) -> dict:
     """
-    Calculate repair cost. Requires Repair Kits + TON.
+    Calculate repair cost: $CITY (as TON) + Repair Kits.
     missing_durability: 0-100 (how much to repair)
+
+    ТЗ M10: the kits declared here are really taken by POST /business/{id}/repair (routes/repair.py,
+    atomically with the money; a repair is refused when the warehouse holds fewer). Kits scale with
+    level × tier × the missing share, rounded DOWN: small repairs of the first levels need none
+    (tier-1 L1 never needs a kit), a tier-3 L10 business from 0 % needs 30.
     """
     config = BUSINESSES.get(business_type)
     if not config:
@@ -1091,8 +1096,13 @@ def calculate_repair_cost(business_type: str, level: int, missing_durability: fl
     ton_cost = repair_cost_breakdown(repair_cost_per_pct_city(business_type, tier, level),
                                      100.0 - float(missing_durability or 0))["cost"] / 1000.0
     
-    # Repair kits needed: scales with level and tier
-    kits_needed = max(1, int(level * tier * (missing_durability / 100.0)))
+    # Repair kits needed: scales with level and tier (whole kits, rounded down — see the docstring)
+    try:
+        lvl = max(1, int(level or 1))
+        miss = min(100.0, max(0.0, float(missing_durability or 0)))
+    except (TypeError, ValueError):
+        lvl, miss = 1, 0.0
+    kits_needed = int(lvl * int(tier or 1) * miss / 100.0 + 1e-9)
     
     return {
         "ton": round(ton_cost, 4),
@@ -1189,7 +1199,9 @@ def get_business_full_stats(business_type: str, level: int = 1, durability: floa
     total_consumption = get_consumption(business_type, level)
     consumption_breakdown = get_consumption_breakdown(business_type, level)
     
-    maintenance = MAINTENANCE_COSTS.get(tier, {}).get(level, 0.05)
+    # ТЗ M10: no daily maintenance is charged by the economic tick, so none is published
+    # (MAINTENANCE_COSTS stays only as a reference table of the old design).
+    maintenance = 0.0
     storage = get_storage_capacity(business_type, level)
     
     # Upgrade cost

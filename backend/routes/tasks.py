@@ -784,10 +784,6 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         return {**activity, "quest_goal_done": quest_done, "quest_goal_none": no_goals,
                 "activity_met": quest_done or no_goals}
 
-    async def _credit_reward(user_doc: dict, reward_city: int, reason: str):
-        """Credit a task / daily reward to the BONUS balance (non-withdrawable)."""
-        await credit_task_reward_bonus(db, user_doc.get("id"), reward_city, reason)
-
     async def _grant_rewards(db, user_doc: dict, task: dict, reason: str) -> dict:
         """Grant ALL rewards attached to a task: $CITY coins + warehouse
         resources + skins. Returns a summary of what was credited.
@@ -2132,43 +2128,49 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         await db.task_ad_submissions.update_one({"id": sub_id}, {"$set": {"payout_override": int(data.amount)}})
         return {"status": "ok", "effective_payout": int(data.amount)}
 
+    async def _review_ad(sub_id: str, admin_id: str, decision: str) -> dict:
+        """ТЗ M16: pending → approved/rejected exactly once. The transition is a compare-and-set on
+        status=pending inside one transaction with the payout (operation_id of the review), so parallel
+        approve/reject clicks pay at most once; a repeat of the same decision returns the stored result."""
+        async def work(store, op):
+            sub = await store.task_ad_submissions.find_one({"id": sub_id}, {"_id": 0})
+            if not sub:
+                raise HTTPException(status_code=404, detail="Submission not found")
+            if sub.get("status") == decision and sub.get("review_operation_id"):
+                return {"status": decision, **({"paid_city": sub.get("paid_city", 0)} if decision == "approved" else {})}
+            if sub.get("status") != "pending":
+                raise HTTPException(status_code=400, detail="Already reviewed")
+            task = await store.tasks.find_one({"id": sub["task_id"]}, {"_id": 0})
+            now = datetime.now(timezone.utc).isoformat()
+            patch = {"status": decision, "reviewed_at": now, "reviewed_by": admin_id, "review_operation_id": op}
+            reward = _effective_ad_payout(sub, task) if decision == "approved" else 0
+            if decision == "approved":
+                patch["paid_city"] = reward
+            moved = await store.task_ad_submissions.update_one({"id": sub_id, "status": "pending"}, {"$set": patch})
+            if not moved.modified_count:
+                raise HTTPException(status_code=400, detail="Already reviewed")
+            user_doc = await store.users.find_one({"id": sub["user_id"]}, {"_id": 0})
+            if user_doc:
+                lang = user_doc.get("language") or "en"
+                if decision == "approved":
+                    # Ad tasks are REPEATABLE: credit the reward for this approved link and
+                    # notify the user which link was accepted. The task stays available so
+                    # the user can post another video and submit a new link afterwards.
+                    await credit_task_reward_bonus(store, user_doc.get("id"), reward, "Ad task reward")
+                    atomic.later(_notify, user_doc, "GRAM City",
+                                 _msg(lang, "ad_approved_link", reward=reward, url=sub.get("url", "")))
+                else:
+                    atomic.later(_notify, user_doc, "GRAM City", _msg(lang, "ad_rejected"))
+            return {"status": decision, **({"paid_city": reward} if decision == "approved" else {})}
+        return await atomic.once(db, "ad_review", sub_id, decision, {}, work)
+
     @admin_router.post("/ad-submissions/{sub_id}/approve")
     async def admin_approve_ad(sub_id: str, admin=Depends(get_admin_user)):
-        sub = await db.task_ad_submissions.find_one({"id": sub_id}, {"_id": 0})
-        if not sub:
-            raise HTTPException(status_code=404, detail="Submission not found")
-        if sub.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="Already reviewed")
-        task = await db.tasks.find_one({"id": sub["task_id"]}, {"_id": 0})
-        reward = _effective_ad_payout(sub, task)
-        await db.task_ad_submissions.update_one(
-            {"id": sub_id}, {"$set": {"status": "approved", "reviewed_at": datetime.now(timezone.utc).isoformat(), "paid_city": reward}}
-        )
-        # Ad tasks are REPEATABLE: credit the reward for this approved link and
-        # notify the user which link was accepted. The task stays available so
-        # the user can post another video and submit a new link afterwards.
-        user_doc = await db.users.find_one({"id": sub["user_id"]}, {"_id": 0})
-        if user_doc:
-            await _credit_reward(user_doc, reward, "Ad task reward")
-            lang = user_doc.get("language") or "en"
-            await _notify(user_doc, "GRAM City", _msg(lang, "ad_approved_link", reward=reward, url=sub.get("url", "")))
-        return {"status": "approved", "paid_city": reward}
+        return await _review_ad(sub_id, getattr(admin, "id", None), "approved")
 
     @admin_router.post("/ad-submissions/{sub_id}/reject")
     async def admin_reject_ad(sub_id: str, admin=Depends(get_admin_user)):
-        sub = await db.task_ad_submissions.find_one({"id": sub_id}, {"_id": 0})
-        if not sub:
-            raise HTTPException(status_code=404, detail="Submission not found")
-        if sub.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="Already reviewed")
-        await db.task_ad_submissions.update_one(
-            {"id": sub_id}, {"$set": {"status": "rejected", "reviewed_at": datetime.now(timezone.utc).isoformat()}}
-        )
-        user_doc = await db.users.find_one({"id": sub["user_id"]}, {"_id": 0})
-        if user_doc:
-            lang = user_doc.get("language") or "en"
-            await _notify(user_doc, "GRAM City", _msg(lang, "ad_rejected"))
-        return {"status": "rejected"}
+        return await _review_ad(sub_id, getattr(admin, "id", None), "rejected")
 
     # ==================== V1 ALIASES (spec-compliant paths) ====================
     # These mirror the exact endpoint paths from the task spec and reuse the
