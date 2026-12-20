@@ -114,3 +114,56 @@ def test_lease_end_without_earned_bonus_keeps_the_bonus_balance(monkeypatch):
         assert not await db.transactions.count_documents({"tx_type": "zero_lease_bonus_clawback"})
         assert notify.await_args.kwargs["i18n_key"] == "zero_lease_expired"
     rs(go)
+
+
+def _business_sale_world(monkeypatch):
+    import server
+    import core.sale_notify
+    from unittest.mock import Mock
+    monkeypatch.setattr(server.quest_engine, "fire_sale", Mock())
+    monkeypatch.setattr(core.sale_notify, "notify_sale", AsyncMock())
+    monkeypatch.setattr(server, "_notify_after_commit", AsyncMock(), raising=False)
+
+    async def setup(db, buyer_real, buyer_bonus):
+        monkeypatch.setattr(server, "db", db)
+        await db.operation_receipts.create_index([("actor", 1), ("created_at", -1)])
+        await db.users.insert_many([
+            {"id": "buyer", "balance_ton": buyer_real, "bonus_balance": buyer_bonus},
+            {"id": "seller", "balance_ton": 0.0, "bonus_balance": 0.0}])
+        await db.businesses.insert_many([
+            {"id": "own", "owner": "buyer", "level": 1, "business_type": "helios"},       # may pay with bonus
+            {"id": "sold", "owner": "seller", "level": 2, "business_type": "helios", "listing_id": "LL",
+             "plot_id": "p1"}])
+        await db.plots.insert_one({"id": "p1", "owner": "seller", "on_sale": True, "listing_id": "LL",
+                                   "x": 1, "y": 1, "island_id": "ton_island"})
+        await db.land_listings.insert_one({
+            "id": "LL", "plot_id": "p1", "status": "active", "price": 1.0, "seller_id": "seller", "x": 1, "y": 1,
+            "tax_amount": 0.1, "seller_receives": 0.9, "business_id": "sold",
+            "business": {"id": "sold", "name": "Helios", "level": 2},
+            "created_at": datetime.now(timezone.utc).isoformat()})
+        from types import SimpleNamespace
+        return await server.buy_land_from_market(server.BuyLandRequest(listing_id="LL"),
+                                                 SimpleNamespace(id="buyer", wallet_address=None))
+    return setup
+
+
+@pytest.mark.parametrize("real,bonus,seller_real,seller_bonus,paid_to", [
+    (5.0, 0.0, 0.9, 0.0, "real"),        # paid real → real
+    (0.0, 5.0, 0.0, 0.9, "bonus"),       # paid bonus → bonus
+    (5.0, 0.4, 0.54, 0.36, "mixed"),     # bonus first (0.4), then real (0.6): 60 / 40 after the 10 % tax
+])
+def test_business_sale_pays_the_seller_in_the_buyers_asset(monkeypatch, real, bonus, seller_real, seller_bonus,
+                                                           paid_to):
+    setup = _business_sale_world(monkeypatch)
+
+    async def go(db):
+        await setup(db, real, bonus)
+        seller = await db.users.find_one({"id": "seller"})
+        assert seller["balance_ton"] == pytest.approx(seller_real)
+        assert seller["bonus_balance"] == pytest.approx(seller_bonus)
+        assert (await db.businesses.find_one({"id": "sold"}))["owner"] == "buyer"
+        tx = await db.transactions.find_one({"type": "business_sale"})
+        assert tx["seller_paid_to"] == paid_to
+        assert tx["seller_real"] == pytest.approx(seller_real) and tx["seller_bonus"] == pytest.approx(seller_bonus)
+        await assert_no_negatives(db)
+    rs(go)

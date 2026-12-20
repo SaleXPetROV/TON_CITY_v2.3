@@ -203,6 +203,7 @@ You pay for each missing percent. Percents below 50% cost double: at 1 $CITY per
 [[table:taxes]]
 - If the business secures a loan, repay the loan first.
 - A business rented out cannot be sold while the rental lasts.
+- The money comes in what the buyer paid with: main money to the main account, bonus to the bonus account, a mixed payment after tax in the same proportion. The same when a business is bought from another player on the map.
 > A level-0 business cannot be sold: it is not yours until you upgrade it.""",
         show=["The Marketplace: the tab with your listings — a business is listed here."],
     ),
@@ -329,8 +330,7 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
         b="""The City Market is a safety net for newcomers and a thin market. It buys below and sells above the table price — trading with players pays more.
 - The City buys **tier-1** resources only.
 - It buys a newcomer's first sale almost at once.
-- From a level-0 business the City buys at the same buy price (the City's order in the book) — the money goes to the bonus account.
-- For businesses of level 1 and higher — lots priced at or below the City's price; the money goes to the main account.
+- For everything the City buys from players it pays only to the bonus account — whatever the seller's business level. It buys at its buy price (the City's order in the book).
 - Everything the City buys it puts back on the market.""",
     ),
     "tenders": dict(

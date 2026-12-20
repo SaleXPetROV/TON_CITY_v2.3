@@ -155,10 +155,8 @@ def test_hints_say_when_the_city_buys_or_why_not(monkeypatch):
         seller = {"id": "s", "username": "s"}
         await db.users.insert_one(dict(seller))
 
-        async def target(_db, _u):
-            return "real"
-        monkeypatch.setattr(mm, "payout_target", target)
-        cfg = dict(mm.DEFAULT_CONFIG, real_buy_enabled=True, daily_budget_ton=5.0)
+        await db.transactions.insert_one({"tx_type": "market_purchase", "seller_id": "s"})   # not a first sale
+        cfg = dict(mm.DEFAULT_CONFIG, auto_price_delay_min=30)
 
         async def get_cfg(_db):
             return cfg
@@ -174,6 +172,6 @@ def test_hints_say_when_the_city_buys_or_why_not(monkeypatch):
         assert h["new"]["state"] == "wait" and 19 <= h["new"]["eta_min"] <= 21
         assert h["dear"]["state"] == "never" and h["dear"]["code"] == "price" and h["dear"]["price_city"] == round(buy_city, 2)
         assert h["t3"] == {"state": "never", "code": "resource"}
-        cfg["real_buy_enabled"] = False
-        assert (await mm.seller_hints(db, seller, lots[:1]))["old"]["code"] == "real_off"
+        cfg["newbie_buy_enabled"] = False
+        assert (await mm.seller_hints(db, seller, lots[:1]))["old"]["code"] == "off"
     run(go())

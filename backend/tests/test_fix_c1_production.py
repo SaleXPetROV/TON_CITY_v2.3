@@ -222,7 +222,7 @@ def test_m14_seed_lease_lets_one_worker_seed_at_a_time():
 def _cfg(**kw):
     import market_maker as mm
     return {**mm.DEFAULT_CONFIG, mm.OVERRIDES_KEY: {}, mm.DAILY_UNITS_KEY: {}, "buy_discount_pct": 0,
-            "daily_budget_ton": 100.0, **kw}
+            "bonus_daily_cap_city": 120_000, **kw}
 
 
 def test_m18_target_scales_with_demand_and_sellers_within_bounds():
@@ -234,11 +234,11 @@ def test_m18_target_scales_with_demand_and_sellers_within_bounds():
     assert mm.stock_target(cfg, "energy", 0, 80)["target"] == 80 * cfg["stock_units_per_seller"]
     big = mm.stock_target(cfg, "energy", 10**7, 10**5)
     assert big["target"] == cfg["inventory_max_units"]                      # hard ceiling
-    # budget: (100 + 20 GRAM) × 2 days at 0.003 GRAM = 80 000 units > ceiling; a small budget binds first
-    small = mm.stock_target(_cfg(daily_budget_ton=10.0, bonus_daily_cap_city=0), "energy", 10**6, 0)
+    # budget (the City pays in bonus): 120 GRAM × 2 days at 0.003 GRAM = 80 000 units > ceiling; a small one binds
+    small = mm.stock_target(_cfg(bonus_daily_cap_city=10_000), "energy", 10**6, 0)
     assert small["target"] == small["ceiling"] == int(10.0 * 2 / 0.003)
     # the admin floor is never cut below its old fixed value
-    assert mm.stock_target(_cfg(daily_budget_ton=1.0, bonus_daily_cap_city=0), "energy", 10**6, 0)["target"] == 1000
+    assert mm.stock_target(_cfg(bonus_daily_cap_city=1_000), "energy", 10**6, 0)["target"] == 1000
     # the stock value cap binds too
     assert mm.stock_target(_cfg(inventory_cap_ton=3.0), "energy", 10**6, 0)["target"] == 1000
 

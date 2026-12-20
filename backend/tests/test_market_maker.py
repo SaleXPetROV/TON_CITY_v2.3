@@ -40,9 +40,13 @@ async def _world(cfg=None, level=1, sellers=("s1",)):
         await db.users.insert_one({"id": sid, "email": f"{sid}@x.io", "username": sid})
         await db.businesses.insert_one({"id": f"b-{sid}", "owner": sid, "level": level})
     # these tests check the per-player caps, waiting times and the budget — the switch that turns them on
-    await mm.save_config(db, {"newbie_buy_enabled": True, "real_buy_enabled": True, "daily_budget_ton": 1.0,
-                              "player_limits_enabled": True, **(cfg or {})})
+    await mm.save_config(db, {"newbie_buy_enabled": True, "player_limits_enabled": True, **(cfg or {})})
     return db
+
+
+async def _sold_before(db, *sellers):
+    """Not a first sale any more: later lots follow the regular delay and caps (no first-sale unit limit)."""
+    await db.transactions.insert_many([{"tx_type": "market_purchase", "seller_id": sid} for sid in sellers])
 
 
 async def _lot(db, lid, seller="s1", units=100, price_pct=70, age=60, res="energy"):
@@ -54,7 +58,7 @@ async def _lot(db, lid, seller="s1", units=100, price_pct=70, age=60, res="energ
 def test_disabled_does_nothing():
     async def go():
         db = await _world()
-        await mm.save_config(db, {"newbie_buy_enabled": False, "real_buy_enabled": False})
+        await mm.save_config(db, {"newbie_buy_enabled": False})
         await _lot(db, "l1")
         sale = FakeSale()
         out = await mm._buy_pass(db, sale)
@@ -62,20 +66,22 @@ def test_disabled_does_nothing():
     run(go())
 
 
-def test_buys_aged_cheap_lot_with_real_payout_for_level1_seller():
+def test_level1_seller_lot_is_bought_with_bonus_payout():
+    """Owner's rule (20 Dec 2026): the City pays for everything it buys in bonus, whatever the seller's level."""
     async def go():
         db = await _world(level=1)
+        await _sold_before(db, "s1")
         await _lot(db, "l1", units=100, price_pct=70, age=60)
         sale = FakeSale()
         out = await mm._buy_pass(db, sale)
-        assert out["bought"] == 1 and sale.calls[0]["payout"] == "real"
+        assert out["bought"] == 1 and sale.calls[0]["payout"] == "bonus"
         assert sale.calls[0]["skip_listing_update"] is True and sale.calls[0]["city_market"] is True
         lot = await db.market_listings.find_one({"id": "l1"})
         assert lot["status"] == "sold" and lot["sold_via"] == "city_market"
         inv = await mm.stock(db)
         assert inv["energy"]["amount"] == 100
         t = await db.mm_trades.find_one({"side": "buy"})
-        assert t["reason"] == "aged_lot" and t["payout"] == "real"
+        assert t["reason"] == "auto_price" and t["payout"] == "bonus"
     run(go())
 
 
@@ -89,14 +95,15 @@ def test_level0_only_seller_gets_bonus_payout():
     run(go())
 
 
-def test_mixed_level0_and_level1_is_real_owner_rule():
+def test_level1_and_level0_sellers_are_both_paid_bonus():
     async def go():
         db = await _world(level=0)
         await db.businesses.insert_one({"id": "b-up", "owner": "s1", "level": 2})
         await _lot(db, "l1")
         sale = FakeSale()
         await mm._buy_pass(db, sale)
-        assert sale.calls[0]["payout"] == "real"
+        assert sale.calls[0]["payout"] == "bonus"
+        assert await mm.payout_target(db, {"id": "s1"}) == "bonus"
     run(go())
 
 
@@ -129,16 +136,17 @@ def test_newbie_first_lot_is_bought_quickly_up_to_10_units():
     run(go())
 
 
-def test_daily_budget_limits_real_payouts():
+def test_daily_bonus_cap_limits_payouts():
     async def go():
-        # budget 0.06 TON at 0.0021/unit -> 28 units fit; every tier is bought per unit -> 28 (72 stay on sale)
-        db = await _world({"daily_budget_ton": 0.06})
+        # cap 60 $CITY = 0.06 TON at 0.0021/unit -> 28 units fit; every tier is bought per unit (72 stay on sale)
+        db = await _world({"bonus_daily_cap_city": 60})
+        await _sold_before(db, "s1")
         await _lot(db, "l1", units=100)
         sale = FakeSale()
         await mm._buy_pass(db, sale)
         assert sale.calls[0]["units"] == 28
         sale2 = FakeSale()
-        await mm._buy_pass(db, sale2)                       # budget spent for today
+        await mm._buy_pass(db, sale2)                       # the cap is spent for today
         assert sale2.calls == []
     run(go())
 
@@ -146,6 +154,7 @@ def test_daily_budget_limits_real_payouts():
 def test_player_cap_counts_linked_accounts_as_one():
     async def go():
         db = await _world({"player_daily_cap_units": 50}, sellers=("a", "b"))
+        await _sold_before(db, "a", "b")
         await db.fingerprints.insert_many([{"user_id": "a", "visitor_id": "dev"}, {"user_id": "b", "visitor_id": "dev"}])
         await _lot(db, "la", seller="a", units=40)
         await _lot(db, "lb", seller="b", units=40)
@@ -159,6 +168,7 @@ def test_stock_cap():
     async def go():
         # the floor is the whole target when no demand and no per-seller room (M18 scaling: test_fix_c1_*)
         db = await _world({"inventory_cap_units": 30, "stock_units_per_seller": 0})
+        await _sold_before(db, "s1")
         await _lot(db, "l1", units=100)
         sale = FakeSale()
         await mm._buy_pass(db, sale)
@@ -168,7 +178,8 @@ def test_stock_cap():
 
 def test_one_player_share_limit():
     async def go():
-        db = await _world({"max_player_share_pct": 50, "share_min_volume_ton": 0.0}, sellers=("big", "small"))
+        db = await _world({"max_player_share_pct": 50, "share_min_volume_ton": 0.0, "share_rule_newbies": True},
+                          sellers=("big", "small"))
         await db.transactions.insert_many([{"tx_type": "market_purchase", "seller_id": s} for s in ("big", "small")])
         await _lot(db, "lbig", seller="big", units=100)
         await _lot(db, "lsmall", seller="small", units=10, age=30.5)
@@ -218,7 +229,8 @@ def test_never_buys_its_own_or_admin_bot_lots():
 def test_config_validation():
     async def go():
         db = await _world()
-        for bad in ({"buy_discount_pct": 120}, {"daily_budget_ton": -1}, {"resources": ["unobtainium"]},
+        for bad in ({"buy_discount_pct": 120}, {"bonus_daily_cap_city": -1}, {"resources": ["unobtainium"]},
+                    {"real_buy_enabled": True},
                     {"nope": 1}, {"price_overrides": {"energy": {"buy_city": 9, "sell_city": 4}}},
                     {"price_overrides": {"energy": {"buy_city": -1}}}):
             with pytest.raises(Exception):
@@ -229,6 +241,7 @@ def test_config_validation():
 def test_analytics_shape_and_numbers():
     async def go():
         db = await _world()
+        await _sold_before(db, "s1")
         await _lot(db, "l1", units=100)
         await mm._buy_pass(db, FakeSale())
         await mm.run_sell_side(db)
@@ -372,15 +385,6 @@ def test_newbie_switch_off_keeps_real_buys():
     run(go())
 
 
-def test_real_switch_off_keeps_newbie_buys():
-    async def go():
-        db = await _world({"real_buy_enabled": False}, level=1)
-        await db.transactions.insert_one({"tx_type": "market_purchase", "seller_id": "s1"})
-        await _lot(db, "r", units=10, price_pct=60, age=60)
-        sale = FakeSale()
-        await mm._buy_pass(db, sale)
-        assert sale.calls == []                                   # level 1+ lots not bought
-    run(go())
 
 
 def test_prices_from_static_table_price_and_manual_override():
@@ -420,7 +424,7 @@ def test_legacy_percent_settings_are_converted():
         db = mongomock_motor.AsyncMongoMockClient()["mm_legacy2"]
         await db.admin_settings.insert_one({"type": "market_maker", "buy_price_pct": 70, "sell_price_pct": 140, "enabled": True})
         cfg = await mm.get_config(db)
-        assert cfg["buy_discount_pct"] == 30 and cfg["sell_markup_pct"] == 40 and cfg["real_buy_enabled"] is True
+        assert cfg["buy_discount_pct"] == 30 and cfg["sell_markup_pct"] == 40 and "real_buy_enabled" not in cfg
     run(go())
 
 
@@ -428,38 +432,39 @@ def test_lots_check_explains_without_buying():
     """Admin «Почему лот не выкупается»: a dry pass says for every lot what the city would do and why — buys nothing."""
     async def go():
         db = await _world(level=1, cfg={"buy_discount_pct": 25})
-        await _lot(db, "full", price_pct=100, age=60, res="traffic")      # level 1+ seller at the table price
+        await _sold_before(db, "s1")
+        await _lot(db, "full", price_pct=100, age=60, res="traffic")      # at the table price: above the buy price
         await _lot(db, "cheap", price_pct=70, age=60)                       # below the city buy price
         await _lot(db, "young", price_pct=70, age=1)
         sale = FakeSale()
         out = await mm._buy_pass(db, sale, dry=True)
         d = {x["listing_id"]: x for x in out["decisions"]}
         assert sale.calls == [] and out["bought"] == 0
-        assert d["full"]["decision"] == "skip" and "1+" in d["full"]["detail"] and "2.925" in d["full"]["detail"]
+        assert d["full"]["decision"] == "skip" and "2.925" in d["full"]["detail"]
         assert d["cheap"]["decision"] == "buy" and d["cheap"]["units"] == 100
+        assert d["cheap"]["seller_kind"] == "выплата бонусом"
         assert d["young"]["decision"] == "skip" and "мин" in d["young"]["detail"]
         assert (await db.market_listings.find_one({"id": "cheap"}))["status"] == "active"
         assert await db.mm_trades.count_documents({}) == 0
-        # real buying switched off → said so
-        await mm.save_config(db, {"real_buy_enabled": False})
+        # buying switched off → said so
+        await mm.save_config(db, {"newbie_buy_enabled": False})
         d = {x["listing_id"]: x for x in (await mm._buy_pass(db, sale, dry=True))["decisions"]}
         assert "выключен" in d["cheap"]["detail"]
     run(go())
 
 
-def test_level0_seller_not_limited_by_ton_cap_or_share_rule_by_default():
-    """The TON cap per player and the share rule protect the real-money budget: level 1+ only (newbies are paid
-    bonus and have their own bonus caps). The share rule can be switched on for newbies too."""
+def test_share_rule_is_off_by_default_and_can_be_switched_on():
+    """Everything is paid in bonus and limited by the bonus caps; the share rule applies only when switched on."""
     async def go():
-        db = await _world({"player_daily_cap_ton": 0.01, "max_player_share_pct": 20, "share_min_volume_ton": 0.0,
+        db = await _world({"max_player_share_pct": 20, "share_min_volume_ton": 0.0,
                            "per_newbie_daily_cap_city": 1000, "player_daily_cap_units": 1000}, level=0)
         await db.transactions.insert_one({"tx_type": "market_purchase", "seller_id": "s1"})
-        await _lot(db, "n1", units=40, price_pct=70, age=60)      # 40 × 0.0021 = 0.084 TON > 0.01 TON cap, 100 % share
+        await _lot(db, "n1", units=40, price_pct=70, age=60)      # 40 × 0.0021 = 0.084 TON, 100 % share
         sale = FakeSale()
         out = await mm._buy_pass(db, sale)
         assert sale.calls and sale.calls[0]["units"] == 40 and sale.calls[0]["payout"] == "bonus"
         assert not out["skipped"].get("player_share")
-        # share rule switched on for newbies → the next lot of the only seller of the day is skipped
+        # share rule switched on → the next lot of the only seller of the day is skipped
         await mm.save_config(db, {"share_rule_newbies": True})
         await _lot(db, "n2", units=10, price_pct=70, age=60)
         sale2 = FakeSale()
@@ -468,13 +473,14 @@ def test_level0_seller_not_limited_by_ton_cap_or_share_rule_by_default():
     run(go())
 
 
-def test_level1_seller_still_limited_by_ton_cap():
+def test_one_player_bonus_cap_limits_a_level1_seller_too():
     async def go():
-        db = await _world({"player_daily_cap_ton": 0.021, "max_player_share_pct": 100})
-        await _lot(db, "r1", units=100, price_pct=70)              # 0.0021 TON / unit -> 10 units
+        db = await _world({"per_newbie_daily_cap_city": 21, "max_player_share_pct": 100})
+        await _sold_before(db, "s1")
+        await _lot(db, "r1", units=100, price_pct=70)              # 0.0021 TON / unit, cap 0.021 TON -> 10 units
         sale = FakeSale()
         await mm._buy_pass(db, sale)
-        assert sale.calls[0]["units"] == 10 and sale.calls[0]["payout"] == "real"
+        assert sale.calls[0]["units"] == 10 and sale.calls[0]["payout"] == "bonus"
     run(go())
 
 
@@ -504,6 +510,7 @@ def test_daily_buy_units_per_resource():
     """Admin «Выкуп в сутки»: the City buys at most N units of a resource per day; empty = no limit of its own."""
     async def go():
         db = await _world({"daily_buy_units": {"energy": 40}})
+        await _sold_before(db, "s1")
         await _lot(db, "l1", units=30)
         await _lot(db, "l2", units=30)
         sale = FakeSale()
@@ -550,7 +557,7 @@ def test_city_bid_shows_only_what_the_player_can_really_sell():
 
 def test_budget_remains_mandatory_when_waiting_disabled():
     async def go():
-        db = await _world({"player_limits_enabled": False, "daily_budget_ton": 0})
+        db = await _world({"player_limits_enabled": False, "bonus_daily_cap_city": 0})
         await _lot(db, "a", units=600, age=0)
         sale = FakeSale()
         await mm._buy_pass(db, sale)

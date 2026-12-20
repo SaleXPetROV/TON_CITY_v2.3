@@ -203,6 +203,7 @@ Anda membayar setiap persen yang kurang. Persen di bawah 50% berharga dua kali l
 [[table:taxes]]
 - Jika bisnis menjadi jaminan pinjaman, lunasi pinjaman dulu.
 - Bisnis yang disewakan tidak bisa dijual selama masa sewa.
+- Uang masuk sesuai cara bayar pembeli: uang utama ke akun utama, bonus ke akun bonus, pembayaran campuran setelah pajak dengan proporsi yang sama. Sama juga saat membeli bisnis pemain lain di peta.
 > Bisnis level 0 tidak bisa dijual: belum milik Anda sampai ditingkatkan.""",
         show=["Marketplace: tab iklan Anda — di sini bisnis dipasang untuk dijual."],
     ),
@@ -329,8 +330,7 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
         b="""Pasar Kota adalah jaring pengaman untuk pemula dan pasar yang sepi. Kota membeli di bawah dan menjual di atas harga acuan — berdagang dengan pemain lebih menguntungkan.
 - Kota hanya membeli sumber daya **tingkat 1**.
 - Penjualan pertama pemula dibeli hampir seketika.
-- Dari bisnis level 0, Kota membeli dengan harga beli yang sama (order Kota di buku order); uang masuk ke akun bonus.
-- Level 1 ke atas: lot dengan harga sama atau di bawah harga Kota; uang masuk ke akun utama.
+- Semua yang dibeli Kota dari pemain hanya dibayar ke akun bonus — apa pun level bisnis penjualnya. Kota membeli dengan harga belinya (order Kota di buku order).
 - Semua yang dibeli Kota dipasang lagi di pasar.""",
     ),
     "tenders": dict(

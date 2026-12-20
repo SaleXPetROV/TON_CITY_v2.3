@@ -203,6 +203,7 @@ Du zahlst für jeden fehlenden Prozentpunkt. Punkte unter 50 % kosten das Doppel
 [[table:taxes]]
 - Sichert das Unternehmen einen Kredit, zahl zuerst den Kredit zurück.
 - Ein verpachtetes Unternehmen kann während der Pacht nicht verkauft werden.
+- Das Geld kommt in dem, womit der Käufer zahlt: Hauptgeld aufs Hauptkonto, Bonus aufs Bonuskonto, eine gemischte Zahlung nach Steuer im selben Verhältnis. Genauso beim Kauf eines Unternehmens von einem anderen Spieler auf der Karte.
 > Ein Unternehmen der Stufe 0 ist nicht verkäuflich: es gehört dir erst nach dem Upgrade.""",
         show=["Der Marktplatz: der Reiter mit deinen Anzeigen — hier stellst du ein Unternehmen ein."],
     ),
@@ -329,8 +330,7 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
         b="""Der Stadtmarkt ist ein Sicherheitsnetz für Neulinge und einen dünnen Markt. Er kauft unter und verkauft über dem Tabellenpreis — mit Spielern verdienst du mehr.
 - Die Stadt kauft nur Ressourcen der **Stufe 1**.
 - Den ersten Verkauf eines Neulings kauft sie fast sofort.
-- Von einem Unternehmen der Stufe 0 kauft die Stadt zum selben Ankaufspreis (die Order der Stadt im Orderbuch) — das Geld geht aufs Bonuskonto.
-- Ab Stufe 1: Angebote zu ihrem Preis oder darunter; das Geld geht aufs Hauptkonto.
+- Alles, was die Stadt von Spielern kauft, zahlt sie nur aufs Bonuskonto – egal, welche Stufe das Unternehmen des Verkäufers hat. Sie kauft zu ihrem Ankaufspreis (die Order der Stadt im Orderbuch).
 - Alles Gekaufte stellt die Stadt wieder auf den Markt.""",
     ),
     "tenders": dict(

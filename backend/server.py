@@ -3784,8 +3784,6 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
                                   kind="city_market_sale")
     elif split.converted_real:
         await book_converted_real(db, fill_op, buyer_id, split, reference=listing_id, note=_book_note)
-    if _mkt_upd["from_bonus"]:
-        await market_commit.mark_bonus(db, buyer_id, listing["resource_type"], amount)
     seller_receives, seller_tax = split.proceeds, split.fee
 
     # === CREDIT REPAYMENT: withhold seller's configured % per active credit ===
@@ -6579,6 +6577,9 @@ async def _buy_land(db, data, current_user):
         await db.land_listings.update_one({"id": data.listing_id}, {"$set": {"status": "active"}})
         raise await _insufficient_funds(buyer, listing["price"])
     new_buyer_balance = _upd_buyer.get("balance_ton", 0)
+    # Owner's rule, as for resources: the seller gets what the buyer paid with — real → real, bonus → bonus,
+    # a mixed payment in the same proportion after tax (a level-0 business is never sold by its owner: its forced
+    # lot pays the City, see above).
     split = settle(_upd_buyer, seller_receives)
     seller_receives, seller_tax = split.proceeds, split.fee
     
@@ -6817,6 +6818,7 @@ async def _buy_land(db, data, current_user):
         "to_user_id": seller_id,
         "amount": seller_receives,  # Positive - seller received money
         "amount_ton": seller_receives,
+        "seller_real": split.real, "seller_bonus": split.bonus, "seller_paid_to": split.paid_to,
         "tax": seller_tax,
         "plot_id": listing.get("plot_id"),
         "city_id": listing.get("city_id"),
@@ -13354,33 +13356,15 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     if listing.get("seller_email"):
         seller_filter = {"email": listing["seller_email"]}
 
-    # Credit the seller (post-tax proceeds). Обычно на реальный balance_ton, но
-    # для продавца без бизнесов / с бизнесом 0 уровня — на bonus_balance.
-    import zero_business as _zb
-    _ab_seller_ids = {listing.get("seller_id"), listing.get("seller_user_id"), listing.get("seller_email")}
-    if payout not in (None, "real", "bonus"):
+    # Credit the seller (post-tax proceeds). Owner's rule (20 Dec 2026): everything the City (the City Market or
+    # the administration's buyout) buys from players is paid on the bonus balance.
+    if payout not in (None, "bonus"):
         raise HTTPException(422, "invalid_buyout_funding")
-    target = payout or ("bonus" if await _zb.should_credit_bonus(db, _ab_seller_ids) else "real")
-    if atomic.active():
-        target = await market_commit.fund_buyout(db, listing, amount, target, total_cost)
-    _ab_field = "balance_ton" if target == "real" else "bonus_balance"
-    funding = {"from_real": total_cost if target == "real" else 0,
-               "from_bonus": total_cost if target == "bonus" else 0}
-    allocation = settle(funding, max(0, seller_receives))
+    allocation = settle({"from_real": 0, "from_bonus": total_cost}, max(0, seller_receives))
     seller_receives, seller_tax = allocation.proceeds, allocation.fee
     if seller_receives and not await credit_proceeds(db, seller_filter, allocation):
         raise HTTPException(409, "seller_missing")
-    if _ab_field == "balance_ton":                        # the state's purchase = real money paid out
-        try:
-            import ledger as _ledger
-            await _ledger.record(db, "state_purchase", seller_receives, user_id=listing.get("seller_id") or listing.get("seller_user_id"), ref=listing.get("id"),
-                                 operation_id=f"{listing.get('id')}:{listing.get('amount')}:{amount}", note=f"{amount} {resource_type} ({'Городской рынок' if city_market else 'выкуп администрацией'})")
-        except Exception:
-            if atomic.active():
-                raise
-            pass
-
-    real_proceeds = seller_receives if _ab_field == "balance_ton" else 0.0
+    real_proceeds = 0.0                                   # the City never pays real money for goods
 
     # Credit repayment (withhold seller's configured % per active credit)
     credit_total_deducted, credit_details = await apply_credit_deduction(
@@ -13484,12 +13468,12 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
         "resource_amount": amount,
         "listing_id": listing.get("id"),
         # Internal flags (not shown to players) — used by the admin buyout logs.
-        "paid_real": funding["from_real"], "paid_bonus": funding["from_bonus"],
+        "paid_real": 0.0, "paid_bonus": total_cost,
         "seller_real": allocation.real, "seller_bonus": allocation.bonus,
         "tax_real": allocation.real_fee, "tax_bonus": allocation.bonus_fee,
         "is_admin_buyout": not city_market,
         "is_city_market": city_market,
-        "to_balance": "bonus" if _ab_field == "bonus_balance" else "real",
+        "to_balance": "bonus",
         "seller_paid_to": allocation.paid_to,
         "admin_nick": buyer_nick,
         "admin_executor": admin_name,
@@ -13528,7 +13512,7 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
             await _notify_after_commit(notify_sale,
                 db, seller_doc, city=bool(city_market) and not _named, buyer_name=_named or (None if city_market else buyer_nick),
                 amount=amount, resource=resource_type, gross_ton=total_cost, net_ton=seller_net_after_credit,
-                to_bonus=(_ab_field == "bonus_balance"), background=True,
+                to_bonus=True, background=True,
             )
     except Exception as _e:
         logger.warning(f"admin buyout seller-notify failed: {_e}")
@@ -13543,7 +13527,7 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
         "tax_ton": seller_tax,
         "seller_received_ton": seller_receives,
         "buyer_nick": buyer_nick,
-        "to_balance": "bonus" if _ab_field == "bonus_balance" else "real",
+        "to_balance": "bonus",
     }
 
 
