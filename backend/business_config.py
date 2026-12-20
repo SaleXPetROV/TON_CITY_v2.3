@@ -1066,26 +1066,19 @@ def repair_cost_breakdown(cost_per_pct: float, durability: float) -> dict:
 
 
 def calculate_repair_cost(business_type: str, level: int, missing_durability: float) -> dict:
-    """
-    Calculate repair cost. Requires Repair Kits + TON.
-    missing_durability: 0-100 (how much to repair)
+    """Repair cost in $CITY (as TON) for ``missing_durability`` (0-100) percent.
+
+    ТЗ M10: a repair is paid in $CITY only — repair kits are an ordinary resource and are never
+    taken by a repair, so this function does not declare them.
     """
     config = BUSINESSES.get(business_type)
     if not config:
-        return {"ton": 0, "repair_kits": 0}
-    
+        return {"ton": 0}
     tier = config.get("tier", 1)
     # the same price the real repair charges: $CITY per 1% (admin value or tier default)
     ton_cost = repair_cost_breakdown(repair_cost_per_pct_city(business_type, tier, level),
                                      100.0 - float(missing_durability or 0))["cost"] / 1000.0
-    
-    # Repair kits needed: scales with level and tier
-    kits_needed = max(1, int(level * tier * (missing_durability / 100.0)))
-    
-    return {
-        "ton": round(ton_cost, 4),
-        "repair_kits": kits_needed,
-    }
+    return {"ton": round(ton_cost, 4)}
 
 
 # Mapping from CITY_BUSINESSES keys to BUSINESS_LEVELS keys
@@ -1177,7 +1170,9 @@ def get_business_full_stats(business_type: str, level: int = 1, durability: floa
     total_consumption = get_consumption(business_type, level)
     consumption_breakdown = get_consumption_breakdown(business_type, level)
     
-    maintenance = MAINTENANCE_COSTS.get(tier, {}).get(level, 0.05)
+    # ТЗ M10: no daily maintenance is charged by the economic tick, so none is published
+    # (MAINTENANCE_COSTS stays only as a reference table of the old design).
+    maintenance = 0.0
     storage = get_storage_capacity(business_type, level)
     
     # Upgrade cost

@@ -5035,6 +5035,7 @@ export const transactionTypeI18n = {
   patron_fee: { en: 'Patron fee', ru: 'Плата покровителю', es: 'Pago al patrocinador', zh: '赞助费', fr: 'Frais du patron', de: 'Patron-Gebühr', ja: 'パトロン料', ko: '후원자 수수료' },
   repair: { en: 'Repair', ru: 'Ремонт', es: 'Reparación', zh: '维修', fr: 'Réparation', de: 'Reparatur', ja: '修理', ko: '수리' },
   lot_edit: { en: 'Lot edited', ru: 'Лот изменён', es: 'Lote modificado', zh: '商品已修改', fr: 'Lot modifié', de: 'Los geändert', ja: '出品を変更', ko: '판매 물품 수정', id: 'Lot diubah' },
+  zero_lease_bonus_clawback: { en: 'Free business bonus taken back', ru: 'Списание бонуса бесплатного бизнеса', es: 'Bonificación del negocio gratuito retirada', zh: '免费企业奖励收回', fr: 'Bonus de l\'entreprise gratuite retiré', de: 'Bonus des Gratis-Unternehmens eingezogen', ja: '無料ビジネスのボーナス回収', ko: '무료 사업 보너스 회수', id: 'Bonus bisnis gratis ditarik' },
   business_seized: { en: 'Business seizure', ru: 'Конфискация бизнеса', es: 'Confiscación de negocio', zh: '业务没收', fr: 'Saisie d\'entreprise', de: 'Geschäftsbeschlagnahme', ja: 'ビジネス差押え', ko: '비즈니스 압수' },
   promo_activation: { en: 'Promo activation', ru: 'Активация промокода', es: 'Activación de promoción', zh: '促销激活', fr: 'Activation promo', de: 'Promo-Aktivierung', ja: 'プロモ有効化', ko: '프로모 활성화' },
   business_build: { en: 'Business construction', ru: 'Строительство бизнеса', es: 'Construcción de negocio', zh: '业务建造', fr: 'Construction d\'entreprise', de: 'Geschäftsbau', ja: 'ビジネス建設', ko: '비즈니스 건설' },

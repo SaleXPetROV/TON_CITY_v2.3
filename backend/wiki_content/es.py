@@ -85,6 +85,7 @@ En el menú ☰ están la Wiki, Historial, Recompensas, Marketplace, Ajustes, Ay
 - El precio de la mercancía lo pones tú, como todos. La Ciudad compra a su **precio de recompra**, el mismo para todos. El dinero de las ventas va a la cuenta bonus.
 - Mientras sea de nivel 0, otro jugador puede comprarlo al precio del mapa ×{{zero_mult}}. Entonces será suyo y tú podrás tomar otro.
 - Si no lo mejoras a tiempo, el negocio vuelve a la Ciudad y la parcela queda libre. Avisamos 24, 12 y 2 horas antes.
+- Si el negocio vuelve a la Ciudad, con él se retira la bonificación ganada con ventas durante el alquiler. Las bonificaciones de misiones, regalos y referidos se quedan.
 > Solo puedes tomar un negocio gratis si nunca tuviste uno de nivel 1.""",
         show=["Toca «En venta»: se abre la lista de negocios que la Ciudad da gratis."],
     ),
@@ -307,6 +308,7 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
 2. Orden **limitada**: tu precio por unidad (con céntimos). Si en el libro hay compradores a ese precio o más, una parte se vende al instante, a su precio.
 3. Orden **de mercado**: vende al momento a los compradores del libro, del precio más alto hacia abajo; lo no vendido vuelve al almacén.
 4. Indica la cantidad y toca «Vender». El impuesto y el neto están sobre el botón.
+- Adónde va el dinero: sin negocio o con uno de nivel 0, a la cuenta bonus, pague como pague el comprador. Con un negocio de nivel 1 o más, en lo que pagó el comprador: dinero principal a la cuenta principal, bonus a la cuenta bonus y un pago mixto, tras el impuesto, en la misma proporción.
 [[table:taxes]]
 > Una orden sin vender en {{lot_hours}} horas vuelve al almacén. El precio lo pones tú, también con un negocio de nivel 0.""",
         show=['«Vender» — venta desde el almacén.'],

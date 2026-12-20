@@ -147,13 +147,14 @@ async def listed_weights(db, users, session):
 
 
 async def _coverage(db, users, session):
-    """The delivery rule scoped to this batch, without a second city scan."""
-    covered = defaultdict(Counter)
+    """The delivery rule scoped to this batch, without a second city scan: each owner's active contracts
+    (ТЗ L5 — allocated to his businesses by deliveries.allocate_feed, one contract's amount only once)."""
+    covered = defaultdict(list)
     ids = [u["id"] for u in users]
-    fields = {"buyer_id": 1, "resource_type": 1, "daily_amount": 1}
+    fields = {"id": 1, "buyer_id": 1, "resource_type": 1, "daily_amount": 1, "business_ids": 1}
     query = {"status": "ACTIVE", "buyer_id": {"$in": ids}}
-    async for row in db.tender_contracts.find(query, fields, session=session):
-        covered[row["buyer_id"]][row["resource_type"]] += float(row.get("daily_amount") or 0)
+    async for row in db.tender_contracts.find(query, fields, session=session).sort("id", 1):
+        covered[row["buyer_id"]].append(row)
     return covered
 
 
@@ -169,6 +170,10 @@ def prepare_shifts(user, group, covered, used, capacity, cfg, now, events):
         events.append((user, kind, {"count": active, "pct": min(100, round(100 * used / capacity))}, "warehouse"))
     auto = auto_shift_active(user, now)
     ended, changes = [], defaultdict(dict)
+    import deliveries
+    fed = deliveries.allocate_feed(
+        list(covered or []), [b for b in group if not (b.get("level") == 0 or b.get("is_zero_business"))],
+        lambda b: (p.recipe_for(b, cfg) or {}).get("inputs") or {})
     for b in group:
         bid = b["id"]
         fields = changes[bid]
@@ -182,7 +187,7 @@ def prepare_shifts(user, group, covered, used, capacity, cfg, now, events):
             continue
         recipe = p.recipe_for(b, cfg)
         need = recipe["inputs"] if recipe else {}
-        supplied = need and all(covered.get(k, 0) >= qty for k, qty in need.items() if qty > 0)
+        supplied = bool(need) and bid in fed
         if auto or supplied:
             reason = None
             if (b.get("durability", 100) or 0) <= 0:
@@ -296,9 +301,11 @@ def plan_business(b, user, fields, contract_buff, capacity, listed, run, cfg, st
     if capped != legacy:
         stats["cap_differences"] += 1
     out, cost, chance = capped if cfg["enforce_caps"] else legacy
+    # Realised multipliers of this minute (after the critical / free-cycle
+    # rolls) plus the stack, the caps and which of them cut it (M11).
+    applied = {"output": float(out), "inputs": float(cost), "critical_chance": float(chance)}
     fields["production_effects"] = {
-        "output": float(out), "inputs": float(cost), "critical_chance": float(chance),
-        "wear": float(effects.wear), "next_expiry": effects.expires_at, "caps_applied": cfg["enforce_caps"],
+        **applied, **p.summary(effects, cfg["enforce_caps"]), "period_id": period,
     }
     durability = p.calculate_effective_wear(b, effects, cfg, now)
     elapsed = p.micros_elapsed(b, now)
@@ -348,6 +355,8 @@ def plan_business(b, user, fields, contract_buff, capacity, listed, run, cfg, st
         "economy_config_version": cfg["version"], "inputs_micro": cycle.consumed,
         "outputs_micro": {key: cycle.produced}, "production_carry": cycle.carry,
         "created_at": now.isoformat(), "partial": cycle.partial,
+        "effects": {**applied, "limited": fields["production_effects"]["limited"],
+                    "caps_applied": cfg["enforce_caps"]},
     }
 
 
@@ -443,7 +452,7 @@ async def process_batch(db, keys, run, cfg, session, *, preview=False):
             continue
         stats["owners_processed"] += 1
         used = warehouse.used_by_resources(u.get("resources")) + listed[uid]
-        state, changes = prepare_shifts(u, group, coverage.get(uid, {}), used, caps[uid], cfg, now, events)
+        state, changes = prepare_shifts(u, group, coverage.get(uid, []), used, caps[uid], cfg, now, events)
         extra = {"last_production_period": period, "economy_config_version": cfg["version"]}
         if state != (u.get("smart_state") or {}).get("warehouse", "ok"):
             extra["smart_state.warehouse"] = state

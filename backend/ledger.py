@@ -6,6 +6,8 @@ how much and for what was received, per kind and per period, in TON (1 TON = 100
 Entry (collection `platform_ledger`):
     {id, kind, dir: "in" | "out", ton,          # the amount, TON (always > 0)
      real_ton,                                   # the part paid with REAL money (the rest = the player's bonus balance)
+     asset,                                      # "real" | "bonus" | "mixed" (by real_ton)
+     operation_id,                               # the business event; _id = key(kind, operation_id, user_id) — unique
      user_id, ref, note, external,               # external = paid outside the game (a Founder Pass deal added by the admin)
      day (MSK), created_at}
 
@@ -15,7 +17,8 @@ Rules
     platform, resources the state buys, credits issued, …  (rewards to the BONUS balance are not money and are
     not listed as expenses; they appear in the «paid with bonus» part of the incomes when spent.)
   • A payment split bonus + real: `ton` is the full amount, `real_ton` the real part — the admin sees both.
-Recording never breaks the caller (errors are logged).
+Recording never breaks the caller outside a transaction (errors are logged). A repeated event (same kind,
+operation_id and payer) writes nothing: retries and webhooks cannot double a posting.
 """
 from __future__ import annotations
 
@@ -23,6 +26,8 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+
+from pymongo.errors import DuplicateKeyError
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +59,9 @@ KINDS: Dict[str, tuple] = {
     "credit_repaid":        ("in", "Возврат кредитов (тело + проценты)", "Кредиты"),
     "founder_pass_sale":    ("in", "Founder Pass — продажа долей", "Founder Pass"),
     "founder_payout_back":  ("in", "Founder Pass — корректировка (возврат выплаты)", "Founder Pass"),
+    "zero_lease_bonus_clawback": ("in", "Бонус, заработанный на бесплатном бизнесе, списан по окончании аренды", "Земля и бизнесы"),
+    "bonus_settlement_real": ("in", "Real покупателя при оплате продавцу бонусом (правило бизнеса 0 уровня)", "Налоги и комиссии"),
+    "city_market_sale":     ("in", "Продажи Города и администрации со своего склада (в казну Города)", "Государство"),
     "other_in":             ("in", "Прочие поступления", "Прочее"),
     # ── expenses (real money paid to players) ──
     "founder_payout":       ("out", "Выплаты по Founder Pass", "Founder Pass"),
@@ -64,6 +72,7 @@ KINDS: Dict[str, tuple] = {
     "credit_issued":        ("out", "Выдача кредитов", "Кредиты"),
     "admin_credit":         ("out", "Начисления администрации на реальный баланс", "Прочее"),
     "season_prize":         ("out", "Призы сезонов (на основной баланс)", "Прочее"),
+    "plot_refund":          ("out", "Возврат оплаты за дублированный участок", "Земля и бизнесы"),
     "other_out":            ("out", "Прочие выплаты", "Прочее"),
 }
 
@@ -76,38 +85,64 @@ def _day(d: Optional[datetime] = None) -> str:
     return (d or _now()).astimezone(timezone(timedelta(hours=3))).date().isoformat()
 
 
+def entry_id(kind: str, operation_id: str, user_id: Optional[str] = None) -> str:
+    """One primary posting per (kind, business event, payer): the unique key of `platform_ledger`."""
+    from core import wallet
+    return wallet.key("ledger", kind, str(operation_id), user_id or "")
+
+
 async def record(db, kind: str, ton: float, *, real_ton: Optional[float] = None, real: Optional[bool] = None,
                  user_id: Optional[str] = None, ref: Optional[str] = None, note: str = "",
-                 external: bool = False, breakdown: Optional[dict] = None) -> None:
+                 external: bool = False, breakdown: Optional[dict] = None, operation_id: Optional[str] = None,
+                 asset: Optional[str] = None, session=None) -> bool:
     """Add one entry. `ton` — the amount in TON (> 0). `real_ton` — the part paid with real money (default: all of
-    it; `real=False` → none of it, e.g. a tax withheld from produced income)."""
+    it; `real=False` → none of it, e.g. a tax withheld from produced income).
+
+    Idempotent: the entry's `_id` is derived from (kind, operation_id, user_id). `operation_id` defaults to `ref`,
+    so callers whose `ref` names an entity that sees many events (a business, a credit, a listing) must pass the
+    event's own operation_id. A repeated event returns False and writes nothing. `session` — the caller's MongoDB
+    transaction (the entry commits or rolls back with the payment)."""
+    from core import atomic
     try:
         ton = round(float(ton or 0), 9)
         if ton <= 0:
-            return
+            return False
         if kind not in KINDS:
             kind = "other_in"
         if real_ton is None:
             real_ton = ton if real is not False else 0.0
         real_ton = round(max(0.0, min(ton, float(real_ton))), 9)
+        op = str(operation_id or ref or uuid.uuid4())
+        if asset is None:
+            asset = "real" if real_ton >= ton else ("bonus" if real_ton <= 0 else "mixed")
         now = _now()
+        key = entry_id(kind, op, user_id)
         entry = {
-            "id": str(uuid.uuid4()), "kind": kind, "dir": KINDS[kind][0], "ton": ton, "real_ton": real_ton,
+            "_id": key, "id": key, "kind": kind, "dir": KINDS[kind][0], "ton": ton, "real_ton": real_ton,
+            "asset": asset, "operation_id": op,
             "user_id": user_id, "ref": ref, "note": (note or "")[:300], "external": bool(external),
             "day": _day(now), "created_at": now.isoformat(),
         }
         if breakdown is not None:
             entry["breakdown"] = dict(breakdown)
-        await db.platform_ledger.insert_one(dict(entry))
+        opts = {"session": session} if session is not None else {}
+        if await db.platform_ledger.find_one({"_id": key}, {"_id": 1}, **opts):
+            return False
+        try:
+            await db.platform_ledger.insert_one(dict(entry), **opts)
+        except DuplicateKeyError:
+            if session is not None or atomic.active():
+                raise
+            return False
         if entry["dir"] == "in" and kind not in ("partner_reversal","credit_principal","credit_interest"):                                 # the season: its prize pool and the player's points
             import season
-            from core import atomic
             atomic.later(season.on_ledger_bg, db, entry)
+        return True
     except Exception as e:                                   # the ledger must never break a payment
-        from core import atomic
-        if atomic.active():
+        if atomic.active() or session is not None:
             raise
         logger.warning(f"ledger.record {kind} {ton}: {e}")
+        return False
 
 
 def real_part(total: float, from_real: float, amount: float) -> float:
@@ -198,7 +233,8 @@ async def entries(db, kind: str = "", limit: int = 200, before: str = "") -> Lis
 
 
 async def ensure_indexes(db) -> None:
-    for keys in ([("day", 1), ("kind", 1)], [("created_at", -1)], [("kind", 1), ("created_at", -1)]):
+    for keys in ([("day", 1), ("kind", 1)], [("created_at", -1)], [("kind", 1), ("created_at", -1)],
+                 [("operation_id", 1)]):
         try:
             await db.platform_ledger.create_index(keys)
         except Exception as e:

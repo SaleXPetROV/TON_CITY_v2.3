@@ -949,6 +949,37 @@ async def _daily_cap(uid: str) -> Dict[str, int]:
     return {"cap_city": cap, "used_city": used}
 
 
+async def _reserve_daily_bonus(uid: str, want: int, cap: int, attempts: int = 20) -> int:
+    """Take up to ``want`` $CITY from today's quest bonus cap of ``uid``; returns what was granted (0..want).
+    users.quest_bonus_today = {date, city}: a new day starts the counter over (CAS on the old date),
+    within a day the counter only grows by a conditional ``$inc`` (city ≤ cap − take)."""
+    want = max(0, int(want or 0))
+    cap = max(0, int(cap or 0))
+    if not want or not cap:
+        return 0
+    today = period_key("daily")
+    for _ in range(attempts):
+        u = await _DB.users.find_one({"id": uid}, {"_id": 0, "quest_bonus_today": 1})
+        if u is None:
+            return 0
+        qb = u.get("quest_bonus_today") or {}
+        if qb.get("date") == today:
+            used = int(qb.get("city", 0) or 0)
+            take = min(want, max(0, cap - used))
+            if take <= 0:
+                return 0
+            r = await _DB.users.update_one(
+                {"id": uid, "quest_bonus_today.date": today, "quest_bonus_today.city": {"$lte": cap - take}},
+                {"$inc": {"quest_bonus_today.city": take}})
+        else:
+            take = min(want, cap)
+            r = await _DB.users.update_one({"id": uid, "quest_bonus_today.date": {"$ne": today}},
+                                           {"$set": {"quest_bonus_today": {"date": today, "city": take}}})
+        if r.modified_count:
+            return take
+    return 0
+
+
 async def build_overview(uid: str, lang: str) -> Dict[str, Any]:
     # Every step that is not essential is guarded: a failing translation (LibreTranslate down) or state sync must
     # never hide the whole board — «Путь новичка», «Сегодня» and «Неделя» disappeared together when it did.
@@ -1043,8 +1074,9 @@ async def claim(uid: str, quest_id: str, lang: str) -> Dict[str, Any]:
     want_city = int(t.get("reward_city", 0) or 0)
     xp = int(t.get("reward_xp", 0) or 0)
     cap = await _daily_cap(uid)
-    allowed = max(0, cap["cap_city"] - cap["used_city"])
-    city = min(want_city, allowed)
+    # ТЗ L2: the daily cap is reserved atomically (used + requested ≤ cap in the update filter),
+    # so 100 parallel claims never pay more than the cap.
+    city = await _reserve_daily_bonus(uid, want_city, cap["cap_city"])
     capped = city < want_city
     inc: Dict[str, Any] = {}
     tax = 0.0
@@ -1062,8 +1094,6 @@ async def claim(uid: str, quest_id: str, lang: str) -> Dict[str, Any]:
     if inc:
         await _DB.users.update_one({"id": uid}, {"$inc": inc})
     if city > 0:
-        today = period_key("daily")
-        await _DB.users.update_one({"id": uid}, {"$set": {"quest_bonus_today": {"date": today, "city": cap["used_city"] + city}}})
         try:
             await _DB.transactions.insert_one({
                 "id": str(uuid.uuid4()), "tx_type": "quest_reward", "type": "quest_reward", "user_id": uid,

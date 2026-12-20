@@ -207,7 +207,8 @@ async def _release_due(db, r, days_due, op):
     await _tx(db, "rental_commission", None, fee, r, days=new)
     try:
         import ledger as _ledger
-        await _ledger.record(db, "rental_commission", fee, user_id=r.get("renter_id"), ref=r.get("id"))
+        await _ledger.record(db, "rental_commission", fee, user_id=r.get("renter_id"), ref=r.get("id"),
+                             operation_id=f"{r.get('id')}:{days_due}")
     except Exception:
         raise
     r["released_days"] = days_due

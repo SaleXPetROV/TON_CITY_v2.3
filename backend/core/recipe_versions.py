@@ -1,4 +1,6 @@
 """Publish complete, validated snapshots. Readers install only committed generations."""
+import asyncio
+import logging
 from copy import deepcopy
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
@@ -7,6 +9,31 @@ from core import atomic, wallet
 
 BASE = deepcopy((bc.BUSINESS_LEVELS,bc.UPGRADE_COSTS_TABLE,bc.DURABILITY_OVERRIDES))
 _loaded = None
+_tasks = set()
+logger = logging.getLogger(__name__)
+WILLY_WAIT_SECONDS = 15.0
+WILLY_BACKGROUND_WAIT = 150.0
+
+
+async def refresh_willy(db, version, *, wait=0.0, require_seeded=False):
+    """Stored Willy answers quote the recipe tables: rebuild them for `version` (M12/M14). Never fails the caller."""
+    try:
+        from willy import seed as willy_seed
+        return await willy_seed.sync_recipes(db, version, wait=wait, require_seeded=require_seeded)
+    except Exception as exc:  # the published recipe stays valid; the next worker/start retries
+        logger.warning(f"willy answers for recipe version {version}: {exc}")
+        return False
+
+
+def _refresh_willy_later(db, version):
+    try:
+        # waits out a seed another worker is running (its lease), then brings the answers to `version`
+        task = asyncio.get_running_loop().create_task(
+            refresh_willy(db, version, wait=WILLY_BACKGROUND_WAIT, require_seeded=True))
+    except RuntimeError:
+        return
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
 
 
 def normalize(kind, old, patch):
@@ -108,7 +135,9 @@ async def initialize(db):
             raise
 
 
-async def sync(db, bootstrap=False):
+async def sync(db, bootstrap=False, *, willy=True):
+    """Install the active version. A worker that moves to a newer version also brings the stored Willy answers
+    to it in the background (once across workers); `willy=False` leaves that to the caller."""
     global _loaded
     head = await db.recipe_head.find_one({"_id":"active"})
     if not head and bootstrap:
@@ -126,8 +155,11 @@ async def sync(db, bootstrap=False):
         raise RuntimeError("recipe_version_missing")
     if _loaded and _loaded[0] == db.name and _loaded[1] >= version:
         return _loaded[1]
+    switched = bool(_loaded and _loaded[0] == db.name)
     install(prepare(row["entries"]))
     _loaded = db.name,version
+    if switched and willy:
+        _refresh_willy_later(db, version)
     return version
 
 
@@ -155,4 +187,8 @@ async def publish(db, actor, expected, kind=None, payload=None, *, restore=None)
         await atomic.run(db,work)
     except (ValueError,TypeError,OverflowError) as exc:
         raise HTTPException(422,"Некорректные значения производственной таблицы") from exc
-    return await sync(db)
+    version = await sync(db, willy=False)
+    # the publishing worker rebuilds the stored answers before answering the admin
+    if not await refresh_willy(db, version, wait=WILLY_WAIT_SECONDS):
+        _refresh_willy_later(db, version)
+    return version

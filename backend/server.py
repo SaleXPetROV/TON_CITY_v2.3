@@ -38,6 +38,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, ValidationError
 from core.referral_qualification import purchase as referral_purchase
 from core import market_commit
+from core import public_catalog
 from core.settlement import settle, credit_proceeds
 from core.money import credit, number
 from typing import List, Optional, Dict, Any, Union
@@ -2079,6 +2080,14 @@ async def _get_my_businesses_full_impl(current_user: User):
 
     result = []
     total_hourly = 0
+    # M11: stacked multipliers after the server caps, the same rule as the tick
+    from core import production as _production
+    try:
+        import blackout as _bk_fx
+        _fx_cfg = _production.effect_configuration(await _bk_fx.district_multipliers(db))
+    except Exception as _fe:
+        logger.debug(f"production effects: {_fe}")
+        _fx_cfg = None
     
     for biz in businesses:
         try:
@@ -2124,6 +2133,9 @@ async def _get_my_businesses_full_impl(current_user: User):
             biz_level = biz.get("level", 1)
             effective_user_buff = user_buff_mult * prod_mult_from_buff * _sp.skin_mult(ui["user"], biz, "production_multiplier")
             biz_cons_mult = user_cons_mult * _sp.skin_mult(ui["user"], biz, "consumption_multiplier")
+            if _fx_cfg and _fx_cfg["enforce_caps"]:      # M11: the preview obeys the tick's caps
+                effective_user_buff = min(effective_user_buff, float(_production.MAX_OUTPUT))
+                biz_cons_mult = max(biz_cons_mult, float(_production.MIN_INPUT) / (cons_mult_from_buff or 1.0))
             production = BusinessEconomics.calculate_effective_production(biz, patron_bonus, effective_user_buff)
             production["base_production"] = get_production(biz_type, biz_level)
             # Show buffed consumption breakdown (patron × user resource buff, e.g. lean_production × bio_module)
@@ -2273,6 +2285,9 @@ async def _get_my_businesses_full_impl(current_user: User):
                     "base_cost_ton": config.get("base_cost_ton"),
                 },
                 "production": production,
+                "production_effects": (_production.preview(ui["user"], biz, biz_buff, cfg=_fx_cfg)
+                                       if _fx_cfg and biz.get("level") != 0 and not biz.get("is_zero_business")
+                                       else biz.get("production_effects")),
                 "pending_income": 0,
                 "patron": patron_info,
                 "patron_buff": biz.get("patron_buff"),
@@ -2607,7 +2622,7 @@ async def _city_cell(db, city_id, x, y, current_user):
     # B2B partner land-sale commission (credit the buyer's partner, if any)
     try:
         from b2b_partners import credit_land_sale
-        await credit_land_sale(db, user_id, upd["from_real"])
+        await credit_land_sale(db, user_id, upd["from_real"], ref=plot_id)
     except Exception as _e:
         raise
     
@@ -2736,33 +2751,54 @@ async def _build_city(db, city_id, x, y, request, current_user):
 # ==================== PLOTS ROUTES (Legacy) ====================
 
 @api_router.get("/plots")
-async def get_all_plots():
-    """Get all plots with ownership info"""
-    plots = await db.plots.find({}, {"_id": 0}).to_list(10000)
-    businesses = await db.businesses.find({}, {"_id": 0}).to_list(10000)
-    business_map = {b["plot_id"]: b for b in businesses}
-    
-    result = []
-    for plot in plots:
-        business = business_map.get(plot["id"])
-        bt = BUSINESS_TYPES.get(business["business_type"]) if business else None
-        result.append({
-            "id": plot["id"],
-            "x": plot["x"],
-            "y": plot["y"],
-            "zone": plot.get("zone", "outskirts"),
-            "owner": plot.get("owner"),
-            "price": plot["price"],
-            "is_available": plot.get("is_available", True),
-            "is_rented": plot.get("is_rented", False),
-            "rent_price": plot.get("rent_price"),
-            "business_id": plot.get("business_id"),
-            "business_type": business["business_type"] if business else None,
-            "business_icon": bt["icon"] if bt else None,
-            "business_level": business.get("level", 1) if business else None
-        })
-    
-    return {"plots": result, "total": len(result)}
+async def get_all_plots(limit: int = public_catalog.DEFAULT_LIMIT, cursor: Optional[str] = None,
+                        owner: Optional[str] = None, zone: Optional[str] = None,
+                        x_min: Optional[int] = None, x_max: Optional[int] = None,
+                        y_min: Optional[int] = None, y_max: Optional[int] = None):
+    """Plots with ownership info — one page (ТЗ M19): ≤ 1000 rows, next page by `next_cursor`, filters on indexed
+    fields (owner, zone, a window of the map x/y), only public fields."""
+    await public_catalog.ensure_indexes(db)
+    limit = public_catalog.page_limit(limit)
+    flt: Dict[str, Any] = {}
+    if owner:
+        flt["owner"] = str(owner)
+    if zone:
+        flt["zone"] = str(zone)
+    for axis, lo, hi in (("x", x_min, x_max), ("y", y_min, y_max)):
+        rng = {k: int(v) for k, v in (("$gte", lo), ("$lte", hi)) if v is not None}
+        if rng:
+            flt[axis] = rng
+
+    async def load():
+        plots, nxt = await public_catalog.page(db, "plots", flt, public_catalog.PLOT_PROJECTION, limit, cursor)
+        ids = [p["id"] for p in plots]
+        business_map = {b["plot_id"]: b async for b in db.businesses.find(
+            {"plot_id": {"$in": ids}}, {"_id": 0, "plot_id": 1, "business_type": 1, "level": 1})} if ids else {}
+        result = []
+        for plot in plots:
+            business = business_map.get(plot["id"])
+            bt = BUSINESS_TYPES.get(business.get("business_type")) if business else None
+            result.append({
+                "id": plot["id"],
+                "x": plot.get("x"),
+                "y": plot.get("y"),
+                "zone": plot.get("zone", "outskirts"),
+                "owner": plot.get("owner"),
+                "price": plot.get("price"),
+                "is_available": plot.get("is_available", True),
+                "is_rented": plot.get("is_rented", False),
+                "rent_price": plot.get("rent_price"),
+                "business_id": plot.get("business_id"),
+                "business_type": business.get("business_type") if business else None,
+                "business_icon": bt["icon"] if bt else None,
+                "business_level": business.get("level", 1) if business else None
+            })
+        return {"plots": result, "total": len(result), "limit": limit, "next_cursor": nxt}
+
+    if owner:                                  # a player's own view: always fresh
+        return await load()
+    key = repr(("plots", limit, cursor, sorted(flt.items(), key=lambda kv: kv[0])))
+    return await public_catalog.cached(db, key, load)
 
 @api_router.get("/plots/coords/{x}/{y}")
 async def get_plot_by_coords(x: int, y: int):
@@ -2919,7 +2955,7 @@ async def _legacy_cell(db, request, current_user):
     # B2B partner land-sale commission (credit the buyer's partner, if any)
     try:
         from b2b_partners import credit_land_sale
-        await credit_land_sale(db, current_user.id, _upd["from_real"])
+        await credit_land_sale(db, current_user.id, _upd["from_real"], ref=plot["id"])
     except Exception as _e:
         raise
 
@@ -2997,47 +3033,53 @@ async def get_business_types(lang: str = "ru"):
     return {"business_types": result}
 
 @api_router.get("/businesses")
-async def get_all_businesses():
-    """Get all businesses"""
-    # Trial Centers are virtual (no plot) and must never appear in the global
-    # map/business list — exclude them to avoid KeyError on `plot_id`.
-    businesses = await db.businesses.find({"is_trial": {"$ne": True}}, {"_id": 0}).to_list(10000)
-    
-    # Batch load all plots to avoid N+1 query
-    plot_ids = [b.get("plot_id") for b in businesses if b.get("plot_id")]
-    plots = await db.plots.find({"id": {"$in": plot_ids}}, {"_id": 0}).to_list(10000)
-    plots_map = {p["id"]: p for p in plots}
-    
-    result = []
-    for b in businesses:
-        plot = plots_map.get(b.get("plot_id"))
-        bt = BUSINESS_TYPES.get(b["business_type"], {})
-        income = calculate_business_income(
-            b["business_type"], 
-            b.get("level", 1), 
-            plot.get("zone", "outskirts") if plot else "outskirts",
-            len(b.get("connected_businesses", []))
-        )
-        result.append({
-            "id": b["id"],
-            "plot_id": b["plot_id"],
-            "owner": b["owner"],
-            "business_type": b["business_type"],
-            "business_name": bt.get("name", {}).get("en", "Unknown"),
-            "business_icon": bt.get("icon", "❓"),
-            "level": b.get("level", 1),
-            "xp": b.get("xp", 0),
-            "income": income,
-            "storage": b.get("storage", {}),
-            "connected_businesses": b.get("connected_businesses", []),
-            "is_active": b.get("is_active", True),
-            "building_progress": b.get("building_progress", 100),
-            "x": plot["x"] if plot else 0,
-            "y": plot["y"] if plot else 0,
-            "zone": plot.get("zone", "outskirts") if plot else "outskirts"
-        })
-    
-    return {"businesses": result}
+async def get_all_businesses(limit: int = public_catalog.DEFAULT_LIMIT, cursor: Optional[str] = None,
+                             owner: Optional[str] = None, business_type: Optional[str] = None):
+    """Businesses of the map — one page (ТЗ M19): ≤ 1000 rows, next page by `next_cursor`, public fields only
+    (no storage, money, device or operation fields). Filters: owner, business_type (indexed)."""
+    await public_catalog.ensure_indexes(db)
+    limit = public_catalog.page_limit(limit)
+    # Trial Centers are virtual (no plot) and must never appear in the global map/business list.
+    flt: Dict[str, Any] = {"is_trial": {"$ne": True}}
+    if owner:
+        flt["owner"] = str(owner)
+    if business_type:
+        flt["business_type"] = str(business_type)
+
+    async def load():
+        businesses, nxt = await public_catalog.page(db, "businesses", flt, public_catalog.BUSINESS_PROJECTION, limit, cursor)
+        plot_ids = [b.get("plot_id") for b in businesses if b.get("plot_id")]
+        plots_map = {p["id"]: p async for p in db.plots.find(
+            {"id": {"$in": plot_ids}}, public_catalog.PLOT_OF_BUSINESS_PROJECTION)} if plot_ids else {}
+        result = []
+        for b in businesses:
+            plot = plots_map.get(b.get("plot_id"))
+            bt = BUSINESS_TYPES.get(b.get("business_type"), {})
+            zone = plot.get("zone", "outskirts") if plot else "outskirts"
+            result.append({
+                "id": b["id"],
+                "plot_id": b.get("plot_id"),
+                "owner": b.get("owner"),
+                "business_type": b.get("business_type"),
+                "business_name": bt.get("name", {}).get("en", "Unknown"),
+                "business_icon": bt.get("icon", "❓"),
+                "level": b.get("level", 1),
+                "xp": b.get("xp", 0),
+                "income": calculate_business_income(b.get("business_type"), b.get("level", 1), zone,
+                                                    len(b.get("connected_businesses") or [])),
+                "connected_businesses": b.get("connected_businesses") or [],
+                "is_active": b.get("is_active", True),
+                "building_progress": b.get("building_progress", 100),
+                "x": plot.get("x", 0) if plot else 0,
+                "y": plot.get("y", 0) if plot else 0,
+                "zone": zone,
+            })
+        return {"businesses": result, "limit": limit, "next_cursor": nxt}
+
+    if owner:                                  # a player's own view: always fresh
+        return await load()
+    key = repr(("businesses", limit, cursor, business_type))
+    return await public_catalog.cached(db, key, load)
 
 @api_router.post("/businesses/build")
 async def build_business(request: BuildBusinessRequest, current_user: User = Depends(get_current_user)):
@@ -3151,7 +3193,7 @@ async def build_business(request: BuildBusinessRequest, current_user: User = Dep
     )
     try:
         import ledger as _ledger
-        await _ledger.record(db, "business_build", total_cost, real_ton=(_deb or {}).get("from_real"), user_id=current_user.id, ref=request.plot_id)
+        await _ledger.record(db, "business_build", total_cost, real_ton=(_deb or {}).get("from_real"), user_id=current_user.id, ref=request.plot_id, operation_id=business.id)
     except Exception:
         pass
     
@@ -3707,9 +3749,14 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
 
     
     # The seller eligibility rule may restrict proceeds to bonus. It never unlocks bonus as real.
+    # Owner's rule: a seller without a business or with a level-0 (free) one is paid on the bonus balance; the
+    # buyer's real part is then booked to the City treasury (C9). A level 1+ seller gets what the buyer paid with.
     import zero_business as _zb
+    from core.settlement import book_converted_real
     _seller_ids = {listing.get("seller_id"), listing.get("seller_user_id"), listing.get("seller_email"), listing.get("seller_wallet")}
-    bonus_only = await _zb.should_credit_bonus(db, _seller_ids)
+    platform_seller = listing.get("seller_id") in (market_maker.CITY_MARKET_ID, "BOT_ADMIN")
+    bonus_only = False if platform_seller else await _zb.seller_paid_in_bonus(db, _seller_ids)
+    fill_op = operation_id or str(uuid.uuid4())       # one primary posting per fill (ledger.record is idempotent)
     if operation_id:
         # Store the scoring policy with the trade. The settlement transaction supplies the actual real amount.
         import season as _season
@@ -3727,9 +3774,16 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
         moved = await db.users.update_one(buyer_filter, {"$inc": {f"resources.{listing['resource_type']}": amount}})
         if not moved.matched_count:
             raise HTTPException(409, "buyer_missing")
-        if split.proceeds:
+        if split.proceeds and not platform_seller:
             if not await credit_proceeds(db, seller_filter, split):
                 raise HTTPException(409, "seller_missing")
+    # Money no player receives is booked once: the City Market's net (L3) or the converted real part (C9).
+    _book_note = f"{amount} {listing.get('resource_type', '')}"
+    if platform_seller:
+        await book_converted_real(db, fill_op, buyer_id, split, reference=listing_id, note=_book_note,
+                                  kind="city_market_sale")
+    elif split.converted_real:
+        await book_converted_real(db, fill_op, buyer_id, split, reference=listing_id, note=_book_note)
     if _mkt_upd["from_bonus"]:
         await market_commit.mark_bonus(db, buyer_id, listing["resource_type"], amount)
     seller_receives, seller_tax = split.proceeds, split.fee
@@ -3853,10 +3907,10 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     # SOURCE business (the one whose resource is sold) — see apply_referral_tax_split.
     _seller_ref_doc = await db.users.find_one(seller_filter, {"_id": 0, "id": 1, "referrerId": 1, "username": 1})
     real_tax, referral_amount, referrer_id, ref_to_bonus = await apply_referral_tax_split(
-        _seller_ref_doc, _mkt_upd["from_real"], split.real_fee, listing.get("business_id"))
-    if real_tax and _seller_ref_doc:
+        _seller_ref_doc, _mkt_upd["from_real"], split.real_fee, listing.get("business_id"), force_bonus=bonus_only)
+    if real_tax and _seller_ref_doc and not bonus_only:   # a bonus-only sale creates no real partner income
         from b2b_partners import credit_yield
-        await credit_yield(db, _seller_ref_doc["id"], split.real, real_tax, buyer_id)
+        await credit_yield(db, _seller_ref_doc["id"], split.real, real_tax, buyer_id, ref=fill_op)
     admin_tax = round(real_tax + split.bonus_fee, 6)
     if referral_amount > 0 and referrer_id:
         # Track how much this seller contributed to their referrer (for the list UI).
@@ -3882,8 +3936,8 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
 
     try:
         import ledger as _ledger
-        await _ledger.record(db, "market_tax", admin_tax, real_ton=real_tax, user_id=buyer_id, ref=operation_id or listing_id,
-                             note=f"{amount} {listing.get('resource_type', '')}",
+        await _ledger.record(db, "market_tax", admin_tax, real_ton=real_tax, user_id=buyer_id, ref=fill_op,
+                             operation_id=fill_op, note=f"{amount} {listing.get('resource_type', '')}",
                              breakdown={"gross": total_cost, "funded_real": _mkt_upd["from_real"],
                                         "real_fee": split.real_fee, "bonus_fee": split.bonus_fee,
                                         "commission": referral_amount, "referrer": referrer_id,
@@ -3910,7 +3964,7 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
     # both email- and wallet-authenticated users).
     seller_net_after_credit = round(seller_receives - credit_total_deducted, 6)
     if not operation_id:
-        tx = market_commit.receipt(listing, buyer_id, buyer_wallet, amount, total_cost, _mkt_upd, split, str(uuid.uuid4()))
+        tx = market_commit.receipt(listing, buyer_id, buyer_wallet, amount, total_cost, _mkt_upd, split, fill_op)
         tx.update(credit_deducted=credit_total_deducted, seller_net_after_credit=seller_net_after_credit)
         if not listing.get("tutorial"):
             try:
@@ -3959,8 +4013,8 @@ async def _settle_market_purchase(listing: dict, buyer: dict, buyer_id: str, buy
             await _notify_after_commit(notify_sale,
                 db, seller_doc, city=False, buyer_name=buyer.get("username") or buyer.get("display_name"),
                 amount=amount, resource=listing["resource_type"], gross_ton=total_cost,
-                net_ton=seller_net_after_credit, credit_ton=credit_total_deducted,
-                payload={"received_city": round(seller_net_after_credit * 1000, 2),
+                net_ton=seller_net_after_credit, credit_ton=credit_total_deducted, to_bonus=split.paid_to == "bonus",
+                payload={"received_city": round(seller_net_after_credit * 1000, 2), "seller_paid_to": split.paid_to,
                          "credit_deducted_ton": credit_total_deducted,
                          "credit_deducted_city": round(credit_total_deducted * 1000, 2), "tax_ton": seller_tax},
             )
@@ -6297,6 +6351,10 @@ async def _buy_land(db, data, current_user):
     listing = await db.land_listings.find_one({"id": data.listing_id, "status": "active"}, {"_id": 0})
     
     if not listing:
+        # ТЗ H4: лот существует, но уже продан/в обработке у другого покупателя —
+        # это конфликт гонки (409), а не «не найдено». Несуществующий лот — 404.
+        if await db.land_listings.find_one({"id": data.listing_id}, {"_id": 1}):
+            raise HTTPException(status_code=409, detail="LISTING_SOLD")
         raise HTTPException(status_code=404, detail="Listing not found or no longer active")
     
     # Check if buyer is trying to buy their own listing (compare by user ID)
@@ -6952,13 +7010,16 @@ async def _resolve_referral_source_to_bonus(source_business_id):
     return (src_level is None) or (src_level <= 0)
 
 
-async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_business_id=None):
+async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_business_id=None, *, force_bonus=False):
     """If the seller has a referrer, divert 5% of the trade total (capped to the
     collected tax) to the referrer. The DESTINATION depends on the level of the
     seller's (referral's) SOURCE business (see _resolve_referral_source_to_bonus):
       • level 0 / no business → referrer's BONUS balance (bonus_balance)
       • level >= 1            → referrer's REAL balance (balance_ton)
-    The same rule applies to B2B partner referrers.
+    The same rule applies to B2B partner referrers. `force_bonus` — the sale itself paid the seller in bonus
+    (zero_business.seller_paid_in_bonus: no business or a level-0 one): the referrer's cut is bonus too.
+    A cut paid on the BONUS balance is a bonus credit, not real taken from the tax: the platform keeps the whole
+    real tax (admin_tax = seller_tax) so every real unit the buyer paid stays posted (8.1).
     Returns (admin_tax, referral_amount, referrer_id, to_bonus)."""
     db = _trade_db()
     try:
@@ -6972,7 +7033,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
         if not referrer_id or seller_tax <= 0:
             return seller_tax, 0.0, None, False
 
-        to_bonus = await _resolve_referral_source_to_bonus(source_business_id)
+        to_bonus = force_bonus or await _resolve_referral_source_to_bonus(source_business_id)
         balance_field = "bonus_balance" if to_bonus else "balance_ton"
         # Real earnings keep feeding the historical counter; bonus earnings are
         # tracked separately so the two never get mixed up in stats/UI.
@@ -7003,7 +7064,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
             )
             if upd.matched_count == 0:
                 return seller_tax, 0.0, None, False
-            return round(seller_tax - partner_amount, 6), partner_amount, referrer_id, to_bonus
+            return (seller_tax if to_bonus else round(seller_tax - partner_amount, 6)), partner_amount, referrer_id, to_bonus
         referral_amount = round(min(total_cost * REFERRAL_RATE, seller_tax), 6)
         if referral_amount <= 0:
             return seller_tax, 0.0, None, False
@@ -7014,7 +7075,7 @@ async def apply_referral_tax_split(seller_doc, total_cost, seller_tax, source_bu
         if upd.matched_count == 0:
             # Referrer no longer exists → the whole tax goes to the admin treasury.
             return seller_tax, 0.0, None, False
-        admin_tax = round(seller_tax - referral_amount, 6)
+        admin_tax = seller_tax if to_bonus else round(seller_tax - referral_amount, 6)
         return admin_tax, referral_amount, referrer_id, to_bonus
     except Exception as e:
         if atomic.active():
@@ -7741,7 +7802,13 @@ async def get_dev_notice(lang: str = "ru"):
 
 @api_router.get("/economy/config")
 async def get_economy_config():
-    """Get full economy configuration for frontend"""
+    """Get full economy configuration for frontend.
+
+    ТЗ M10: only sinks that really work are published. The warehouse spoilage is the live rule of
+    warehouse_spoilage.py (admin «Порча склада»), not the old MIDNIGHT_DECAY_RATE constant;
+    there is no daily maintenance charge in the game, so no maintenance table is published."""
+    import warehouse_spoilage as _ws
+    _spoil = await _ws.get_settings(db)
     return {
         "businesses": {
             biz_type: {
@@ -7762,9 +7829,10 @@ async def get_economy_config():
         "tier_taxes": TIER_TAXES,
         "turnover_tax": TURNOVER_TAX_RATE,
         "patron_tax": PATRON_TAX_RATE,
-        "maintenance_costs": MAINTENANCE_COSTS,
         "warehouse": WAREHOUSE_CONFIG,
-        "midnight_decay_rate": MIDNIGHT_DECAY_RATE,
+        "midnight_decay_rate": round(float(_spoil["in_pct"]) / 100.0, 6),
+        "warehouse_spoilage": {k: _spoil[k] for k in ("enabled", "in_pct", "over_pct", "min_units",
+                                                      "hour_msk", "minute_msk")},
         "npc_price_floor": NPC_PRICE_FLOOR,
         "npc_price_ceiling": NPC_PRICE_CEILING,
         "monopoly_threshold": MONOPOLY_THRESHOLD,
@@ -9988,12 +10056,11 @@ class UserResourcesUpdate(BaseModel):
 
 @admin_router.post("/users/{user_id}/resources")
 async def update_user_resources(user_id: str, data: UserResourcesUpdate, admin: User = Depends(get_admin_user)):
-    """Update user resources"""
-    await db.users.update_one(
-        {"id": user_id},
-        {"$set": {"resources": data.resources, "resources_updated_at": datetime.now(timezone.utc).isoformat()}}
-    )
-    return {"status": "success"}
+    """Retired (ТЗ M3): an absolute ``$set`` of the warehouse erased concurrent ticks and
+    bypassed 2FA, the journal and the second admin. Resource changes go through
+    ``POST /admin/adjustments/{player_id}`` (core.adjustments: ``$inc`` delta with guard,
+    before/delta/after journal, operator + approver). Nothing is changed here."""
+    raise HTTPException(410, "use_admin_adjustment")
 
 from core import promo_codes
 from core.promo_codes import PromoCreateRequest, PromoFundingRequest
@@ -13306,7 +13373,8 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     if _ab_field == "balance_ton":                        # the state's purchase = real money paid out
         try:
             import ledger as _ledger
-            await _ledger.record(db, "state_purchase", seller_receives, user_id=listing.get("seller_id") or listing.get("seller_user_id"), ref=listing.get("id"), note=f"{amount} {resource_type} ({'Городской рынок' if city_market else 'выкуп администрацией'})")
+            await _ledger.record(db, "state_purchase", seller_receives, user_id=listing.get("seller_id") or listing.get("seller_user_id"), ref=listing.get("id"),
+                                 operation_id=f"{listing.get('id')}:{listing.get('amount')}:{amount}", note=f"{amount} {resource_type} ({'Городской рынок' if city_market else 'выкуп администрацией'})")
         except Exception:
             if atomic.active():
                 raise
@@ -13422,6 +13490,7 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
         "is_admin_buyout": not city_market,
         "is_city_market": city_market,
         "to_balance": "bonus" if _ab_field == "bonus_balance" else "real",
+        "seller_paid_to": allocation.paid_to,
         "admin_nick": buyer_nick,
         "admin_executor": admin_name,
         "status": "completed",
@@ -15131,7 +15200,7 @@ async def _repay_credit(db, credit_id, amount, current_user):
     _to_platform = pay_amount - (interest_part if (credit.get("lender_type") == "bank" and credit.get("lender_id")) else 0.0)
     try:
         import ledger as _ledger
-        await _ledger.record(db, "credit_repaid", _to_platform, user_id=user.get("id"), ref=credit_id)
+        await _ledger.record(db, "credit_repaid", _to_platform, user_id=user.get("id"), ref=credit_id, operation_id=repay_tx["id"])
     except Exception:
         if atomic.active():
             raise
@@ -16130,6 +16199,21 @@ async def deliveries_speedup(shipment_id: str, current_user: User = Depends(get_
         raise _delivery_err(e)
 
 
+class DeliveryContractBusinesses(BaseModel):
+    business_ids: List[str] = []
+
+
+@api_router.put("/deliveries/contracts/{contract_id}/businesses")
+async def deliveries_bind_contract(contract_id: str, body: DeliveryContractBusinesses,
+                                   current_user: User = Depends(get_current_user)):
+    """ТЗ L5: the buyer names the businesses a delivery contract feeds (empty — automatic order)."""
+    import deliveries as _dl
+    try:
+        return await _dl.bind_contract(db, current_user.id, contract_id, body.business_ids)
+    except _dl.DeliveryError as e:
+        raise _delivery_err(e)
+
+
 # ───────────── Окупаемость при идеальных условиях (backend/payback.py) ─────────────
 @api_router.get("/payback/business/{business_id}")
 async def payback_of_my_business(business_id: str, current_user: User = Depends(get_current_user)):
@@ -16498,8 +16582,13 @@ async def _willy_seed_on_start():
 
 async def _willy_seed_bg():
     try:
-        from willy.seed import seed as _willy_seed
-        n = await _willy_seed(db)
+        from willy.seed import refresh as _willy_refresh
+        # under the cross-worker lease; remembers the recipe version the answers quote (M12/M14)
+        _rv = recipe_versions._loaded[1] if recipe_versions._loaded and recipe_versions._loaded[0] == db.name else None
+        n = await _willy_refresh(db, _rv, wait=180)
+        if n is None:
+            logger.info("🤖 Willy GRAM: another worker is seeding the answers")
+            n = 0
         if n:
             logger.info(f"🤖 Willy GRAM: {n} answer(s) seeded/refreshed")
         from willy import index as _wi
@@ -17287,22 +17376,45 @@ async def _migrate_dedupe_plots() -> dict:
         keep, drops = docs[0], docs[1:]
         for d in drops:
             price = float(d.get("price_ton") or 0)
+            u = None
             if price > 0 and d.get("owner"):
                 owner_keys = await resolve_owner_keys(db, d["owner"])
                 u = await db.users.find_one(
                     {"$or": [{"id": k} for k in owner_keys]
                             + [{"email": k} for k in owner_keys]
                             + [{"wallet_address": k} for k in owner_keys]},
-                    {"_id": 1},
+                    {"_id": 1, "id": 1},
                 )
+
+            import ledger
+
+            async def _drop(session, d=d, u=u, price=price):
+                # The refund is a platform payout: one ledger posting per duplicate plot (idempotent by plot id),
+                # committed together with the refund and the removal. A repeated start pays nothing twice.
+                paid = False
                 if u:
-                    await db.users.update_one({"_id": u["_id"]}, {"$inc": {"balance_ton": price}})
-                    refunded += 1
-            if d.get("business_id"):
-                r = await db.businesses.delete_one({"id": d["business_id"]})
-                businesses_deleted += r.deleted_count
-            r2 = await db.plots.delete_one({"id": d["id"]})
-            plots_deleted += r2.deleted_count
+                    paid = await ledger.record(db, "plot_refund", price, user_id=u.get("id"), ref=d["id"],
+                                               operation_id="plot-dedupe:" + str(d["id"]), session=session,
+                                               note="Возврат за дублированный участок")
+                    if paid:
+                        await db.users.update_one({"_id": u["_id"]}, {"$inc": {"balance_ton": price}}, session=session)
+                biz = 0
+                if d.get("business_id"):
+                    biz = (await db.businesses.delete_one({"id": d["business_id"]}, session=session)).deleted_count
+                gone = (await db.plots.delete_one({"id": d["id"]}, session=session)).deleted_count
+                return paid, biz, gone
+
+            from core import wallet as _wallet
+            paid, biz, gone = await _wallet.transact(db, _drop)
+            if paid:
+                refunded += 1
+                try:
+                    from b2b_partners import reverse_earnings
+                    await reverse_earnings(db, ref=d["id"], reason="plot_refund")
+                except Exception as _rv:
+                    logger.warning("[plot-dedupe] partner reversal failed for %s: %s", d.get("id"), _rv)
+            businesses_deleted += biz
+            plots_deleted += gone
         logger.warning(
             "[plot-dedupe] kept %s at (%s,%s,%s); dropped %s duplicates",
             keep.get("id"), group["_id"].get("island_id"),

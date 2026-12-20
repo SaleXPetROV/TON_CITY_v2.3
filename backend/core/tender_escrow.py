@@ -230,7 +230,7 @@ async def platform_fee(cmd, payer, units, kind):
         "_id": record_id, "id": record_id, "kind": kind, "dir": "in", "ton": amount, "real_ton": amount,
         "user_id": payer, "ref": cmd.reference_id, "note": "", "external": False,
         "day": when.astimezone(timezone(timedelta(hours=3))).date().isoformat(),
-        "created_at": when.isoformat(), "operation_id": cmd.id,
+        "created_at": when.isoformat(), "operation_id": cmd.id, "asset": "real",
     }
     await cmd.db.platform_ledger.insert_one(dict(entry), session=cmd.session)
     return record_id
@@ -356,7 +356,25 @@ async def clear_delivery(db, expected, now):
         fee = gross - net
         require(await db.users.update_one({"_id": seller["_id"], "resources."+res: {"$gte": qty}},
             {"$inc": {"resources."+res: -qty}}, session=cmd.session))
-        if net:
+        # Owner's rule (zero_business.seller_paid_in_bonus): a seller without a business or with a level-0 one is
+        # paid in bonus; the customer's real goes to the City treasury, posted.
+        import zero_business as _zb
+        _seller_ids = _zb.user_identifiers(seller)
+        to_bonus = await _zb.seller_paid_in_bonus(db, _seller_ids)
+        if net and to_bonus:
+            from core.settlement import PLATFORM_ACCOUNT
+            import ledger
+            await cmd.move("real", wallet.user(buyer["id"]), PLATFORM_ACCOUNT, net)
+            if seller.get("bonus_balance") is None:
+                await db.users.update_one({"_id": seller["_id"], "bonus_balance": None}, {"$set": {"bonus_balance": 0}},
+                                          session=cmd.session)
+            require(await db.users.update_one({"_id": seller["_id"]},
+                                              {"$inc": {"bonus_balance": float(grams(net))}}, session=cmd.session))
+            await _zb.note_lease_bonus(db, _seller_ids, float(grams(net)), session=cmd.session)
+            await ledger.record(db, "bonus_settlement_real", float(grams(net)), user_id=buyer["id"],
+                                ref=f"{cmd.id}:bonus_settlement_real", operation_id=cmd.id, session=cmd.session,
+                                note=f"tender {cid}", breakdown={"account": PLATFORM_ACCOUNT, "contract_id": cid})
+        elif net:
             await cmd.move("real", wallet.user(buyer["id"]), wallet.user(seller["id"]), net)
         await platform_fee(cmd, buyer["id"], fee, "tender_tax")
         shipment = await deliveries.dispatch(db, c, qty, now, session=cmd.session, notify=False)
@@ -383,8 +401,10 @@ async def clear_delivery(db, expected, now):
                 "tier": c.get("tier"), "buyer_id": buyer["id"], "seller_id": seller["id"],
                 "buyer_username": c.get("buyer_username"), "seller_username": c.get("seller_username"),
                 "created_at": now.isoformat(), "status": "completed",
-                **({"tax": float(grams(fee))} if role == "seller" else {}),
+                **({"tax": float(grams(fee)), "seller_paid_to": "bonus" if to_bonus else "real"}
+                   if role == "seller" else {}),
             }, session=cmd.session)
-        return {"gross_city": city(gross), "net_city": city(net), "shipment_id": (shipment or {}).get("id")}
+        return {"gross_city": city(gross), "net_city": city(net), "shipment_id": (shipment or {}).get("id"),
+                "seller_paid_to": "bonus" if to_bonus else "real"}
 
     return await command(db, "tender-delivery", cid, "system:tender", [cid, str(last)], deliver, suffix=str(last))

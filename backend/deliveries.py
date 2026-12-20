@@ -44,10 +44,12 @@ DEFAULTS: Dict[str, Any] = {
     "blackout_slowdown": 1.5,    # …a dark tile takes this many times longer; the truck keeps driving
     "others_on_map": 60,         # how many trucks of other players a map shows at most
     "auto_shift": True,
+    "gate_spoilage": True,       # goods waiting at the gate spoil like the warehouse overflow (warehouse_spoilage.over_pct)
+    "gate_max_days": 14,         # …and are written off after this many days at the gate (UTC timestamps, player online or not)
 }
 NUM = {"min_per_tile": (0.1, 60), "min_minutes": (0, 1440), "max_minutes": (1, 2880), "speedup_city_per_min": (0, 100000),
-       "speedup_min_fee": (0, 1000000), "others_on_map": (0, 500), "blackout_slowdown": (1, 5)}
-BOOL = ("enabled", "speedup_enabled", "blackout_delays", "auto_shift")
+       "speedup_min_fee": (0, 1000000), "others_on_map": (0, 500), "blackout_slowdown": (1, 5), "gate_max_days": (1, 90)}
+BOOL = ("enabled", "speedup_enabled", "blackout_delays", "auto_shift", "gate_spoilage")
 OPEN = ("in_transit", "waiting_room")
 
 T = {
@@ -70,6 +72,39 @@ T = {
                "ja": "@{seller} からの{res} {qty} 個が倉庫に入りません。空きを作れば自動で荷下ろしされます。",
                "ko": "@{seller}의 {res} {qty}개가 창고에 들어가지 않습니다. 공간을 비우면 자동으로 하역됩니다.",
                "id": "{qty} {res} dari @{seller} tidak muat di gudang. Kosongkan tempat — akan dibongkar sendiri."},
+    "rule": {"ru": " У ворот груз портится как излишек склада (−{pct}% в сутки) и через {days} дн. списывается.",
+             "en": " At the gate the cargo spoils like warehouse overflow (−{pct}% a day) and is written off after {days} days.",
+             "es": " En la puerta la carga se estropea como el excedente del almacén (−{pct}% al día) y se da de baja a los {days} días.",
+             "zh": " 门口的货物会像仓库溢出部分一样变质（每天 −{pct}%），{days} 天后报废。",
+             "fr": " Au portail, la cargaison se gâte comme le surplus de l’entrepôt (−{pct}% par jour) et est perdue après {days} jours.",
+             "de": " Am Tor verdirbt die Ladung wie der Lagerüberschuss (−{pct}% pro Tag) und wird nach {days} Tagen abgeschrieben.",
+             "ja": " 門の荷物は倉庫の超過分と同じく劣化し（1日 −{pct}%）、{days} 日後に廃棄されます。",
+             "ko": " 문 앞의 화물은 창고 초과분처럼 상합니다(하루 −{pct}%). {days}일 후 폐기됩니다.",
+             "id": " Di gerbang muatan rusak seperti kelebihan gudang (−{pct}% per hari) dan dihapus setelah {days} hari."},
+    "spoil_t": {"ru": "📦 Груз у ворот портится", "en": "📦 Cargo at the gate is spoiling", "es": "📦 La carga en la puerta se estropea",
+                "zh": "📦 门口的货物正在变质", "fr": "📦 La cargaison au portail se gâte", "de": "📦 Ladung am Tor verdirbt",
+                "ja": "📦 門の荷物が劣化しています", "ko": "📦 문 앞 화물이 상하고 있습니다", "id": "📦 Muatan di gerbang rusak"},
+    "spoil_m": {"ru": "Испортилось {qty} {res} от @{seller}. Освободите место на складе, чтобы груз разгрузился.",
+                "en": "{qty} {res} from @{seller} spoiled. Free some warehouse room so the cargo can unload.",
+                "es": "Se estropearon {qty} {res} de @{seller}. Libera espacio en el almacén para descargar.",
+                "zh": "来自 @{seller} 的 {qty} 个{res}已变质。请腾出仓库空间以便卸货。",
+                "fr": "{qty} {res} de @{seller} se sont gâtés. Libérez de la place pour décharger.",
+                "de": "{qty} {res} von @{seller} sind verdorben. Mach Platz im Lager, damit entladen wird.",
+                "ja": "@{seller} からの{res} {qty} 個が劣化しました。倉庫に空きを作ってください。",
+                "ko": "@{seller}의 {res} {qty}개가 상했습니다. 하역하려면 창고 공간을 비우세요.",
+                "id": "{qty} {res} dari @{seller} rusak. Kosongkan gudang agar muatan dibongkar."},
+    "gone_t": {"ru": "📦 Груз у ворот списан", "en": "📦 Cargo at the gate written off", "es": "📦 Carga en la puerta dada de baja",
+               "zh": "📦 门口的货物已报废", "fr": "📦 Cargaison au portail perdue", "de": "📦 Ladung am Tor abgeschrieben",
+               "ja": "📦 門の荷物が廃棄されました", "ko": "📦 문 앞 화물이 폐기되었습니다", "id": "📦 Muatan di gerbang dihapus"},
+    "gone_m": {"ru": "{qty} {res} от @{seller} пролежали у ворот слишком долго и списаны.",
+               "en": "{qty} {res} from @{seller} waited at the gate too long and were written off.",
+               "es": "{qty} {res} de @{seller} esperaron demasiado en la puerta y se dieron de baja.",
+               "zh": "来自 @{seller} 的 {qty} 个{res}在门口停留过久，已报废。",
+               "fr": "{qty} {res} de @{seller} ont attendu trop longtemps au portail et sont perdus.",
+               "de": "{qty} {res} von @{seller} warteten zu lange am Tor und wurden abgeschrieben.",
+               "ja": "@{seller} からの{res} {qty} 個は門で長く待ちすぎたため廃棄されました。",
+               "ko": "@{seller}의 {res} {qty}개가 문 앞에 너무 오래 있어 폐기되었습니다.",
+               "id": "{qty} {res} dari @{seller} terlalu lama di gerbang dan dihapus."},
     "open": {"ru": "Контракты", "en": "Contracts", "es": "Contratos", "zh": "合同", "fr": "Contrats", "de": "Verträge", "ja": "契約",
              "ko": "계약", "id": "Kontrak"},
 }
@@ -138,7 +173,7 @@ async def save_settings(db, body: Dict[str, Any]) -> Dict[str, Any]:
             v = float(body[k])
             if not lo <= v <= hi:
                 raise ValueError(k)
-            s[k] = int(v) if k in ("min_minutes", "max_minutes", "others_on_map") else v
+            s[k] = int(v) if k in ("min_minutes", "max_minutes", "others_on_map", "gate_max_days") else v
     for k in BOOL:
         if k in body:
             s[k] = bool(body[k])
@@ -400,15 +435,18 @@ async def _ws(sh: Dict[str, Any], kind: str) -> None:
         pass
 
 
-async def _notify(db, sh: Dict[str, Any], kt: str, km: str, qty: float, priority: str = "info") -> None:
+async def _notify(db, sh: Dict[str, Any], kt: str, km: str, qty: float, priority: str = "info",
+                  extra: Optional[Tuple[str, Dict[str, Any]]] = None) -> None:
     try:
         u = await db.users.find_one({"id": sh["buyer_id"]}, {"_id": 0})
         if not u:
             return
         lang = _lang(u)
         from core.notify import notify_user
-        await notify_user(db, u, title=tr(kt, lang), message=tr(km, lang, qty=int(round(qty)), res=res_name(sh["resource"], lang),
-                                                                  seller=sh.get("seller_name") or "—"),
+        message = tr(km, lang, qty=int(round(qty)), res=res_name(sh["resource"], lang), seller=sh.get("seller_name") or "—")
+        if extra:
+            message += tr(extra[0], lang, **extra[1])
+        await notify_user(db, u, title=tr(kt, lang), message=message,
                           type_key="delivery", priority=priority,
                           payload={"shipment_id": sh["id"], "open_path": "/trading?tab=operations", "open_label": tr("open", lang)},
                           pretranslated=True, telegram=False)
@@ -416,30 +454,117 @@ async def _notify(db, sh: Dict[str, Any], kt: str, km: str, qty: float, priority
         logger.debug(f"delivery notify: {e}")
 
 
+def _left_filter(sh: Dict[str, Any]) -> Dict[str, Any]:
+    """Compare-and-set on the cargo left as it was read (legacy shipments have no qty_left)."""
+    return {"qty_left": sh["qty_left"]} if "qty_left" in sh else {"qty_left": {"$exists": False}}
+
+
 async def _unload(db, sh: Dict[str, Any], now: datetime) -> str:
-    """Put what fits into the buyer's warehouse; the rest waits at the gate."""
-    from core import warehouse as wh
+    """Put what fits into the buyer's warehouse; the rest waits at the gate.
+
+    ТЗ L4: idempotent and atomic. The shipment's qty_left is compare-and-set against the value read and the
+    warehouse $inc happens in the SAME transaction, so a speed-up racing the tick (or a repeated call)
+    unloads the cargo once; a loser of the race only reports the shipment's current status."""
+    from core import atomic, warehouse as wh
     buyer = await db.users.find_one({"id": sh["buyer_id"]}, {"_id": 0})
     if not buyer:
-        await db.shipments.update_one({"id": sh["id"]}, {"$set": {"status": "lost", "closed_at": _iso(now)}})
+        await db.shipments.update_one({"id": sh["id"], "status": {"$in": list(OPEN)}},
+                                      {"$set": {"status": "lost", "closed_at": _iso(now)}})
         return "lost"
     left = float(sh.get("qty_left", sh["qty"]))
     room = max(0.0, float(await wh.room_for(db, buyer, sh["resource"])))
     put = min(left, math.floor(room) if room < left else left)
-    if put > 0:
-        await db.users.update_one({"id": sh["buyer_id"]}, {"$inc": {f"resources.{sh['resource']}": put}})
     rest = round(left - put, 6)
-    if rest <= 1e-9:
-        await db.shipments.update_one({"id": sh["id"]}, {"$set": {"status": "delivered", "qty_left": 0, "delivered_at": _iso(now)}})
+    delivered = rest <= 1e-9
+    patch = {"status": "delivered", "qty_left": 0, "delivered_at": _iso(now)} if delivered else \
+        {"status": "waiting_room", "qty_left": rest, "waiting_since": sh.get("waiting_since") or _iso(now)}
+
+    async def work(store):
+        moved = await store.shipments.update_one(
+            {"id": sh["id"], "status": {"$in": list(OPEN)}, **_left_filter(sh)},
+            {"$set": patch, "$inc": {"unloads": 1}})
+        if not moved.modified_count:
+            return False
+        if put > 0:
+            await store.users.update_one({"id": sh["buyer_id"]}, {"$inc": {f"resources.{sh['resource']}": put}})
+            await store.resource_transactions.insert_one({
+                "_id": f"unload:{sh['id']}:{left:g}", "type": "delivery_unload", "user_id": sh["buyer_id"],
+                "shipment_id": sh["id"], "resource_type": sh["resource"], "amount": put, "created_at": _iso(now)})
+        return True
+
+    if not await atomic.run(db, work):
+        cur = await db.shipments.find_one({"id": sh["id"]}, {"_id": 0, "status": 1})
+        return (cur or {}).get("status") or "lost"
+    if delivered:
         await _notify(db, sh, "arr_t", "arr_m", sh["qty"])
         await _ws(sh, "shipment_arrived")
         return "delivered"
-    first_wait = sh.get("status") != "waiting_room"
-    await db.shipments.update_one({"id": sh["id"]}, {"$set": {"status": "waiting_room", "qty_left": rest, "waiting_since": sh.get("waiting_since") or _iso(now)}})
-    if first_wait:
-        await _notify(db, sh, "room_t", "room_m", rest, priority="warning")
+    if sh.get("status") != "waiting_room":
+        s = await get_settings(db)
+        extra = None
+        if s.get("gate_spoilage"):
+            import warehouse_spoilage
+            pct = (await warehouse_spoilage.get_settings(db)).get("over_pct")
+            extra = ("rule", {"pct": f"{float(pct):g}", "days": int(s.get("gate_max_days") or 14)})
+        await _notify(db, sh, "room_t", "room_m", rest, priority="warning", extra=extra)
         await _ws(sh, "shipment_waiting")
     return "waiting_room"
+
+
+async def _age_gate(db, sh: Dict[str, Any], now: datetime, s: Dict[str, Any]) -> Dict[str, Any]:
+    """ТЗ L4: cargo waiting at the gate is not a free endless warehouse. By UTC timestamps (the player may be
+    offline): every whole day at the gate it loses the warehouse OVERFLOW share (warehouse_spoilage.over_pct,
+    at least min_units, whole units; tier-3 and tutorial goods don't spoil — the same rule as the warehouse),
+    and after gate_max_days it is written off. Every loss is journalled (resource_transactions). Returns the
+    shipment as it is now."""
+    if not s.get("gate_spoilage") or sh.get("status") != "waiting_room":
+        return sh
+    since = _dt(sh.get("waiting_since"))
+    if not since:
+        return sh
+    left = float(sh.get("qty_left", sh["qty"]) or 0)
+    res = sh["resource"]
+    max_days = int(s.get("gate_max_days") or 14)
+    if now - since >= timedelta(days=max_days):
+        patch = {"status": "expired", "qty_left": 0, "closed_at": _iso(now), "expired_qty": left}
+        moved = await db.shipments.update_one({"id": sh["id"], "status": "waiting_room", **_left_filter(sh)}, {"$set": patch})
+        if moved.modified_count:
+            if left > 0:
+                await db.resource_transactions.insert_one({
+                    "_id": f"gate_expired:{sh['id']}", "type": "gate_expired", "user_id": sh["buyer_id"],
+                    "shipment_id": sh["id"], "resource_type": res, "amount": -left, "created_at": _iso(now)})
+            await _notify(db, sh, "gone_t", "gone_m", left, priority="warning")
+            return {**sh, **patch}
+        return await db.shipments.find_one({"id": sh["id"]}, {"_id": 0}) or sh
+    aged = _dt(sh.get("gate_aged_at")) or since
+    days = int((now - aged).total_seconds() // 86400)
+    if days < 1 or left <= 0:
+        return sh
+    from business_config import RESOURCE_TYPES
+    import warehouse_spoilage
+    cfg = await warehouse_spoilage.get_settings(db)
+    spoils = not str(res).endswith("_tutorial") and int((RESOURCE_TYPES.get(res) or {}).get("tier", 1) or 1) < 3
+    rest = left
+    if spoils:
+        for _ in range(days):
+            loss = max(float(cfg.get("min_units") or 0), math.floor(rest * float(cfg.get("over_pct") or 0) / 100.0 + 1e-9))
+            rest = max(0.0, rest - min(rest, float(math.floor(loss + 1e-9))))
+    lost = round(left - rest, 6)
+    patch = {"gate_aged_at": _iso(aged + timedelta(days=days)), "qty_left": round(rest, 6)}
+    if rest <= 1e-9:
+        patch.update(status="expired", qty_left=0, closed_at=_iso(now))
+    moved = await db.shipments.update_one(
+        {"id": sh["id"], "status": "waiting_room", **_left_filter(sh), "gate_aged_at": sh.get("gate_aged_at")},
+        {"$set": patch, "$inc": {"gate_spoiled": lost}})
+    if not moved.modified_count:
+        return await db.shipments.find_one({"id": sh["id"]}, {"_id": 0}) or sh
+    if lost > 0:
+        await db.resource_transactions.insert_one({
+            "_id": f"gate_spoilage:{sh['id']}:{patch['gate_aged_at']}", "type": "gate_spoilage",
+            "user_id": sh["buyer_id"], "shipment_id": sh["id"], "resource_type": res, "amount": -lost,
+            "created_at": _iso(now)})
+        await _notify(db, sh, "spoil_t", "spoil_m", lost, priority="warning")
+    return {**sh, **patch}
 
 
 async def _dark_districts(db) -> set:
@@ -509,6 +634,10 @@ async def tick(db, now: Optional[datetime] = None) -> Dict[str, int]:
             out["arrived" if r == "delivered" else "waiting"] += 1
     async for sh in db.shipments.find({"status": "waiting_room"}, {"_id": 0}).limit(500):
         if sh["id"] in done:
+            continue
+        sh = await _age_gate(db, sh, now, s)
+        if sh.get("status") != "waiting_room":
+            out["expired"] = out.get("expired", 0) + 1
             continue
         r = await _unload(db, sh, now)
         if r == "delivered":
@@ -621,26 +750,91 @@ async def map_data(db, user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return {"mine": mine, "others": others, "server_now": _iso(now)}
 
 
+def allocate_feed(contracts: List[Dict[str, Any]], businesses: List[Dict[str, Any]], need_of) -> Dict[str, Dict[str, float]]:
+    """ТЗ L5: which businesses an owner's active delivery contracts really feed, and from which contract.
+
+    Each contract's daily amount is reserved ONCE: a business is fed only when its whole daily need can be
+    reserved from what is left of the contracts; the reserve is then taken away from the others. A contract
+    with an explicit ``business_ids`` list serves only those businesses (they are served first); a contract
+    without the list serves the owner's businesses in a fixed order (by id) until its amount runs out.
+    Pure and deterministic. Returns {business_id: {contract_id: reserved per day}}."""
+    left = {c["id"]: float(c.get("daily_amount") or 0) for c in contracts}
+    named = {bid for c in contracts for bid in (c.get("business_ids") or [])}
+    order = sorted(businesses, key=lambda b: (b["id"] not in named, str(b["id"])))
+    fed: Dict[str, Dict[str, float]] = {}
+    for b in order:
+        need = {r: float(v) for r, v in (need_of(b) or {}).items() if float(v or 0) > 0}
+        if not need:
+            continue
+        plan: Dict[str, float] = {}
+        for res, qty in need.items():
+            pool = [c for c in contracts if c.get("resource_type") == res
+                    and (not c.get("business_ids") or b["id"] in c["business_ids"])]
+            pool.sort(key=lambda c: (not c.get("business_ids"), str(c["id"])))
+            want = qty
+            for c in pool:
+                take = min(want, left[c["id"]] - plan.get(c["id"], 0.0))
+                if take > 1e-9:
+                    plan[c["id"]] = plan.get(c["id"], 0.0) + take
+                    want -= take
+                if want <= 1e-9:
+                    break
+            if want > 1e-9:
+                plan = {}
+                break
+        if plan:
+            for cid, qty in plan.items():
+                left[cid] -= qty
+            fed[b["id"]] = plan
+    return fed
+
+
 async def contract_fed_business_ids(db) -> set:
-    """Businesses whose every input is covered by the owner's active contracts — they run shifts by themselves."""
+    """Businesses whose every input is reserved from the owner's active contracts — they run shifts by themselves.
+    One contract feeds only as many businesses as its daily amount covers (allocate_feed)."""
     s = await get_settings(db)
     if not s.get("auto_shift"):
         return set()
-    per: Dict[str, Dict[str, float]] = {}
-    async for c in db.tender_contracts.find({"status": "ACTIVE"}, {"_id": 0, "buyer_id": 1, "resource_type": 1, "daily_amount": 1}):
-        per.setdefault(c["buyer_id"], {}).setdefault(c["resource_type"], 0.0)
-        per[c["buyer_id"]][c["resource_type"]] += float(c.get("daily_amount") or 0)
+    per: Dict[str, List[Dict[str, Any]]] = {}
+    async for c in db.tender_contracts.find({"status": "ACTIVE"}, {"_id": 0, "id": 1, "buyer_id": 1, "resource_type": 1,
+                                                                   "daily_amount": 1, "business_ids": 1}):
+        per.setdefault(c["buyer_id"], []).append(c)
     if not per:
         return set()
     from business_config import BUSINESS_KEY_MAP, get_consumption_breakdown
-    out = set()
-    async for b in db.businesses.find({"owner": {"$in": list(per)}}, {"_id": 0, "id": 1, "owner": 1, "business_type": 1, "level": 1}):
+
+    def need_of(b):
         t = BUSINESS_KEY_MAP.get(b.get("business_type"), b.get("business_type"))
-        need = {r: float(v) for r, v in (get_consumption_breakdown(t, int(b.get("level") or 1)) or {}).items() if float(v) > 0}
-        have = per.get(b["owner"], {})
-        if need and all(have.get(r, 0) + 1e-9 >= d for r, d in need.items()):
-            out.add(b["id"])
+        return get_consumption_breakdown(t, int(b.get("level") or 1)) or {}
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    async for b in db.businesses.find({"owner": {"$in": list(per)}}, {"_id": 0, "id": 1, "owner": 1, "business_type": 1, "level": 1}):
+        groups.setdefault(b["owner"], []).append(b)
+    out = set()
+    for owner, group in groups.items():
+        out |= set(allocate_feed(per.get(owner, []), group, need_of))
     return out
+
+
+async def bind_contract(db, uid: str, contract_id: str, business_ids: List[str]) -> Dict[str, Any]:
+    """The buyer chooses which of his businesses a delivery contract feeds (empty list — automatic order)."""
+    c = await db.tender_contracts.find_one({"id": contract_id, "buyer_id": uid}, {"_id": 0, "id": 1, "resource_type": 1})
+    if not c:
+        raise DeliveryError("not_found")
+    ids = sorted({str(x) for x in (business_ids or [])})[:50]
+    if ids:
+        from business_config import BUSINESS_KEY_MAP, get_consumption_breakdown
+        own = [b async for b in db.businesses.find({"id": {"$in": ids}, "owner": uid},
+                                                   {"_id": 0, "id": 1, "business_type": 1, "level": 1})]
+        if len(own) != len(ids):
+            raise DeliveryError("not_found")
+        res = c.get("resource_type")
+        for b in own:
+            t = BUSINESS_KEY_MAP.get(b.get("business_type"), b.get("business_type"))
+            if float((get_consumption_breakdown(t, int(b.get("level") or 1)) or {}).get(res, 0) or 0) <= 0:
+                raise DeliveryError("cannot")
+    await db.tender_contracts.update_one({"id": contract_id, "buyer_id": uid},
+                                         {"$set": {"business_ids": ids}} if ids else {"$unset": {"business_ids": ""}})
+    return {"ok": True, "contract_id": contract_id, "business_ids": ids}
 
 
 async def availability(db, btype: str, level: int, lang: str) -> List[Dict[str, Any]]:

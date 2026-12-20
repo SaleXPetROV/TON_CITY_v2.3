@@ -225,9 +225,21 @@ def test_admin_adjustments_concurrent_tick_and_replay(monkeypatch):
 def test_founder_requires_pool_and_cap(monkeypatch):
     from core import adjustments
     async def run(db):
+        import founder_pass
         await setup(db,monkeypatch)
-        await db.founder_pass_holdings.insert_one({"id":"fp","user_id":"s","max_payout":600,"status":"active"})
+        await db.founder_pass_holdings.insert_one({"id":"fp","user_id":"s","max_payout":600,"status":"active",
+                                                   "share_pct":10,"created_at":"2026-01-01T00:00:00+00:00"})
         await pool(db,"pool:founder",700000000)
+        # L8: no published profit report → no variable payout
+        p=await adjustments.propose(db,"one","s",{"ticket":"early","asset":"real","delta":10,
+                                    "reason":"quarterly yield"},"founder_payout","fp")
+        with pytest.raises(HTTPException):
+            await adjustments.approve(db,"two",p["id"])
+        await db.platform_ledger.insert_one({"kind":"market_tax","dir":"in","ton":6000,"real_ton":6000,
+                                             "created_at":"2026-02-01T00:00:00+00:00"})
+        rep=await founder_pass.publish_profit_report(db,"2026-Q1","2026-01-01T00:00:00+00:00",
+                                                     "2026-04-01T00:00:00+00:00","fin")
+        assert rep["eligible_net_profit"]==6000                  # 10 % of it = 600 = the cap
         for ticket,amount in [("first",250),("over",351),("second",350)]:
             p=await adjustments.propose(db,"one","s",{"ticket":ticket,"asset":"real","delta":amount,
                                         "reason":"quarterly yield"},"founder_payout","fp")

@@ -131,6 +131,35 @@ async def fix_fractional_resources(db) -> int:
     return n
 
 
+async def take_guarded(db, uid: str, dec: Dict[str, float], attempts: int = 5) -> Dict[str, float]:
+    """Take ``dec`` from users.resources with a guard: each kind loses min(planned, current stock), never more.
+    Conditional ``$inc`` (stock ≥ planned) first; when the stock shrank meanwhile, compare-and-set on the value
+    just read. Returns what was really taken."""
+    taken: Dict[str, float] = {}
+    for res, want in dec.items():
+        if want <= 0:
+            continue
+        field = f"resources.{res}"
+        r = await db.users.update_one({"id": uid, field: {"$gte": want}}, {"$inc": {field: -want}})
+        if getattr(r, "modified_count", 0):
+            taken[res] = want
+            continue
+        for _ in range(attempts):
+            row = await db.users.find_one({"id": uid}, {"_id": 0, field: 1}) or {}
+            try:
+                have = float((row.get("resources") or {}).get(res) or 0)
+            except (TypeError, ValueError):
+                break
+            part = min(float(want), have)
+            if part <= 0:
+                break
+            r = await db.users.update_one({"id": uid, field: have}, {"$inc": {field: -part}})
+            if getattr(r, "modified_count", 0):
+                taken[res] = part
+                break
+    return taken
+
+
 def _fmt(x: float) -> str:
     x = round(float(x), 1)
     return f"{x:g}"
@@ -193,8 +222,17 @@ async def run(db, force: bool = False) -> Dict[str, Any]:
             p = plan(user.get("resources"), capacity, listed, cfg)
             if not p:
                 continue
-            # $inc of the loss (never $set of a map read a moment ago): production / purchases meanwhile are kept
-            await db.users.update_one({"id": uid}, {"$inc": {f"resources.{r}": -v for r, v in p["dec"].items() if v > 0}})
+            # $inc of the loss (never $set of a map read a moment ago): production / purchases meanwhile are kept.
+            # ТЗ M5: every unit is taken with a guard — min(plan, what is left now) — so a sale / listing made
+            # while the plan was counted never drives the stock below zero.
+            taken = await take_guarded(db, uid, p["dec"])
+            if not taken:
+                continue
+            planned = p["lost_units"]
+            p["dec"], p["lost_units"] = taken, sum(taken.values())
+            if planned > 0 and p["lost_units"] != planned:
+                k = p["lost_units"] / planned
+                p["lost_in"], p["lost_over"] = p["lost_in"] * k, p["lost_over"] * k
             stats["players"] += 1
             stats["units"] += p["lost_units"]
             title, body = message_ru(p, cfg)

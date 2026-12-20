@@ -62,7 +62,8 @@ SOURCES: Dict[str, Dict[str, Any]] = {
 }
 LEDGER_SOURCE = {k: src for src, d in SOURCES.items() for k in d.get("ledger", [])}
 POOL_EXCLUDE = {"founder_pass_sale", "founder_payout_back",          # investments, not charges
-                "credit_repaid"}                                     # a loan coming back (mostly its own body)
+                "credit_repaid",                                     # a loan coming back (mostly its own body)
+                "city_market_sale"}                                  # the City reselling its stock: treasury, not profit
 THEMES = ("new_year",)
 MAX_PLACE = 500
 FINISH_IDLE_S = 15.0                                                 # the auto-finish loop looks at least this often

@@ -1,10 +1,20 @@
-"""One server-written purchase receipt, one delayed qualification, at most one activation per buyer."""
+"""One server-written purchase receipt, one delayed qualification, at most one activation per buyer.
+
+C8: the activation bonus is real money, so it is paid only from funds that exist:
+  • the referral pool `pool:referral` (wallet account, funded by the admin/marketing budget) — a wallet posting
+    pool → referrer; or
+  • the platform's own real revenue from the qualifying purchase (the buyer paid ≥ the bonus in real to the
+    platform: a City plot, a buyout, an upgrade; for a resale only the platform's tax counts).
+Neither covers the bonus → the referral is still qualified (rally / partner programs count it) but the payout
+waits (`payout_pending`) and is retried by process() once the pool is funded. Nothing is printed."""
 from datetime import timedelta, timezone
 import logging
 
 from core.dtutils import to_aware, utcnow
-from core.money import micros
+from core.money import credit, micros
 from core.wallet import transact
+
+POOL = "pool:referral"
 
 log = logging.getLogger(__name__)
 MINIMUM = 1.5
@@ -72,33 +82,101 @@ def referring(user):
             or user.get("invited_by") or user.get("referrerId"))
 
 
-async def _activate(db, session, event, buyer, now):
+async def _receipt_revenue(db, session, tx):
+    """Real the platform itself received from this purchase (the seller was the platform or it took a tax)."""
+    real = float(tx.get("from_real") or 0)
+    if tx.get("qualification_source") != "resale":
+        return real
+    taxed = 0.0
+    async for row in db.platform_ledger.find({"kind": {"$in": ["land_market_tax", "resale_tax", "seized_business"]},
+                                              "ref": tx.get("listing_id")}, {"real_ton": 1}, session=session):
+        taxed += float(row.get("real_ton") or 0)
+    return min(real, taxed)
+
+
+async def _funding(db, session, tx, bonus):
+    from core import wallet
+    units = micros(credit(bonus))
+    pool = await db.wallet_accounts.find_one({"_id": wallet.key("account", POOL, "real")}, {"available": 1},
+                                            session=session)
+    if pool and int(pool.get("available") or 0) >= units:
+        return "pool"
+    if tx and micros(round(await _receipt_revenue(db, session, tx), 6)) >= units:
+        return "receipt"
+    return None
+
+
+async def _activate(db, session, event, buyer, now, tx=None):
     import ledger
+    from core import wallet
     uid, rid = buyer["id"], event["referrer_id"]
     bonus = event["bonus"]
     if (not bonus or buyer.get("referral_activation_paid")
             or await db.transactions.find_one({"tx_type": "referral_activation_bonus",
                                                "referred_user_id": uid}, session=session)):
         return False
+    funding = await _funding(db, session, tx, bonus)
+    if not funding:
+        event["payout_pending"] = "referral_pool_empty"
+        return False
     claimed = await db.users.update_one({"id": uid, "referral_activation_paid": {"$ne": True}},
         {"$set": {"referral_activation_paid": True, "referral_activation_paid_at": now.isoformat()}}, session=session)
     if not claimed.modified_count:
         return False
-    paid = await db.users.update_one({"id": rid}, {"$inc": {"balance_ton": bonus,
-                                      "referralBonusEarned": bonus}}, session=session)
+    key = "referral_activation:" + uid
+    if funding == "pool":
+        # One balanced wallet posting pool:referral → referrer, in this transaction.
+        cmd = wallet.Command(db, session, wallet.key("referral_activation", uid), "system:referral",
+                             "referral_activation", uid, now.isoformat())
+        await cmd.move("real", POOL, wallet.user(rid), micros(credit(bonus)))
+        await db.wallet_ledger.insert_many(cmd.lines, ordered=True, session=session)
+        paid = await db.users.update_one({"id": rid}, {"$inc": {"referralBonusEarned": bonus}}, session=session)
+    else:
+        paid = await db.users.update_one({"id": rid}, {"$inc": {"balance_ton": bonus,
+                                          "referralBonusEarned": bonus}}, session=session)
     if not paid.matched_count:
         raise ValueError("missing_referrer")
     stamp = now.isoformat()
-    key = "referral_activation:" + uid
     await db.platform_ledger.insert_one({"_id": key, "id": key, "kind": "referral_activation",
-        "dir": "out", "ton": bonus, "real_ton": bonus, "user_id": rid, "ref": uid, "external": False,
+        "dir": "out", "ton": bonus, "real_ton": bonus, "asset": "real", "operation_id": key,
+        "user_id": rid, "ref": uid, "external": False,
+        "breakdown": {"funding": funding, "account": POOL if funding == "pool" else None,
+                      "receipt": event["_id"]},
         "day": ledger._day(now), "created_at": stamp, "note": event["_id"]}, session=session)
     await db.transactions.insert_one({"_id": key, "id": key, "type": "referral_activation_bonus",
         "tx_type": "referral_activation_bonus", "user_id": rid, "amount_ton": bonus, "balance": "real",
         "from_address": "system", "to_address": rid, "status": "completed", "campaign_id": event["campaign_id"],
         "referred_user_id": uid, "referred_username": buyer.get("username"), "source_id": event["_id"],
+        "funding": funding,
         "description": "Бонус за подтверждённую покупку реферала", "created_at": stamp}, session=session)
+    event.pop("payout_pending", None)
     return True
+
+
+async def retry_pending(db, now=None, limit=200):
+    """Pay qualified referrals whose bonus waited for the referral pool (each at most once)."""
+    moment = to_aware(now or utcnow()).astimezone(timezone.utc)
+    done = 0
+    async for row in db.qualified_referrals.find({"paid": False, "payout_pending": {"$exists": True}},
+                                                 {"_id": 1}).limit(limit):
+        async def work(session, rid=row["_id"]):
+            event = await db.qualified_referrals.find_one({"_id": rid, "paid": False}, session=session)
+            if not event:
+                return False
+            buyer = await db.users.find_one({"id": event["user_id"]}, session=session)
+            tx = await db.transactions.find_one({"id": rid}, session=session)
+            if not buyer:
+                return False
+            paid = await _activate(db, session, event, buyer, moment, tx)
+            if paid:
+                await db.qualified_referrals.update_one({"_id": rid}, {"$set": {"paid": True, "paid_at": moment.isoformat()},
+                                                                       "$unset": {"payout_pending": ""}}, session=session)
+            return paid
+        try:
+            done += int(bool(await transact(db, work)))
+        except Exception:
+            log.exception("Pending referral payout failed for %s", row.get("_id"))
+    return done
 
 
 async def evaluate(db, tx_id, now=None):
@@ -161,7 +239,7 @@ async def evaluate(db, tx_id, now=None):
                  "campaign_id": cid, "partner": bool(partner), "created_at": when.astimezone(timezone.utc).isoformat(),
                  "qualified_at": stamp, "real": tx["from_real"], "bonus": tx["qualification_bonus"] if cid and not partner else 0}
         await state("qualified")
-        event["paid"] = await _activate(db, session, event, buyer, moment)
+        event["paid"] = await _activate(db, session, event, buyer, moment, tx)
         await db.qualified_referrals.insert_one(dict(event), session=session)
         return event
     return await transact(db, work)
@@ -196,6 +274,7 @@ async def process(db, now=None, limit=200):
                     await check_partner_conditions(db, event["user_id"])
             except Exception:
                 log.exception("Referral evaluation failed for receipt %s", row.get("id"))
+    await retry_pending(db, moment, limit)
 
 
 async def indexes(db):
@@ -203,3 +282,5 @@ async def indexes(db):
                                        partialFilterExpression={"qualification_state": {"$exists": True}})
     await db.qualified_referrals.create_index([("referrer_id", 1), ("campaign_id", 1), ("user_id", 1)])
     await db.qualified_referrals.create_index([("user_id", 1), ("created_at", 1)])
+    await db.qualified_referrals.create_index([("paid", 1), ("payout_pending", 1)],
+                                              partialFilterExpression={"payout_pending": {"$exists": True}})

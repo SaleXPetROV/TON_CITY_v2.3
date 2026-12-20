@@ -85,6 +85,7 @@ The ☰ menu holds the Wiki, History, Game rewards, Marketplace, Settings, Help,
 - You set the goods price yourself, like every player. The City buys at its **buy price** — the same for every player. Sales money goes to the bonus account.
 - While the business is level 0, another player can buy it at the map price ×{{zero_mult}}. It then becomes theirs, and you can take a new one.
 - If you do not upgrade before the term ends, the business goes back to the City and the plot is freed. We warn you 24, 12 and 2 hours before.
+- When the business goes back to the City, the bonus you earned by selling during the lease is taken back with it. Bonuses from quests, gifts and referrals stay.
 > You can take a free business only if you never had a level-1 business.""",
         show=["Tap «For sale» — the list of businesses the City gives for free opens."],
     ),
@@ -307,6 +308,7 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
 2. A **limit** order: your price per piece (to the cent). If the book has buyers at this price or higher, part sells at once — at their price.
 3. A **market** order: sells at once to the book's buyers — from the highest price down; what is not sold returns to the warehouse.
 4. Enter the amount and tap «Sell». The tax and the net sum are above the button.
+- Where the money goes: without a business or with a level-0 one — to the bonus account, whatever the buyer paid with. With a level-1+ business — in what the buyer paid with: main money to the main account, bonus to the bonus account, a mixed payment after tax in the same proportion.
 [[table:taxes]]
 > An order unsold after {{lot_hours}} hours returns to the warehouse. You set the price yourself — with a level-0 business too.""",
         show=['«Sell» — sell from the warehouse.'],

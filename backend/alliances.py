@@ -852,6 +852,17 @@ async def update_settings(db, uid: str, body: Dict) -> Dict:
 
 
 # ───────────────────────────── treasury ─────────────────────────────
+async def _reserve_day(db, uid: str, alliance_id: str, field: str, day: str, amount: float, cap: float) -> bool:
+    """Atomically add ``amount`` to alliance_members.<field>.<day> only while the result stays ≤ cap."""
+    key = f"{field}.{day}"
+    r = await db.alliance_members.update_one(
+        {"user_id": uid, "alliance_id": alliance_id,
+         "$or": [{key: {"$lte": cap - amount + 1e-9}}, {key: {"$exists": False}}]} if amount <= cap + 1e-9
+        else {"_id": None},
+        {"$inc": {key: amount}})
+    return bool(r.modified_count)
+
+
 async def deposit(db, uid: str, amount_city: float) -> Dict:
     m, a = await _require_member(db, uid)
     cfg = await get_config(db)
@@ -859,16 +870,20 @@ async def deposit(db, uid: str, amount_city: float) -> Dict:
     if amount < float(cfg["deposit_min_city"]):
         raise err("deposit_min", 400, min=cfg["deposit_min_city"])
     day = _day()
-    today = float((m.get("deposit_days") or {}).get(day, 0) or 0)
     cap = float(cfg["deposit_daily_cap_city"])
-    if today + amount > cap + 1e-9:
+    # ТЗ L2: reserve today's cap first with a conditional $inc (used + amount ≤ cap in the filter),
+    # so parallel deposits can't pass the daily cap; the reservation is released if the debit fails.
+    if not await _reserve_day(db, uid, a["id"], "deposit_days", day, amount, cap):
+        today = float(((await db.alliance_members.find_one({"user_id": uid}, {"_id": 0, "deposit_days": 1}) or {})
+                       .get("deposit_days") or {}).get(day, 0) or 0)
         raise err("deposit_cap", 400, left=_r2(max(0.0, cap - today)))
     from core.balance import debit_user_split
     paid = await debit_user_split(db, {"id": uid}, amount / CITY_PER_TON)
     if not paid.get("ok"):
+        await db.alliance_members.update_one({"user_id": uid}, {"$inc": {f"deposit_days.{day}": -amount}})
         raise err("insufficient", 400, need=amount)
     await db.alliances.update_one({"id": a["id"]}, {"$inc": {"treasury_city": amount}})
-    await db.alliance_members.update_one({"user_id": uid}, {"$inc": {"deposited_city": amount, f"deposit_days.{day}": amount}})
+    await db.alliance_members.update_one({"user_id": uid}, {"$inc": {"deposited_city": amount}})
     await _log(db, a["id"], "deposit", uid, amount)
     await db.transactions.insert_one({"id": _uid(), "tx_type": "alliance_deposit", "type": "alliance_deposit", "user_id": uid,
                                       "amount": -amount / CITY_PER_TON, "amount_ton": -amount / CITY_PER_TON, "amount_city": amount,
@@ -897,14 +912,20 @@ async def payout(db, staff_uid: str, target_uid: str, amount_city: float) -> Dic
         raise err("bad_amount")
     cfg = await get_config(db)
     day = _day()
+    deputy_cap = float(cfg["deputy_daily_payout_city"])
     if m["role"] == "deputy":
-        spent = float((m.get("payout_days") or {}).get(day, 0) or 0)
-        if spent + amount > float(cfg["deputy_daily_payout_city"]) + 1e-9:
-            raise err("payout_cap", 400, left=_r2(max(0.0, float(cfg["deputy_daily_payout_city"]) - spent)))
+        # the deputy's daily payout cap is reserved atomically (ТЗ L2), released if the treasury is short
+        if not await _reserve_day(db, staff_uid, a["id"], "payout_days", day, amount, deputy_cap):
+            spent = float(((await db.alliance_members.find_one({"user_id": staff_uid}, {"_id": 0, "payout_days": 1})
+                            or {}).get("payout_days") or {}).get(day, 0) or 0)
+            raise err("payout_cap", 400, left=_r2(max(0.0, deputy_cap - spent)))
     took = await db.alliances.update_one({"id": a["id"], "treasury_city": {"$gte": amount - 1e-9}}, {"$inc": {"treasury_city": -amount}})
     if not took.modified_count:
+        if m["role"] == "deputy":
+            await db.alliance_members.update_one({"user_id": staff_uid}, {"$inc": {f"payout_days.{day}": -amount}})
         raise err("treasury_low", 400)
-    await db.alliance_members.update_one({"user_id": staff_uid}, {"$inc": {f"payout_days.{day}": amount}})
+    if m["role"] != "deputy":
+        await db.alliance_members.update_one({"user_id": staff_uid}, {"$inc": {f"payout_days.{day}": amount}})
     await _credit_bonus(db, target_uid, amount, "alliance_payout", f"Alliance payout [{a['tag']}]")
     await _log(db, a["id"], "payout", target_uid, amount, by=staff_uid)
     _notify(db, target_uid, "alliance_payout", name=a["name"], amount=f"{amount:,.2f}".replace(",", " ").rstrip("0").rstrip("."))
@@ -1003,6 +1024,26 @@ def axp_bg(db, uid: str, xp: int) -> None:
 
 
 # ───────────────────────────── disband / maintenance ─────────────────────────────
+def split_treasury(treasury: float, ids: List[str], dep: Dict[str, float]) -> Dict[str, float]:
+    """ТЗ L2: share ``treasury`` out in whole cents of $CITY by deposit weights (equally when nobody
+    deposited): floor for every share, the cents left by the rounding go one by one to the largest
+    remainders (ties: by user id) — the sum is exactly the treasury, never more, nothing burns."""
+    units = int(math.floor(float(treasury or 0) * 100 + 1e-6))
+    if units <= 0 or not ids:
+        return {}
+    total = sum(max(0.0, float(dep.get(u, 0.0) or 0)) for u in ids)
+    weights = {u: (max(0.0, float(dep.get(u, 0.0) or 0)) / total if total > 0 else 1.0 / len(ids)) for u in ids}
+    exact = {u: units * weights[u] for u in ids}
+    cents = {u: int(math.floor(exact[u] + 1e-9)) for u in ids}
+    left = units - sum(cents.values())
+    for u in sorted(ids, key=lambda k: (-(exact[k] - cents[k]), str(k))):
+        if left <= 0:
+            break
+        cents[u] += 1
+        left -= 1
+    return {u: c / 100.0 for u, c in cents.items()}
+
+
 async def disband(db, a: Dict, by: Optional[str] = None, reason: str = "leader") -> Dict:
     """Close the alliance: the treasury is shared out to the members in proportion to their deposits of the last
     30 days (equally when nobody deposited), paid to the bonus balance."""
@@ -1019,11 +1060,7 @@ async def disband(db, a: Dict, by: Optional[str] = None, reason: str = "leader")
     async for row in db.alliance_log.find({"alliance_id": a["id"], "kind": "deposit", "created_at": {"$gte": since}}, {"_id": 0, "user_id": 1, "amount_city": 1}):
         if row.get("user_id") in ids:
             dep[row["user_id"]] = dep.get(row["user_id"], 0.0) + float(row.get("amount_city") or 0)
-    total = sum(dep.values())
-    shares: Dict[str, float] = {}
-    if treasury > 0 and ids:
-        for u in ids:
-            shares[u] = _r2(treasury * (dep.get(u, 0.0) / total if total > 0 else 1.0 / len(ids)))
+    shares = split_treasury(treasury, ids, dep)
     for u in ids:
         if shares.get(u, 0) > 0:
             await _credit_bonus(db, u, shares[u], "alliance_disband", f"Alliance [{a['tag']}] disbanded: share of the treasury")

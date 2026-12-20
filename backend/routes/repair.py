@@ -48,6 +48,47 @@ def _resolve_business_config(business_type: str) -> dict:
     return BUSINESSES.get(mapped, {})
 
 
+def _tx_doc(user: dict, business_id: str, q: dict, deb: dict, now_iso: str, op_id: str) -> dict:
+    """History row of a repair (visible to the player and the admin)."""
+    btype, level, missing = q["btype"], q["level"], q["missing"]
+    biz_name = (_resolve_business_config(btype) or {}).get("name", {})
+    if isinstance(biz_name, dict):
+        biz_name_ru = biz_name.get("ru") or biz_name.get("en") or btype
+    else:
+        biz_name_ru = str(biz_name) if biz_name else btype
+    description = f"Ремонт бизнеса «{biz_name_ru}» (ур. {level}) на {round(missing, 1)}%"
+    return {
+        "id": str(uuid_mod.uuid4()),
+        "operation_id": op_id,
+        "user_id": user.get("id"),
+        "user_username": user.get("username") or user.get("display_name") or user.get("email") or "",
+        "user_wallet": user.get("wallet_address"),
+        "type": "repair",
+        "tx_type": "repair",
+        "amount": -q["cost_ton"],
+        "amount_ton": -q["cost_ton"],
+        "amount_city": -q["cost_city"],
+        "from_address": user.get("wallet_address") or user.get("email") or user.get("id"),
+        "to_address": "admin_treasury",
+        "business_id": business_id,
+        "description": description,
+        "status": "completed",
+        "details": {
+            "business_id": business_id,
+            "business_type": btype,
+            "business_name": biz_name_ru,
+            "level": level,
+            "missing_pct": round(missing, 1),
+            "cost_city": q["cost_city"],
+            "cost_ton": round(q["cost_ton"], 6),
+            "from_bonus": round(deb.get("from_bonus", 0), 6),
+            "from_real": round(deb.get("from_real", 0), 6),
+        },
+        "created_at": now_iso,
+        "completed_at": now_iso,
+    }
+
+
 def create_repair_router(db):
     """Factory: build the repair router bound to the given Motor db."""
     router = APIRouter(prefix="/api", tags=["business-repair"])
@@ -98,186 +139,177 @@ def create_repair_router(db):
                 return buff
         return {}
 
+    async def _quote(business: dict, user: dict, ids: set) -> dict:
+        """Price of repairing ``business`` from the durability it has in this snapshot."""
+        try:
+            current_dur = float(business.get("durability", 100))
+        except (TypeError, ValueError):
+            current_dur = 100.0
+        if current_dur >= 100:
+            raise HTTPException(status_code=400, detail="Бизнес не нуждается в ремонте")
+
+        missing = 100 - current_dur
+        btype = business.get("business_type", "") or ""
+        try:
+            level = int(business.get("level", 1) or 1)
+        except (TypeError, ValueError):
+            level = 1
+        level = max(1, min(10, level))
+        config = _resolve_business_config(btype) or {}
+        tier = int(config.get("tier", 1) or 1)
+        tier = max(1, min(3, tier))
+
+        from business_config import repair_cost_per_pct_city as _rcp, repair_cost_breakdown as _rcb
+
+        cost_per_pct = _rcp(btype, tier, level)            # admin value or tier default
+        _rb = _rcb(cost_per_pct, current_dur)             # every % below 50 % costs ×2
+        cost_city = round(_rb["cost"], 2)                  # 0.3 $CITY per 1% stays exact
+
+        # Patron Tier3 buff (-25% repair) — prefer per-business contract buff
+        try:
+            owner_buff = await get_user_patron_buff(ids, target_business=business)
+            if owner_buff.get("effect", {}).get("type") == "repair_cost_multiplier":
+                cost_city = round(cost_city * owner_buff["effect"]["value"])
+        except Exception as e:
+            logger.warning(f"repair: patron buff lookup failed: {e}")
+
+        # T3 resource buff (Gold Bill -20%)
+        try:
+            now_utc = datetime.now(timezone.utc)
+            from core.effects import resource_buffs as _resource_buffs  # tier-3 + skin buffs
+            for rb in _resource_buffs(user, business):        # a skin only if it stands on this business
+                if rb.get("effect_type") != "repair_cost_multiplier":
+                    continue
+                expires = rb.get("expires_at") or ""
+                if expires:
+                    try:
+                        exp_dt = datetime.fromisoformat(expires.replace('Z', '+00:00'))
+                        if exp_dt <= now_utc:
+                            continue
+                    except (ValueError, TypeError):
+                        continue
+                cost_city = round(cost_city * float(rb.get("effect_value", 1.0)))
+        except Exception as e:
+            logger.warning(f"repair: resource buff calc failed: {e}")
+
+        # Alliance level bonus (repair −5 %)
+        try:
+            from game_systems import alliance_effect as _ae
+            _am = _ae(user, "repair_cost_multiplier")
+            if _am != 1.0:
+                cost_city = round(cost_city * _am, 2)
+        except Exception as e:
+            logger.warning(f"repair: alliance bonus failed: {e}")
+
+        # Founder Pass investor perk (−% repair)
+        try:
+            import founder_pass as _fp
+            _rp = float((await _fp.user_perks(db, user.get("id"))).get("repair_discount_pct") or 0)
+            if _rp > 0:
+                cost_city = round(cost_city * (1 - _rp / 100.0))
+        except Exception as e:
+            logger.warning(f"repair: founder perk failed: {e}")
+
+        # Tech Umbrella contract (-30%)
+        try:
+            active_contract = await db.contracts.find_one(
+                {"vassal_business_id": business.get("id"), "status": "active", "type": "tech_umbrella"},
+                {"_id": 0}
+            )
+            if active_contract:
+                cost_city = round(cost_city * 0.70)
+        except Exception as e:
+            logger.warning(f"repair: contract lookup failed: {e}")
+
+        return {"current_dur": current_dur, "missing": missing, "btype": btype, "level": level,
+                "cost_per_pct": cost_per_pct, "rb": _rb, "cost_city": cost_city,
+                "cost_ton": cost_city / 1000.0}
+
+    class _Stale(Exception):
+        """The durability changed (economic tick) between the quote and the commit — quote again."""
+
     @router.post("/business/{business_id}/repair")
     async def repair_business(business_id: str, current_user: User = Depends(get_current_user)):
-        """Repair business to full durability. Cost in $CITY.
+        """Repair business to full durability. Cost in $CITY only (ТЗ M10: repair kits are never taken).
+
+        ТЗ M9: one MongoDB transaction does the compare-and-set of the durability that was priced
+        (durability < 100 and equal to the value read), the money debit (guarded split) and the
+        journal. Twenty parallel repairs of one business — one repair, one debit; a tick in between makes us re-price from the fresh durability.
 
         NOTE: wrapped in try/except so any unexpected failure yields a
         JSON 500 with `detail` rather than an HTML Internal Server Error.
         """
         try:
-            business = await db.businesses.find_one({"id": business_id}, {"_id": 0})
-            if not business:
-                raise HTTPException(status_code=404, detail="Бизнес не найден")
-
-            ui = await get_user_identifiers(current_user)
-            if not ui["user"] or not is_owner(business, ui["ids"]):
-                raise HTTPException(status_code=403, detail="Это не ваш бизнес")
-            user = ui["user"]
-
-            try:
-                current_dur = float(business.get("durability", 100))
-            except (TypeError, ValueError):
-                current_dur = 100.0
-            if current_dur >= 100:
-                raise HTTPException(status_code=400, detail="Бизнес не нуждается в ремонте")
-
-            missing = 100 - current_dur
-            btype = business.get("business_type", "") or ""
-            try:
-                level = int(business.get("level", 1) or 1)
-            except (TypeError, ValueError):
-                level = 1
-            level = max(1, min(10, level))
-            config = _resolve_business_config(btype) or {}
-            tier = int(config.get("tier", 1) or 1)
-            tier = max(1, min(3, tier))
-
-            from business_config import repair_cost_per_pct_city as _rcp, repair_cost_breakdown as _rcb
-
-            cost_per_pct = _rcp(btype, tier, level)            # admin value or tier default
-            _rb = _rcb(cost_per_pct, current_dur)             # every % below 50 % costs ×2
-            cost_city = round(_rb["cost"], 2)                  # 0.3 $CITY per 1% stays exact
-
-            # Patron Tier3 buff (-25% repair) — prefer per-business contract buff
-            try:
-                owner_buff = await get_user_patron_buff(ui["ids"], target_business=business)
-                if owner_buff.get("effect", {}).get("type") == "repair_cost_multiplier":
-                    cost_city = round(cost_city * owner_buff["effect"]["value"])
-            except Exception as e:
-                logger.warning(f"repair: patron buff lookup failed: {e}")
-
-            # T3 resource buff (Gold Bill -20%)
-            try:
-                now_utc = datetime.now(timezone.utc)
-                from core.effects import resource_buffs as _resource_buffs  # tier-3 + skin buffs
-                for rb in _resource_buffs(user, business):        # a skin only if it stands on this business
-                    if rb.get("effect_type") != "repair_cost_multiplier":
-                        continue
-                    expires = rb.get("expires_at") or ""
-                    if expires:
-                        try:
-                            exp_dt = datetime.fromisoformat(expires.replace('Z', '+00:00'))
-                            if exp_dt <= now_utc:
-                                continue
-                        except (ValueError, TypeError):
-                            continue
-                    cost_city = round(cost_city * float(rb.get("effect_value", 1.0)))
-            except Exception as e:
-                logger.warning(f"repair: resource buff calc failed: {e}")
-
-            # Alliance level bonus (repair −5 %)
-            try:
-                from game_systems import alliance_effect as _ae
-                _am = _ae(user, "repair_cost_multiplier")
-                if _am != 1.0:
-                    cost_city = round(cost_city * _am, 2)
-            except Exception as e:
-                logger.warning(f"repair: alliance bonus failed: {e}")
-
-            # Founder Pass investor perk (−% repair)
-            try:
-                import founder_pass as _fp
-                _rp = float((await _fp.user_perks(db, user.get("id"))).get("repair_discount_pct") or 0)
-                if _rp > 0:
-                    cost_city = round(cost_city * (1 - _rp / 100.0))
-            except Exception as e:
-                logger.warning(f"repair: founder perk failed: {e}")
-
-            # Tech Umbrella contract (-30%)
-            try:
-                active_contract = await db.contracts.find_one(
-                    {"vassal_business_id": business_id, "status": "active", "type": "tech_umbrella"},
-                    {"_id": 0}
-                )
-                if active_contract:
-                    cost_city = round(cost_city * 0.70)
-            except Exception as e:
-                logger.warning(f"repair: contract lookup failed: {e}")
-
-            cost_ton = cost_city / 1000.0
-
-            # Split payment: spend BONUS balance first, then REAL balance —
-            # so regular businesses can be repaired with bonus funds (parity
-            # with the Trial Center repair). Total = bonus + real must cover cost.
-            bonus_bal = float(user.get("bonus_balance", 0) or 0)
-            real_bal = float(user.get("balance_ton", 0) or 0)
-            if bonus_bal + real_bal + 1e-9 < cost_ton:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Недостаточно средств. Нужно {cost_city} $CITY ({cost_ton:.3f} GRAM)"
-                )
+            from core import atomic
             from core.balance import debit_user_split as _split
-            _deb = await _split(db, get_user_filter(user), cost_ton)
-            if not _deb.get("ok"):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Недостаточно средств. Нужно {cost_city} $CITY ({cost_ton:.3f} GRAM)"
-                )
+            for attempt in range(3):
+                business = await db.businesses.find_one({"id": business_id}, {"_id": 0})
+                if not business:
+                    raise HTTPException(status_code=404, detail="Бизнес не найден")
+
+                ui = await get_user_identifiers(current_user)
+                if not ui["user"] or not is_owner(business, ui["ids"]):
+                    raise HTTPException(status_code=403, detail="Это не ваш бизнес")
+                user = ui["user"]
+                q = await _quote(business, user, ui["ids"])
+                cost_city, cost_ton = q["cost_city"], q["cost_ton"]
+
+                # Clear refusals before the transaction (re-checked with guards inside it)
+                bonus_bal = float(user.get("bonus_balance", 0) or 0)
+                real_bal = float(user.get("balance_ton", 0) or 0)
+                if bonus_bal + real_bal + 1e-9 < cost_ton:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Недостаточно средств. Нужно {cost_city} $CITY ({cost_ton:.3f} GRAM)"
+                    )
+
+                ufilter = get_user_filter(user)
+                now_iso = datetime.now(timezone.utc).isoformat()
+                op_id = f"repair:{business_id}:{business.get('last_repair') or ''}:{q['current_dur']}"
+
+                async def work(store):
+                    # CAS: the durability we priced, still below 100 (a parallel repair already set 100)
+                    cas = {"id": business_id, "durability": business.get("durability")}
+                    changed = await store.businesses.update_one(cas, {"$set": {
+                        "durability": 100, "last_wear_update": now_iso, "last_repair": now_iso,
+                        "work_status": "active", "is_active": True}})
+                    if not changed.modified_count:
+                        raise _Stale()
+                    deb = await _split(store, ufilter, cost_ton) if cost_ton > 0 else \
+                        {"ok": True, "from_bonus": 0.0, "from_real": 0.0}
+                    if not deb.get("ok"):
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Недостаточно средств. Нужно {cost_city} $CITY ({cost_ton:.3f} GRAM)"
+                        )
+                    import ledger as _ledger
+                    await _ledger.record(store, "repair", cost_ton, real_ton=deb["from_real"],
+                                         user_id=user.get("id"), ref=op_id, operation_id=op_id)
+                    await store.transactions.insert_one(_tx_doc(user, business_id, q, deb, now_iso, op_id))
+                    return deb
+
+                try:
+                    _deb = await atomic.run(db, work)
+                    break
+                except _Stale:
+                    fresh = await db.businesses.find_one({"id": business_id}, {"_id": 0, "durability": 1})
+                    try:
+                        fresh_dur = float((fresh or {}).get("durability", 100))
+                    except (TypeError, ValueError):
+                        fresh_dur = 100.0
+                    if fresh_dur >= 100:            # someone else repaired it first
+                        raise HTTPException(status_code=409, detail="Бизнес уже отремонтирован")
+                    continue                         # the tick wore it meanwhile: price again
+            else:
+                raise HTTPException(status_code=409, detail="Состояние бизнеса изменилось, повторите ремонт")
+
             from_bonus, from_real = _deb["from_bonus"], _deb["from_real"]
-            try:
-                import ledger as _ledger
-                await _ledger.record(db, "repair", cost_ton, real_ton=from_real, user_id=user.get("id"), ref=business_id)
-            except Exception:
-                pass
-
-            await db.businesses.update_one(
-                {"id": business_id},
-                {"$set": {
-                    "durability": 100,
-                    "last_wear_update": datetime.now(timezone.utc).isoformat(),
-                    "last_repair": datetime.now(timezone.utc).isoformat(),
-                    "work_status": "active",
-                    "is_active": True,
-                }}
-            )
-
             # Get fresh balances after deduction (so frontend can update instantly)
             updated_user = await db.users.find_one(
                 get_user_filter(user), {"_id": 0, "balance_ton": 1, "bonus_balance": 1}
             )
             new_balance = float(updated_user.get("balance_ton", 0) or 0) if updated_user else max(0.0, real_bal - from_real)
             new_bonus_balance = float(updated_user.get("bonus_balance", 0) or 0) if updated_user else max(0.0, bonus_bal - from_bonus)
-
-            # Record transaction in history (visible to user + admin)
-            biz_config = _resolve_business_config(btype) or {}
-            biz_name = biz_config.get("name", {})
-            if isinstance(biz_name, dict):
-                biz_name_ru = biz_name.get("ru") or biz_name.get("en") or btype
-            else:
-                biz_name_ru = str(biz_name) if biz_name else btype
-            description = f"Ремонт бизнеса «{biz_name_ru}» (ур. {level}) на {round(missing, 1)}%"
-            tx_doc = {
-                "id": str(uuid_mod.uuid4()),
-                "user_id": user.get("id"),
-                "user_username": user.get("username") or user.get("display_name") or user.get("email") or "",
-                "user_wallet": user.get("wallet_address"),
-                "type": "repair",
-                "tx_type": "repair",
-                "amount": -cost_ton,
-                "amount_ton": -cost_ton,
-                "amount_city": -cost_city,
-                "from_address": user.get("wallet_address") or user.get("email") or user.get("id"),
-                "to_address": "admin_treasury",
-                "business_id": business_id,
-                "description": description,
-                "status": "completed",
-                "details": {
-                    "business_id": business_id,
-                    "business_type": btype,
-                    "business_name": biz_name_ru,
-                    "level": level,
-                    "missing_pct": round(missing, 1),
-                    "cost_city": cost_city,
-                    "cost_ton": round(cost_ton, 6),
-                },
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "completed_at": datetime.now(timezone.utc).isoformat(),
-            }
-            try:
-                await db.transactions.insert_one(tx_doc.copy())
-            except Exception as e:
-                logger.warning(f"repair: failed to log transaction: {e}")
 
             logger.info(f"Business {business_id} repaired by {user.get('username')} for {cost_city} $CITY")
 
@@ -286,13 +318,14 @@ def create_repair_router(db):
                 _quests.fire(user, "repair", 1)
             except Exception:
                 pass
+            _rb = q["rb"]
             return {
                 "status": "repaired",
                 "cost_city": cost_city,
                 "cost_paid": cost_ton,
                 "cost_ton": round(cost_ton, 4),
-                "missing_pct": round(missing, 1),
-                "cost_per_pct": cost_per_pct,
+                "missing_pct": round(q["missing"], 1),
+                "cost_per_pct": q["cost_per_pct"],
                 "base_pct": round(_rb["base_pct"], 1),
                 "double_pct": round(_rb["double_pct"], 1),
                 "new_durability": 100,

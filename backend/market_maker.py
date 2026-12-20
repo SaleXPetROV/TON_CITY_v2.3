@@ -71,8 +71,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "min_lot_age_min": 30,            # a player lot must wait this long first
     "player_daily_cap_ton": 1.0,      # per level 1+ player (device group) per day — real-money buys only
     "player_daily_cap_units": 500,
-    "inventory_cap_ton": 1000.0,
-    "inventory_cap_units": 1000,      # stock cap per resource
+    "inventory_cap_ton": 1000.0,      # value of the stock per resource (GRAM at cost): upper bound of the target
+    # Stock target per resource (M18) = max(floor, daily demand × cover days, active sellers × units per seller),
+    # never above the hard ceiling nor what the budget can pay for (see stock_target()).
+    "inventory_cap_units": 1000,      # floor of the stock target per resource
+    "inventory_max_units": 50000,     # hard ceiling of the stock target per resource
+    "stock_cover_days": 2.0,          # the stock covers this many days of the City's sales of the resource
+    "stock_units_per_seller": 50,     # each player with an active lot of the resource adds this much room
+    "demand_window_days": 7,          # daily demand = the City's sales over this many days / days
     "max_player_share_pct": 20,       # one player's max share of a day's buys
     "share_rule_newbies": False,      # the share rule also for level-0 sellers (bonus payouts); off = level 1+ only
     "share_min_volume_ton": 1.0,      # share rule applies once the day passes this volume
@@ -541,12 +547,73 @@ async def seller_units_now(db, cfg: Dict[str, Any], seller: Dict[str, Any], targ
     return {"units": int(units), "code": "ok"}
 
 
+# ───────────────────────────── stock target (M18) ─────────────────────────────
+PLAYER_LOTS = {"status": "active", "is_bot": {"$ne": True}, "tutorial": {"$ne": True},
+               "seller_id": {"$nin": ["BOT_ADMIN", CITY_MARKET_ID]}}
+
+
+def _plain(db):
+    """The database outside the trade transaction (motor resolves unknown attributes to collections)."""
+    from core import atomic
+    return db.source if isinstance(db, atomic.Database) else db
+
+
+async def _market_stats(db, resources: List[str], window: int) -> Dict[str, Dict[str, float]]:
+    """{resource: {demand: City sales per day over `window` days, sellers: players with an active lot}}.
+    Read outside any trade transaction: the target is a soft limit, money checks stay inside the transaction."""
+    base = _plain(db)
+    since = (_now() - timedelta(days=window)).isoformat()
+    out: Dict[str, Dict[str, float]] = {r: {"demand": 0.0, "sellers": 0} for r in resources}
+    async for row in base.mm_trades.aggregate([
+            {"$match": {"side": "sell", "resource": {"$in": resources}, "ts": {"$gte": since}}},
+            {"$group": {"_id": "$resource", "units": {"$sum": "$units"}}}]):
+        out[row["_id"]]["demand"] = float(row.get("units") or 0) / window
+    async for row in base.market_listings.aggregate([
+            {"$match": {**PLAYER_LOTS, "resource_type": {"$in": resources}}},
+            {"$group": {"_id": {"r": "$resource_type", "s": "$seller_id"}}},
+            {"$group": {"_id": "$_id.r", "n": {"$sum": 1}}}]):
+        out[row["_id"]]["sellers"] = int(row.get("n") or 0)
+    return out
+
+
+def stock_target(cfg: Dict[str, Any], resource: str, demand: float, sellers: int) -> Dict[str, Any]:
+    """How much of `resource` the City Market may hold: scales with the City's daily sales and the number of active
+    sellers, bounded by the hard ceiling, the stock value cap and what `cover days` of the daily budgets can buy."""
+    floor = int(cfg["inventory_cap_units"])
+    cover = float(cfg["stock_cover_days"])
+    scaled = max(floor, int(demand * cover), int(sellers) * int(cfg["stock_units_per_seller"]))
+    ceiling = int(cfg["inventory_max_units"])
+    price = prices_city(cfg, resource)[0] / 1000.0
+    if price > 0:
+        money = (float(cfg["daily_budget_ton"]) + float(cfg["bonus_daily_cap_city"]) / 1000.0) * max(1.0, cover)
+        ceiling = min(ceiling, int(money / price + 1e-9), int(float(cfg["inventory_cap_ton"]) / price + 1e-9))
+    return {"target": max(floor, min(scaled, ceiling)), "floor": floor, "ceiling": ceiling,
+            "demand_per_day": round(demand, 2), "sellers": int(sellers)}
+
+
+async def stock_targets(db, cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    from core.ttl_cache import cached
+    resources = sorted(set(cfg["buy_resources"]) | set(cfg["sell_resources"]))
+    window = max(1, int(cfg.get("demand_window_days") or 7))
+    base = _plain(db)
+    stats = await cached(f"mm:stats:{id(base)}:{window}:{','.join(resources)}", 60,
+                         lambda: _market_stats(db, resources, window), owner=base)
+    return {r: stock_target(cfg, r, stats[r]["demand"], stats[r]["sellers"]) for r in resources}
+
+
+async def stock_cap(db, cfg: Dict[str, Any], resource: str,
+                    targets: Optional[Dict[str, Dict[str, Any]]] = None) -> int:
+    targets = targets if targets is not None else await stock_targets(db, cfg)
+    row = targets.get(resource)
+    return int(row["target"]) if row else int(cfg["inventory_cap_units"])
+
+
 async def units_left_today(db, cfg: Dict[str, Any], resource: str, daily: Optional[Dict[str, Any]] = None) -> int:
     """How many more units of `resource` the City Market can buy today: its daily volume (admin) minus what it bought
     today, and never more than the room left under its stock cap."""
     daily = daily or await _daily(db)
     inv = await stock(db)
-    room = int(cfg["inventory_cap_units"]) - int((inv.get(resource) or {}).get("amount", 0) or 0)
+    room = await stock_cap(db, cfg, resource) - int((inv.get(resource) or {}).get("amount", 0) or 0)
     lim = (cfg.get(DAILY_UNITS_KEY) or {}).get(resource)
     if lim is not None:
         room = min(room, int(lim) - int((daily.get("res_units") or {}).get(resource, 0) or 0))
@@ -565,6 +632,7 @@ async def seller_hints(db, seller: Dict[str, Any], lots: List[Dict[str, Any]]) -
     daily = await _daily(db)
     gid = await device_group(db, seller["id"], {})
     g = (daily.get("groups") or {}).get(gid, {}) or {}
+    targets = await stock_targets(db, cfg)
     from core.pricing import level0_price_ton
     first = None
     now = _now()
@@ -597,7 +665,7 @@ async def seller_hints(db, seller: Dict[str, Any], lots: List[Dict[str, Any]]) -
                 wait = float(cfg["min_lot_age_min"]) - age
                 h = {"state": "wait", "eta_min": int(wait + 0.999), "eta_sec": int(wait * 60 + 0.999)} if wait > 0 else {"state": "soon"}
         if h["state"] in ("soon", "wait"):
-            room = int(cfg["inventory_cap_units"]) - int((inv.get(res) or {}).get("amount", 0) or 0)
+            room = await stock_cap(db, cfg, res, targets) - int((inv.get(res) or {}).get("amount", 0) or 0)
             units_left = int(cfg["player_daily_cap_units"]) - int(g.get("units", 0) or 0)
             if target == "real":
                 money_left = min(float(cfg["daily_budget_ton"]) - float(daily.get("real_spent_ton", 0) or 0),
@@ -641,6 +709,7 @@ async def run_buy_side(db, apply_sale, dry=False, only_listing=None, newbie_dela
     # Re-read limits and stock in each transaction. Concurrent purchases contend on the day's row.
     await db.mm_daily.create_index("day", unique=True)
     await db.mm_inventory.create_index("resource", unique=True)
+    await db.mm_trades.create_index([("side", 1), ("resource", 1), ("ts", -1)])
     query = {"status": "active", "is_bot": {"$ne": True}, "tutorial": {"$ne": True},
              "seller_id": {"$nin": ["BOT_ADMIN", CITY_MARKET_ID]}}
     if only_listing:
@@ -651,12 +720,13 @@ async def run_buy_side(db, apply_sale, dry=False, only_listing=None, newbie_dela
     if not cfg["newbie_buy_enabled"] and not cfg["real_buy_enabled"]:
         totals["skipped"]["disabled"] = 1
         return totals
+    targets = await stock_targets(db, cfg)          # once per cycle, not per lot
     async for lot in buy_candidates(db, query):
         if not lot.get("id"):
             continue
         try:
             result = await atomic.run(db, lambda store: _buy_pass(
-                store, apply_sale, False, lot["id"], newbie_delay_min, instant))
+                store, apply_sale, False, lot["id"], newbie_delay_min, instant, targets))
         except HTTPException as error:
             reason = str(error.detail)
             totals["skipped"][reason] = totals["skipped"].get(reason, 0) + 1
@@ -669,7 +739,8 @@ async def run_buy_side(db, apply_sale, dry=False, only_listing=None, newbie_dela
 
 
 async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only_listing: Optional[str] = None,
-                       newbie_delay_min: Optional[float] = None, instant: bool = False) -> Dict[str, Any]:
+                       newbie_delay_min: Optional[float] = None, instant: bool = False,
+                       targets: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     """One buy pass. `dry=True` buys nothing: it returns, for every active player lot, what the City Market would do
     with it and why (admin «Почему лот не выкупается»).
     `only_listing` + `newbie_delay_min`: the guide (step 34) asks for ONE lot — the newcomer's first sale — 10 s after
@@ -701,6 +772,8 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
     day_total = float(daily.get("bought_ton", 0) or 0)
     res_units: Dict[str, int] = {k: int(v or 0) for k, v in (daily.get("res_units") or {}).items()}
     inv = await stock(db)
+    if targets is None:
+        targets = await stock_targets(db, cfg)
     gcache: Dict[str, str] = {}
     now = _now()
 
@@ -803,11 +876,13 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
         units = int(lst.get("amount") or 0)
         if reason == "newbie":
             units = min(units, int(cfg["newbie_max_units"]))
-        room = int(cfg["inventory_cap_units"]) - int((inv.get(res) or {}).get("amount", 0) or 0)
+        cap_units = await stock_cap(db, cfg, res, targets)
+        room = cap_units - int((inv.get(res) or {}).get("amount", 0) or 0)
         remaining_value = float(cfg["inventory_cap_ton"]) - float((inv.get(res) or {}).get("cost_ton", 0))
         units = min(units, room, int((remaining_value + 1e-9) / price))
         if units <= 0:
-            skip("stock_full", f"Запас города по этому ресурсу полон ({cfg['inventory_cap_units']} ед.).")
+            skip("stock_full", f"Запас города по этому ресурсу полон ({cap_units} ед. — цель запаса по спросу, "
+                               f"продавцам и бюджету).")
             continue
         res_lim = (cfg.get(DAILY_UNITS_KEY) or {}).get(res)
         if res_lim is not None:
@@ -1011,6 +1086,7 @@ async def analytics(db, days: int = 7) -> Dict[str, Any]:
         r[f"{side}_units"] += int(t.get("units", 0))
         r[f"{side}_ton"] = round(r[f"{side}_ton"] + float(t.get("total_ton", 0)), 6)
     resources = []
+    targets = await stock_targets(db, await get_config(db))
     for res in sorted(set(per_res) | set(inv)):
         p = per_res.get(res, {"bought_units": 0, "bought_ton": 0.0, "sold_units": 0, "sold_ton": 0.0})
         have = int((inv.get(res) or {}).get("amount", 0) or 0)
@@ -1021,6 +1097,7 @@ async def analytics(db, days: int = 7) -> Dict[str, Any]:
             "avg_sell_price_ton": round(p["sold_ton"] / p["sold_units"], 6) if p["sold_units"] else None,
             "stock_units": have, "stock_value_ton": round(have * _base_ton(res), 6),
             "days_of_cover": round(have / daily_sold, 1) if daily_sold > 0 else None,
+            "stock_target": targets.get(res),
         })
 
     series = []

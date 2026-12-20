@@ -14,7 +14,7 @@ def _setup():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from motor.motor_asyncio import AsyncIOMotorClient
-    import founder_pass
+    import founder_pass  # noqa: F401
     db = AsyncIOMotorClient(os.environ["MONGO_URL"])[os.environ["DB_NAME"]]
     state = {"user": None}
     admin = SimpleNamespace(id="fp-test-admin", username="fpadmin", is_admin=True)
@@ -24,11 +24,20 @@ def _setup():
 
 
 def test_founder_pass_flow():
+    import founder_pass
     c, db, state = _setup()
     uid = f"fp-test-{uuid.uuid4().hex[:8]}"
     uname = f"fpuser{uuid.uuid4().hex[:6]}"
     with c:
         orig = c.get("/api/admin/founder-pass/settings").json()
+        from core import wallet
+        pool_key = wallet.key("account", "pool:founder", "real")
+        # L8: a Pass is sold only with a funded payout cap — the reserve must cover 600 − 200 (the price) = 400
+        free = c.portal.call(founder_pass.reserve_status, db)["free"]
+        top_up = max(0, int(round((400 - free) * 1e6)))
+        c.portal.call(db.wallet_accounts.update_one, {"_id": pool_key},
+                      {"$inc": {"available": top_up}, "$setOnInsert": {"account": "pool:founder", "asset": "real"}},
+                      True)
         try:
             c.portal.call(db.users.insert_one, {"id": uid, "username": uname, "balance_ton": 1.0})
             state["user"] = SimpleNamespace(id=uid, username=uname, is_admin=False)
@@ -113,6 +122,10 @@ def test_founder_pass_flow():
             c.put("/api/admin/founder-pass/settings", json={"enabled": False})
             assert c.get("/api/founder-pass").json()["visible"] is True
         finally:
+            # give back the price the purchase put into the reserve and the test's top-up
+            c.portal.call(db.wallet_accounts.update_one, {"_id": pool_key}, {"$inc": {"available": -top_up}})
+            if c.portal.call(db.founder_pass_holdings.find_one, {"user_id": uid, "paid_in_app": True}):
+                c.portal.call(db.wallet_accounts.update_one, {"_id": pool_key}, {"$inc": {"available": -200_000_000}})
             c.portal.call(db.users.delete_one, {"id": uid})
             c.portal.call(db.founder_pass_applications.delete_many, {"user_id": uid})
             c.portal.call(db.founder_pass_holdings.delete_many, {"user_id": uid})

@@ -11,9 +11,10 @@ from mongomock_motor import AsyncMongoMockClient  # noqa: E402
 import presale_gate as pg  # noqa: E402
 from core.ttl_cache import invalidate  # noqa: E402
 
-CELLS = [{"x": 1, "y": 1, "district": 1, "zone": "a", "pre_business": "farm"},
-         {"x": 2, "y": 1, "district": 1, "zone": "a", "pre_business": "farm"},
-         {"x": 3, "y": 1, "district": 2, "zone": "a", "pre_business": "farm"}]
+# bio_farm — a real tier-1 type (only T1 lots can be a free trial, zero_business.is_trial_type)
+CELLS = [{"x": 1, "y": 1, "district": 1, "zone": "a", "pre_business": "bio_farm"},
+         {"x": 2, "y": 1, "district": 1, "zone": "a", "pre_business": "bio_farm"},
+         {"x": 3, "y": 1, "district": 2, "zone": "a", "pre_business": "bio_farm"}]
 
 
 async def _db(**presale):
@@ -21,7 +22,7 @@ async def _db(**presale):
     db = AsyncMongoMockClient()["t"]
     await db.islands.insert_one({"id": "ton_island", "cells": CELLS})
     doc = {"type": "presale", "active": True, "map_id": "ton_island",
-           "selected_plots": [{"x": c["x"], "y": c["y"], "business_type": "farm"} for c in CELLS]}
+           "selected_plots": [{"x": c["x"], "y": c["y"], "business_type": "bio_farm"} for c in CELLS]}
     doc.update(presale)
     await db.admin_settings.insert_one(doc)
     return db

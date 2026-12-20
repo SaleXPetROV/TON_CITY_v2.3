@@ -163,7 +163,8 @@ async def collect(db, loan, amount, stamp, channel, *, payer=None, day=None):
         "status":"completed","created_at":stamp})
     # Principal is a balance-sheet movement, not fee income.
     if principal and not bank:
-        await ledger.record(db,"credit_principal",float(grams(principal)),user_id=uid,ref=cid,breakdown=breakdown)
+        await ledger.record(db,"credit_principal",float(grams(principal)),user_id=uid,ref=cid,breakdown=breakdown,
+                            operation_id=op)
     await ledger.record(db,"credit_interest",float(grams(penalty + (0 if bank else interest))),
-                        user_id=uid,ref=cid,breakdown=breakdown)
+                        user_id=uid,ref=cid,breakdown=breakdown,operation_id=op)
     return {"status":"paid" if not left else "partial","paid_amount":float(grams(n)),"remaining":remaining}

@@ -28,7 +28,7 @@ import logging
 import random
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,8 @@ async def seed_defaults(db) -> Dict[str, int]:
                 {"kind": "resource", "resource": "quartz", "min": 15, "max": 40, "weight": 20},
                 {"kind": "resource", "resource": "chips", "min": 3, "max": 8, "weight": 10},
                 {"kind": "resource", "resource": "logistics", "min": 3, "max": 8, "weight": 10},
-                {"kind": "resource", "resource": "neuro_core", "min": 1, "max": 1, "weight": 5},
+                # ТЗ H5: a T3 resource from a free chest is rare (×0.3 of the audited weight 5)
+                {"kind": "resource", "resource": "neuro_core", "min": 1, "max": 1, "weight": 1.5},
             ]})
         made["containers"] = 1
     if not await db.mg_nfts.count_documents({}):
@@ -504,9 +505,42 @@ async def public_chest(db, uc: Dict) -> Dict:
             "waiting_space": uc.get("waiting_space")}
 
 
-async def chests_today(db, uid: str) -> int:
-    d = await _find(db, "mg_chest_days", {"user_id": uid, "day": msk_day()})
-    return int((d or {}).get("n", 0))
+CLUSTER_BIG = 25      # a fingerprint shared by more accounts (a popular phone model) links nobody — as multi_accounts.BIG_GROUP
+
+
+async def risk_cluster(db, uid: str) -> Set[str]:
+    """Accounts of one device = one risk cluster for the daily chest budget (ТЗ H5): the same FingerprintJS visitor
+    (antifraud.fingerprints) or the same app storage on one device (device_watch, the strong mark). An IP alone never
+    links accounts (a family, an office, a mobile operator), a visitor shared by more than CLUSTER_BIG accounts neither;
+    a group the admin marked «не мульти» (multi_account_reviews) plays on its own budgets."""
+    members = {uid}
+    try:
+        visitors = await db.fingerprints.distinct("visitor_id", {"user_id": uid, "visitor_id": {"$nin": [None, ""]}})
+        for v in visitors[:20]:
+            users = {u for u in await db.fingerprints.distinct("user_id", {"visitor_id": v}) if u}
+            if len(users) <= CLUSTER_BIG:
+                members |= users
+        import device_watch
+        members |= await device_watch.same_device_users(db, uid)
+    except Exception as e:  # noqa: BLE001 — a broken signal must not stop the game
+        logger.warning("mg risk cluster %s: %s", uid, e)
+        return {uid}
+    if len(members) > 1:
+        async for r in db.multi_account_reviews.find({"decision": "not_multi", "user_ids": uid}, {"_id": 0, "user_ids": 1}):
+            if members <= set(r.get("user_ids") or []):
+                return {uid}
+    return members
+
+
+async def chests_today(db, uid: str, members: Optional[Set[str]] = None) -> int:
+    """Chests of the MSK day counted against the player's budget: his own and those of his risk cluster."""
+    members = members if members is not None else await risk_cluster(db, uid)
+    day = msk_day()
+    if len(members) <= 1:
+        d = await _find(db, "mg_chest_days", {"user_id": uid, "day": day})
+        return int((d or {}).get("n", 0))
+    return sum([int(d.get("n", 0)) async for d in db.mg_chest_days.find({"user_id": {"$in": list(members)}, "day": day},
+                                                                         {"_id": 0, "n": 1})])
 
 
 async def take_chest_slot(db, uid: str, per_day: int) -> bool:
@@ -515,6 +549,17 @@ async def take_chest_slot(db, uid: str, per_day: int) -> bool:
     await db.mg_chest_days.update_one({"user_id": uid, "day": day}, {"$setOnInsert": {"user_id": uid, "day": day, "n": 0}}, upsert=True)
     r = await db.mg_chest_days.update_one({"user_id": uid, "day": day, "n": {"$lt": int(per_day)}}, {"$inc": {"n": 1}})
     return bool(r.modified_count)
+
+
+async def take_cluster_slot(db, uid: str, per_day: int, members: Set[str]) -> bool:
+    """After the player's own slot: the whole risk cluster stays within `per_day`. The counters are summed AFTER the own
+    increment, so two accounts of a cluster racing each other can only both lose the slot, never both win it."""
+    if len(members) <= 1:
+        return True
+    if await chests_today(db, uid, members) <= int(per_day):
+        return True
+    await db.mg_chest_days.update_one({"user_id": uid, "day": msk_day(), "n": {"$gt": 0}}, {"$inc": {"n": -1}})
+    return False
 
 
 async def game_chest(db, uid: str, session_id: str, stars: int, cfg: Dict, notify: Optional[str] = "app") -> Dict:
@@ -528,6 +573,10 @@ async def game_chest(db, uid: str, session_id: str, stars: int, cfg: Dict, notif
         out["reason"] = "low_stars"
     elif not await take_chest_slot(db, uid, per_day):
         out["reason"] = "daily_limit"
+    elif not await take_cluster_slot(db, uid, per_day, members := await risk_cluster(db, uid)):
+        out["reason"] = "daily_limit"
+        out["cluster"] = True                              # the budget of the device is spent by its other accounts
+        await log_anomaly(db, uid, "cluster_chest_limit", session_id, {"accounts": sorted(members)[:20]})
     else:
         uc = await grant_container(db, uid, cid, "game", session_id, notify=notify)
         out.update(given=True, user_container_id=uc["id"], opened=uc.get("status") == "opened", chest=await public_chest(db, uc))
