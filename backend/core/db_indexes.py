@@ -22,8 +22,7 @@ INDEXES = {
     "user_task_status": [[("user_id", 1), ("status", 1)]],
     # City Market
     "mm_trades": [[("ts", -1)], [("side", 1), ("user_id", 1)], [("day", 1)]],
-    "mm_daily": [[("day", 1)]],
-    "mm_inventory": [[("resource", 1)]],
+    # mm_daily.day / mm_inventory.resource are unique: market_maker.ensure_unique_indexes creates them
     # smart notifications
     "smart_tg_queue": [[("deliver_after", 1)], [("user_id", 1), ("kind", 1), ("ref", 1)]],
     "market_price_snapshots": [[("ts", 1)]],

@@ -17386,8 +17386,7 @@ async def startup_event():
     await db.partner_program_progress.create_index([("program_id", 1), ("user_id", 1), ("period_id", 1)],
         unique=True, partialFilterExpression={"period_id": {"$exists": True}})
     await db.operation_receipts.create_index([("actor", 1), ("created_at", -1)])
-    await db.mm_daily.create_index("day", unique=True)
-    await db.mm_inventory.create_index("resource", unique=True)
+    await market_maker.ensure_unique_indexes(db)
     """Initialize services on startup"""
     logger.info("🚀 Starting GRAM City Builder API...")
     from security.security_router import _ensure_passkey_indexes

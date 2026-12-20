@@ -300,6 +300,20 @@ async def reserve_bonus_budget(db, cost_ton: float, *, admin: bool = True, cap_c
     raise HTTPException(409, "city_bonus_budget_exhausted")
 
 
+async def ensure_unique_indexes(db) -> None:
+    """One row per day / per resource. An older plain index of the same name (core.db_indexes used to create it, and
+    it may already exist on a live database) is replaced, so the start-up never fails on the name clash."""
+    from pymongo.errors import OperationFailure
+    for coll, field in (("mm_daily", "day"), ("mm_inventory", "resource")):
+        try:
+            await db[coll].create_index(field, unique=True)
+        except OperationFailure as exc:
+            if exc.code not in (85, 86):          # IndexOptionsConflict / IndexKeySpecsConflict
+                raise
+            await db[coll].drop_index(f"{field}_1")
+            await db[coll].create_index(field, unique=True)
+
+
 async def stock(db) -> Dict[str, Dict[str, float]]:
     rows = await db.mm_inventory.find({}, {"_id": 0}).to_list(500)
     return {r["resource"]: r for r in rows}
@@ -689,8 +703,7 @@ async def run_buy_side(db, apply_sale, dry=False, only_listing=None, newbie_dela
     if dry or atomic.active():
         return await _buy_pass(db, apply_sale, dry, only_listing, newbie_delay_min, instant)
     # Re-read limits and stock in each transaction. Concurrent purchases contend on the day's row.
-    await db.mm_daily.create_index("day", unique=True)
-    await db.mm_inventory.create_index("resource", unique=True)
+    await ensure_unique_indexes(db)
     await db.mm_trades.create_index([("side", 1), ("resource", 1), ("ts", -1)])
     query = {"status": "active", "is_bot": {"$ne": True}, "tutorial": {"$ne": True},
              "seller_id": {"$nin": ["BOT_ADMIN", CITY_MARKET_ID]}}
