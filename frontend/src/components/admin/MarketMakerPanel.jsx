@@ -69,19 +69,16 @@ function DailyBars({ series }) {
   );
 }
 
-const PLAYER_LIMIT_KEYS = new Set(['min_lot_age_min', 'newbie_delay_min', 'auto_price_delay_min']);
+const PLAYER_LIMIT_KEYS = new Set(['newbie_delay_min', 'auto_price_delay_min']);
 
 const FIELDS = [
-  { key: 'daily_budget_ton', label: 'Дневной бюджет выкупа за реальные деньги (GRAM)', step: '0.1' },
-  { key: 'bonus_daily_cap_city', label: 'Лимит бонусных выплат всем новичкам в день ($CITY)', step: '100' },
-  { key: 'per_newbie_daily_cap_city', label: 'Лимит бонусных выплат одному новичку в день ($CITY)', step: '10' },
+  { key: 'bonus_daily_cap_city', label: 'Лимит бонусных выплат всем игрокам в день ($CITY)', step: '100' },
+  { key: 'per_newbie_daily_cap_city', label: 'Лимит бонусных выплат одному игроку в день ($CITY)', step: '10' },
   { key: 'buy_discount_pct', label: 'Выкуп: дешевле базовой цены на (%)', step: '1' },
   { key: 'sell_markup_pct', label: 'Продажа: дороже базовой цены на (%)', step: '1' },
-  { key: 'min_lot_age_min', label: 'Лоты игроков 1+: ждать покупателя (мин)', step: '1' },
-  { key: 'newbie_delay_min', label: 'Первая продажа новичка: выкуп через (мин)', step: '1' },
-  { key: 'newbie_max_units', label: 'Первая продажа новичка: до (ед.)', step: '1' },
-  { key: 'auto_price_delay_min', label: 'Следующие лоты новичка: выкуп через (мин)', step: '1' },
-  { key: 'player_daily_cap_ton', label: 'Лимит на игрока 1+ в день (GRAM)', step: '0.1' },
+  { key: 'newbie_delay_min', label: 'Первая продажа игрока: выкуп через (мин)', step: '1' },
+  { key: 'newbie_max_units', label: 'Первая продажа игрока: до (ед.)', step: '1' },
+  { key: 'auto_price_delay_min', label: 'Следующие лоты: выкуп через (мин)', step: '1' },
   { key: 'player_daily_cap_units', label: 'Лимит на игрока в день (ед.)', step: '10' },
   { key: 'inventory_cap_units', label: 'Мин. цель запаса на ресурс (ед.)', step: '100' },
   { key: 'inventory_max_units', label: 'Потолок запаса на ресурс (ед.)', step: '1000' },
@@ -89,7 +86,7 @@ const FIELDS = [
   { key: 'stock_cover_days', label: 'Цель запаса: дней продаж города', step: '0.5' },
   { key: 'stock_units_per_seller', label: 'Цель запаса: ед. на активного продавца', step: '10' },
   { key: 'demand_window_days', label: 'Спрос считать за (дней)', step: '1' },
-  { key: 'max_player_share_pct', label: 'Макс. доля одного игрока 1+ в выкупе дня (%)', step: '1' },
+  { key: 'max_player_share_pct', label: 'Макс. доля одного игрока в выкупе дня (%)', step: '1' },
 ];
 
 export default function MarketMakerPanel({ token }) {
@@ -190,8 +187,7 @@ export default function MarketMakerPanel({ token }) {
           <Building2 className="w-5 h-5 text-cyber-cyan" />
           <span className="font-bold text-white">Городской рынок</span>
         </div>
-        {[['newbie_buy_enabled', 'Выкуп у новичков', 'mm-newbie-switch'],
-          ['real_buy_enabled', 'Выкуп за реальные деньги', 'mm-real-switch'],
+        {[['newbie_buy_enabled', 'Выкуп у игроков (бонусом)', 'mm-newbie-switch'],
           ['sell_enabled', 'Продажа из запаса', 'mm-sell-switch']].map(([key, label, tid]) => (
           <label key={key} className="flex items-center gap-2 text-sm">
             <Switch checked={!!form[key]} disabled={busy} onCheckedChange={(v) => save({ [key]: v })} data-testid={tid} />
@@ -203,7 +199,7 @@ export default function MarketMakerPanel({ token }) {
             <Button key={d} size="sm" variant={days === d ? 'default' : 'outline'} className="h-8 text-xs" onClick={() => setDays(d)}>{d} дн.</Button>
           ))}
           <Button size="sm" variant="outline" className="h-8 text-xs" onClick={load} disabled={busy}><RefreshCw className="w-3.5 h-3.5" /></Button>
-          <Button size="sm" className="h-8 text-xs" onClick={runNow} disabled={busy || (!form.newbie_buy_enabled && !form.real_buy_enabled && !form.sell_enabled)} data-testid="mm-run-now"><Play className="w-3.5 h-3.5 mr-1" />Запустить цикл</Button>
+          <Button size="sm" className="h-8 text-xs" onClick={runNow} disabled={busy || (!form.newbie_buy_enabled && !form.sell_enabled)} data-testid="mm-run-now"><Play className="w-3.5 h-3.5 mr-1" />Запустить цикл</Button>
         </div>
       </div>
 
@@ -219,13 +215,13 @@ export default function MarketMakerPanel({ token }) {
 
       {/* KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
-        <Kpi label="Выкуплено городом" value={ton(t.bought_ton)} sub={`${t.bought_units} ед. · реальн. ${ton(t.bought_real_ton)} · бонус ${ton(t.bought_bonus_ton)}`} />
+        <Kpi label="Выкуплено городом" value={ton(t.bought_ton)} sub={`${t.bought_units} ед. · всё бонусом`} />
         <Kpi label="Продано городом" value={ton(t.sold_ton)} sub={`${t.sold_units} ед.`} />
         <Kpi label="Результат с учётом запаса" value={ton(t.result_incl_stock_ton)}
           tone={t.result_incl_stock_ton >= 0 ? 'text-emerald-400' : 'text-red-400'}
           sub={`деньгами ${ton(t.net_cash_ton)} + запас ${ton(t.stock_value_ton)}`} />
         <Kpi label="Помог игрокам" value={`${t.unique_sellers} / ${t.unique_buyers}`}
-          sub={`продавцов / покупателей · первая продажа: ${t.newbie_sales} · лоты новичков: ${t.auto_price_sales} · дешёвые лоты: ${t.aged_lot_sales}`} />
+          sub={`продавцов / покупателей · первая продажа: ${t.newbie_sales} · следующие лоты: ${t.auto_price_sales}`} />
       </div>
 
       {/* today's budget */}
@@ -236,7 +232,6 @@ export default function MarketMakerPanel({ token }) {
             <Kpi label="Выкуплено городом сегодня" value={ton(data.today.bought_ton)} sub={`${data.today.bought_units} ед.`} />
             <Kpi label="Продано городом сегодня" value={ton(data.today.sold_ton)} sub={`${data.today.sold_units} ед.`} />
           </div>
-          <Gauge label="Реальные выплаты" used={data.today.real_spent_ton} cap={data.today.budget_ton} />
           <Gauge label="Бонусные выплаты" used={data.today.bonus_spent_ton} cap={data.today.bonus_cap_ton} />
           {data.today.skipped_share > 0 && <div className="text-[11px] text-yellow-300">Пропущено из-за лимита доли одного игрока: {data.today.skipped_share}</div>}
         </CardContent>
@@ -416,7 +411,7 @@ export default function MarketMakerPanel({ token }) {
                   <td className="py-1 pr-3">{x.units}</td>
                   <td className="py-1 pr-3">{ton(x.total_ton)}</td>
                   <td className="py-1 pr-3">{x.side === 'buy' ? (x.payout === 'real' ? 'реальный' : 'бонусный') : '—'}</td>
-                  <td className="py-1 pr-3">{{ newbie: 'первая продажа новичка', auto_price: 'лот новичка (системная цена)', aged_lot: 'дешёвый лот без покупателя' }[x.reason] || '—'}</td>
+                  <td className="py-1 pr-3">{{ newbie: 'первая продажа игрока', auto_price: 'лот по цене выкупа', aged_lot: 'дешёвый лот (старое правило)' }[x.reason] || '—'}</td>
                 </tr>
               ))}
               {!trades.length && <tr><td colSpan={7} className="py-2 text-text-muted">Сделок пока нет.</td></tr>}
@@ -451,10 +446,10 @@ export default function MarketMakerPanel({ token }) {
             <span className="text-text-muted">Выключатели выкупа и продажи — вверху вкладки.</span>
             <label className="flex items-center gap-2">
               <Switch checked={!!form.share_rule_newbies} disabled={busy} onCheckedChange={(v) => save({ share_rule_newbies: v })} data-testid="mm-share-newbies" />
-              <span className={form.share_rule_newbies ? 'text-emerald-400' : 'text-text-muted'}>Правило доли — и для новичков (уровень 0)</span>
+              <span className={form.share_rule_newbies ? 'text-emerald-400' : 'text-text-muted'}>Правило доли одного игрока</span>
             </label>
-            <span className="text-text-muted w-full">Лимит на игрока в GRAM и правило доли защищают бюджет реальных денег — по умолчанию они только для игроков 1+.
-              Новичкам город платит бонусом, их ограничивают лимиты бонусных выплат (всем и одному новичку в день).</span>
+            <span className="text-text-muted w-full">Город платит за выкуп только бонусом; выкуп ограничивают лимиты бонусных выплат (всем и одному игроку в день),
+              лимит единиц на игрока и, если включено, правило доли.</span>
           </div>
           <div className="text-xs space-y-1" data-testid="mm-resource-table">
             <div className="flex items-center justify-between">
@@ -530,11 +525,10 @@ export default function MarketMakerPanel({ token }) {
             <div>• Цены считаются от <b className="text-white">статичной базовой цены</b> ресурса: выкуп — дешевле на заданный %, продажа — дороже на заданный %. Чтобы задать свою цену для ресурса, впишите её в таблицу; пустое поле — автоматическая цена. Цена выкупа всегда должна быть ниже цены продажи.</div>
             <div>• <b className="text-white">Выкуп в сутки</b> — сколько единиц ресурса город покупает за сутки (по МСК). На «Торговле» игрок видит в стакане ордер Города на покупку: цену выкупа и сколько ещё город купит сегодня. Продажа по этой цене или дешевле исполняется сразу, без ожидания. Пусто — без своего лимита (остаются запас, бюджет и лимиты на игрока), 0 — сегодня не выкупает.</div>
             <div>• Всё, что город выкупил, <b className="text-white">автоматически выставляется на продажу</b> целиком по цене продажи.</div>
-            <div>• <b className="text-white">Новичок (бизнес уровня 0)</b> — цену пишет сам, как все. Город выкупает его лот, только если цена не выше системной; через стакан — сразу, лоты, выставленные мимо стакана, — первая продажа быстро, следующие через заданное время. Выплата на бонусный баланс в пределах лимитов (выключатель «Выкуп у новичков»).</div>
-            <div>• <b className="text-white">Игрок с бизнесом уровня 1+</b> — пишет цену сам. Рынок выкупает его лот, только если цена не выше цены выкупа города. Выплата на реальный баланс из дневного бюджета (выключатель «Выкуп за реальные деньги»).</div>
+            <div>• Игрок пишет цену сам. Город выкупает лот, только если цена не выше цены выкупа города; через стакан — сразу, лоты, выставленные мимо стакана, — первая продажа быстро, следующие через заданное время (выключатель «Выкуп у игроков»).</div>
           </div>
           <div className="text-[11px] text-text-muted">
-            Выплата продавцу: бизнес уровня 1+ — на реальный баланс, бизнес уровня 0 — на бонусный.
+            Выплата продавцу — всегда на бонусный баланс, независимо от уровня его бизнеса (решение владельца).
           </div>
           <Button size="sm" disabled={busy} data-testid="mm-save"
             onClick={() => {

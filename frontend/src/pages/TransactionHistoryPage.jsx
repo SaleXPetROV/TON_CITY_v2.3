@@ -62,7 +62,8 @@ const TO_BONUS_MARK = {
 function paidToBonus(tx) {
   if (!tx) return false;
   if (tx.to_balance === 'bonus' && tx.tx_type !== 'resource_purchase') return true;
-  return tx.seller_paid_to === 'bonus' && (tx.tx_type === 'resource_sale' || tx.tx_type === 'contract_payment_in');
+  return tx.seller_paid_to === 'bonus'
+    && ['resource_sale', 'contract_payment_in', 'business_sale', 'land_sale'].includes(tx.tx_type);
 }
 
 export default function TransactionHistoryPage({ user }) {

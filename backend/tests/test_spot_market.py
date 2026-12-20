@@ -145,7 +145,10 @@ def test_market_orders_fill_what_the_book_has_and_keep_nothing():
         r = await sm.place_buy(await _u(db, "b1"), _o(side="buy", order_type="market", amount=100))
         assert r["filled"] == 60 and r["order_id"] is None                                       # from the lowest price up
         assert (await sm.book(RES))["asks"] == []
-        # a market sell meets the bids, the unsold rest goes back to the warehouse
+        # a market sell meets the bids, the unsold rest goes back to the warehouse (City Market off: since
+        # 20 Dec 2026 it buys from every player, paid in bonus, and would take the rest at its buy price)
+        import market_maker
+        await market_maker.save_config(db, {"newbie_buy_enabled": False})
         await sm.place_buy(await _u(db, "b2"), _o(side="buy", amount=25, price="2.00"))
         have = (await _u(db, "s1"))["resources"][RES]
         r = await sm.place_sell(await _u(db, "s1"), _CU("s1"), _o(side="sell", order_type="market", amount=40))

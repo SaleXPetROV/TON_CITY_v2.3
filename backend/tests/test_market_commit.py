@@ -99,7 +99,23 @@ def test_api_resends_receipt_and_suppresses_duplicate_side_effects(monkeypatch):
     isolated(run)
 
 
-@pytest.mark.parametrize("balance",["real","bonus"])
+def test_city_never_pays_real_for_goods(monkeypatch):
+    """Owner's rule (20 Dec 2026): everything the City buys is paid in bonus; asking for a real payout is refused."""
+    import server
+    from fastapi import HTTPException
+
+    async def run(db):
+        monkeypatch.setattr(server,"db",db)
+        await db.users.insert_one({"id":"s","balance_ton":0,"bonus_balance":0})
+        with pytest.raises(HTTPException) as e:
+            await server._admin_buyout_apply_sale(listing(),10,"CITY","test",payout="real",
+                                                   city_market=True,skip_listing_update=True)
+        assert e.value.status_code == 422
+        assert (await db.users.find_one({"id":"s"}))["balance_ton"] == 0
+    isolated(run)
+
+
+@pytest.mark.parametrize("balance",["bonus"])
 def test_city_selected_asset_is_preserved_in_wallet_and_fee(monkeypatch, balance):
     import server
     import core.sale_notify

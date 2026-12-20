@@ -112,26 +112,6 @@ async def note_lease_bonus(db, user_ids, amount, *, session=None) -> bool:
     return bool(res.modified_count)
 
 
-async def city_market_payout_is_real(db, user_ids) -> bool:
-    """City Market (market maker) payout rule, set by the project owner:
-    REAL balance if the seller owns at least one business of level 1+,
-    otherwise (only level-0 businesses, or none) the BONUS balance.
-
-    Note: ordinary player-to-player sales use should_credit_bonus() above,
-    which sends proceeds to bonus as soon as the seller holds ANY level-0
-    business. The two rules differ only for sellers who own both.
-    """
-    ids = [i for i in (user_ids or []) if i]
-    docs = await db.businesses.find(
-        {"$or": [owner_query(user_ids), {"rental_owner": {"$in": ids}}], "is_trial": {"$ne": True}},
-        {"_id": 0, "level": 1, "is_seized": 1, "tutorial": 1, "is_zero_business": 1},
-    ).to_list(200)
-    # a business seized from the player (it keeps `owner` until GRAM CITY sells it) or a tutorial one is not his
-    # level 1+ business: he stays a newbie for the City Market
-    return any(int(d.get("level", 1) or 0) >= 1 and not d.get("is_seized") and not d.get("tutorial")
-               and not d.get("is_zero_business") for d in docs)
-
-
 async def create_zero_listing(db, business, seller_user_id, seller_username, uuid_mod, datetime_mod, timezone_mod, *, session=None):
     """Auto-create the marketplace lot for a freshly claimed level-0 business.
     Price is FIXED at map_price * 1.2 at claim time. Returns the listing id.

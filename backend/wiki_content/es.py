@@ -203,6 +203,7 @@ Pagas por cada punto que falta. Los puntos por debajo del 50% cuestan el doble: 
 [[table:taxes]]
 - Si el negocio garantiza un préstamo, primero devuelve el préstamo.
 - Un negocio alquilado no se puede vender mientras dure el alquiler.
+- El dinero llega en lo que pagó el comprador: dinero principal a la cuenta principal, bonus a la cuenta bonus y un pago mixto, tras el impuesto, en la misma proporción. Igual al comprar en el mapa un negocio de otro jugador.
 > Un negocio de nivel 0 no se puede vender: no es tuyo hasta que lo mejores.""",
         show=["El Marketplace: la pestaña con tus anuncios; aquí se pone un negocio en venta."],
     ),
@@ -329,8 +330,7 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
         b="""El Mercado de la Ciudad es una red de seguridad para novatos y un mercado poco activo. Compra por debajo y vende por encima del precio de tabla: con jugadores se gana más.
 - La Ciudad solo compra recursos de **nivel 1**.
 - Compra la primera venta de un novato casi al momento.
-- A un negocio de nivel 0 la Ciudad le compra al mismo precio de recompra (la orden de la Ciudad en el libro); el dinero va a la cuenta bonus.
-- Para negocios de nivel 1 o superior: lotes a precio igual o menor que el de la Ciudad; el dinero va a la cuenta principal.
+- Todo lo que la Ciudad compra a los jugadores lo paga solo a la cuenta bonus, sea cual sea el nivel del negocio del vendedor. Compra a su precio de recompra (la orden de la Ciudad en el libro).
 - Todo lo que compra, la Ciudad lo vuelve a poner en el mercado.""",
     ),
     "tenders": dict(

@@ -57,26 +57,26 @@ def test_fee_rollback_linked_and_real_loan(monkeypatch):
         assert await db.platform_ledger.count_documents({"kind":"market_tax"}) == 1
         assert result["credit_deducted"] > 0
         assert (await db.users.find_one({"id":"s"}))["balance_ton"] <= 0.018
-        assert (await db.users.find_one({"id":"a"}))["bonus_buyback"]["energy"]==10
         assert s.quest_engine.fire_sale.call_count == 1
     isolated(run)
 
 
-def test_buyout_fifty_and_insufficient_budget(monkeypatch):
+def test_buyout_fifty_once_and_paid_in_bonus(monkeypatch):
+    """Owner's rule (20 Dec 2026): what the City buys is paid on the bonus balance — no real treasury money moves."""
     async def run(db):
         s = await setup(db,monkeypatch)
         a = SimpleNamespace(id="admin",username="test")
         req=s.AdminBuyoutExecute(items=[{"listing_id":"L","amount":5}],request_id="one")
-        with pytest.raises(HTTPException):
-            await s.admin_buyout_execute(req,a)
-        assert not await db.operation_receipts.count_documents({})
-        assert (await db.market_listings.find_one({}))["amount"]==10
         await pool(db)
         results=await asyncio.gather(*(s.admin_buyout_execute(req,a) for _ in range(50)))
         assert all(r==results[0] for r in results)
         assert await db.transactions.count_documents({"tx_type":"market_purchase"})==1
         assert (await db.market_listings.find_one({}))["amount"]==5
-        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"]==985000
+        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"]==1000000
+        seller = await db.users.find_one({"id":"s"})
+        assert seller["balance_ton"]==0 and seller["bonus_balance"]>0
+        tx = await db.transactions.find_one({"tx_type":"market_purchase"})
+        assert tx["to_balance"]=="bonus" and tx["paid_real"]==0
         req.items[0].amount=2
         with pytest.raises(HTTPException):
             await s.admin_buyout_execute(req,a)
@@ -88,17 +88,17 @@ def test_city_budget_bonus_roundtrip(monkeypatch):
     async def run(db):
         s=await setup(db,monkeypatch)
         await pool(db,units=30000)
-        await mm.save_config(db,{"player_limits_enabled":False,"daily_budget_ton":0.03,
-            "buy_discount_pct":0,"real_buy_enabled":True,"newbie_buy_enabled":True})
+        await mm.save_config(db,{"player_limits_enabled":False,"bonus_daily_cap_city":30,
+            "buy_discount_pct":0,"newbie_buy_enabled":True})
         await db.market_listings.insert_one(listing("L2"))
         await db.mm_daily.insert_one({"day":mm._day()})
         await asyncio.gather(*(mm.run_buy_side(db,s._admin_buyout_apply_sale,only_listing=k) for k in ["L","L2"]))
-        assert await db.mm_trades.count_documents({"payout":"real"})==1
-        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"]==0
-        await db.users.update_one({"id":"s"},{"$set":{"bonus_buyback.energy":10}})
-        await mm.run_buy_side(db,s._admin_buyout_apply_sale)
+        # a level-1 seller, yet paid in bonus; the day's bonus cap (30 $CITY) lets one lot through
         assert await db.mm_trades.count_documents({"payout":"bonus"})==1
-        assert (await db.users.find_one({"id":"s"}))["bonus_balance"]>0
+        assert not await db.mm_trades.count_documents({"payout":"real"})
+        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"]==30000
+        seller = await db.users.find_one({"id":"s"})
+        assert seller["balance_ton"]==0 and seller["bonus_balance"]>0
     isolated(run)
 
 
@@ -434,13 +434,12 @@ def test_city_seller_limit_race_with_disabled_wait(monkeypatch):
     async def run(db):
         s = await setup(db, monkeypatch)
         await pool(db)
-        await mm.save_config(db, {"player_limits_enabled":False, "daily_budget_ton":1,
-            "buy_discount_pct":0, "real_buy_enabled":True, "player_daily_cap_units":10})
+        await mm.save_config(db, {"player_limits_enabled":False, "buy_discount_pct":0, "player_daily_cap_units":10})
         await db.market_listings.insert_one(listing("L2"))
         await db.mm_daily.insert_one({"day":mm._day()})
         await asyncio.gather(*(mm.run_buy_side(db,s._admin_buyout_apply_sale,only_listing=k) for k in ["L","L2"]))
-        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"] == 970000
-        assert await db.mm_trades.count_documents({"payout":"real"}) == 1
+        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"] == 1000000
+        assert await db.mm_trades.count_documents({"payout":"bonus"}) == 1
         assert (await db.users.find_one({"id":"r"}))["balance_ton"] == 0
     isolated(run)
 
@@ -484,8 +483,7 @@ def test_city_best_price_not_blocked_by_4999_old_lots(monkeypatch):
     async def run(db):
         s = await setup(db, monkeypatch)
         await pool(db, units=30000)
-        await mm.save_config(db, {"player_limits_enabled":False, "daily_budget_ton":1,
-            "buy_discount_pct":0, "real_buy_enabled":True})
+        await mm.save_config(db, {"player_limits_enabled":False, "buy_discount_pct":0})
         await db.market_listings.create_index([("status",1), *mm.BUY_ORDER])
         await db.market_listings.create_index("id")
         await db.market_listings.insert_many([dict(listing(f"old-{i}"), price_per_unit=.005,
@@ -493,5 +491,5 @@ def test_city_best_price_not_blocked_by_4999_old_lots(monkeypatch):
         out = await mm.run_buy_side(db, s._admin_buyout_apply_sale)
         assert out["bought"] == 1
         assert await db.market_listings.count_documents({"status":"active","price_per_unit":.005}) == 4999
-        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"] == 0
+        assert (await db.wallet_accounts.find_one({"account":"treasury:city"}))["available"] == 30000
     isolated(run)

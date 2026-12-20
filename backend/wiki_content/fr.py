@@ -203,6 +203,7 @@ Vous payez chaque point manquant. Les points sous 50 % coûtent double : à 1 $C
 [[table:taxes]]
 - Si l’entreprise garantit un prêt, remboursez d’abord le prêt.
 - Une entreprise louée ne peut pas être vendue pendant la location.
+- L’argent arrive dans la monnaie de l’acheteur : argent principal sur le compte principal, bonus sur le compte bonus, un paiement mixte, après taxe, dans la même proportion. De même pour une entreprise achetée à un autre joueur sur la carte.
 > Une entreprise de niveau 0 ne se vend pas : elle n’est pas à vous tant que vous ne l’améliorez pas.""",
         show=["Le Marketplace : l’onglet de vos annonces ; c’est ici qu’on met une entreprise en vente."],
     ),
@@ -329,8 +330,7 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
         b="""Le Marché de la Ville est un filet de sécurité pour les débutants et un marché peu actif. Il achète sous le prix de référence et vend au-dessus : commercer entre joueurs rapporte plus.
 - La Ville n’achète que l’**échelon 1**.
 - Elle achète la première vente d’un débutant presque tout de suite.
-- À une entreprise de niveau 0, la Ville achète au même prix de rachat (l’ordre de la Ville dans le carnet) ; l’argent va au compte bonus.
-- Pour le niveau 1 et plus : les lots à son prix ou moins ; l’argent va au compte principal.
+- Tout ce que la Ville achète aux joueurs est payé uniquement sur le compte bonus, quel que soit le niveau de l’entreprise du vendeur. Elle achète à son prix de rachat (l’ordre de la Ville dans le carnet).
 - Tout ce que la Ville achète, elle le remet sur le marché.""",
     ),
     "tenders": dict(

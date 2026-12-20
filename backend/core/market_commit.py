@@ -9,34 +9,6 @@ from core.settlement import credit_proceeds, settle
 CITY = "CITY_MARKET"
 
 
-async def mark_bonus(db, uid, resource, amount):
-    # A mixed lot is indivisible for the City. Keep the restriction through listing edits and cancellations.
-    if resource.startswith("$") or "." in resource:
-        raise HTTPException(409, "invalid_resource")
-    await db.users.update_one({"id": uid}, {"$inc": {"bonus_buyback." + resource: amount}})
-
-
-async def fund_buyout(db, listing, qty, target, gross):
-    from core.money import micros
-    field = "bonus_buyback." + listing["resource_type"]
-    seller = await db.users.find_one({"id": listing["seller_id"]}, {"bonus_buyback": 1})
-    if not seller:
-        raise HTTPException(409, "seller_missing")
-    blocked = int((seller.get("bonus_buyback") or {}).get(listing["resource_type"], 0))
-    if blocked > 0:
-        await db.users.update_one({"_id": seller["_id"]}, {"$inc": {field: -min(blocked, qty)}})
-        return "bonus"
-    if target == "real":
-        # A spending limit is not funding. Require an actual wallet allocation.
-        async def reserve(command):
-            await command.move("real", "treasury:city", "fees:buyback", micros(gross))
-            return {"gross": gross}
-        op = wallet.key("city_sale", listing["id"], listing["amount"])
-        await wallet.execute(db, op, "treasury:city", "city_buyback", listing["id"],
-                             {"units": qty, "gross": gross}, reserve)
-    return target
-
-
 async def reference(db, resource):
     prices = (await read_daily(db) or {}).get("prices") or {}
     anchor = (prices.get(resource) or {}).get("price_city") or (await table_city(db)).get(resource)
