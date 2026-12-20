@@ -9,6 +9,8 @@ from .model import BP, Island, Scenario
 
 PAIRED_DAYS = 90  # an upgrade that pays back in 60-120 days needs a horizon of the same order
 PAIRED_SEEDS = (0, 7919, 15838, 23757, 31676, 39595)  # six independent environments per paired point
+VR_DAYS, VR_WARMUP = 90, 30  # the VR balance is read on days 31-90, after the opening stock has been worked off
+VR_SEEDS = PAIRED_SEEDS[:4]  # and summed over four environments, so one queue order does not decide the ratio
 
 
 @dataclass(frozen=True)
@@ -40,6 +42,7 @@ def experiments(seed=SEED):
         "rent": {"rent_bp": 10}, "food_buyback": {"food_sink": True, "city_reserve": 25},
         "upgrade_material_tenth": {"upgrade_material": 10},
         "upgrade_cash_minus35": {"upgrade_cost": 65}, "output_x1_6": {"production": 160},
+        "warehouse_stock": {"listed": False},  # goods back in the warehouse every night: the old 10% spoilage
     }
     for name, changes in stress.items():
         yield run("stress", name, DAYS, **changes)
@@ -62,7 +65,8 @@ def experiments(seed=SEED):
     for level, activity in product((1, 5, 10), (50, 80, 100)):
         for name, changes in (("original", {}), ("output40", {"vr_supply": 140}),
                               ("inputs35", {"vr_inputs": 65}), ("output18", {"vr_supply": 118})):
-            yield run("vr", f"vr_{name}_{level}_{activity}", levels=f"L{level}", activity=activity, **changes)
+            yield run("vr", f"vr_{name}_{level}_{activity}", (VR_DAYS,), levels=f"L{level}", activity=activity,
+                      **changes)
     for seed_delta in range(1, 5):
         for name, change in (("base", {}), ("more_vr", {"vr_supply": 118}), ("cheaper", {"upgrade_cost": 65})):
             case = run("seeds", f"seed_{name}_{seed_delta}", **change)
@@ -184,17 +188,19 @@ def complete_levels(rows):
         r["non_growing"] = int(r["additional_units"] <= 0)
 
 
-def vr_stats(i):
-    s, t = i.s, i.totals["vr_experience"]
+def vr_stats(i, t, days):
+    """VR supply and demand on the stabilized window: t sums the flows of days VR_WARMUP+1..VR_DAYS over VR_SEEDS."""
+    s = i.s
     level = int(s.levels[1:])
     supply = COUNTS["vr_club"] * BOOK["vr_club", level].units * s.vr_supply / 100
     demand = sum(count * ((n * (s.vr_inputs if k in ("dex", "arena") else 100) + 99) // 100)
                  for k, count in COUNTS.items() for r, n in BOOK[k, level].inputs if r == "vr_experience")
     return {
         "case": s.name, "level": level, "activity_pct": s.activity, "supply_day": round(supply, 4),
-        "demand_day": demand, "table_ratio": ratio(supply, demand), "offered_day": ratio(t["planned"], i.day),
-        "made_day": ratio(t["made"], i.day), "needed_day": ratio(t["input_need"], i.day),
-        "matched_day": ratio(t["input_used"], i.day), "run_ratio": ratio(t["made"], t["input_need"]),
+        "demand_day": demand, "table_ratio": ratio(supply, demand), "window": f"{VR_WARMUP + 1}-{VR_DAYS}",
+        "seeds": len(VR_SEEDS), "offered_day": ratio(t["planned"], days),
+        "made_day": ratio(t["made"], days), "needed_day": ratio(t["input_need"], days),
+        "matched_day": ratio(t["input_used"], days), "run_ratio": ratio(t["made"], t["input_need"]),
         "demand_served": ratio(t["input_used"], t["input_need"]), "spoilage": t["spoilage"],
     }
 
@@ -225,6 +231,19 @@ def simulate(exp):
             row[key] = round(sum(r[key] for r in rows) / len(rows), 6)
         row["seeds"] = len(rows)
         return exp.group, {"summary": [row]}
+    if exp.group == "vr":
+        window, summaries = Counter(), []
+        for offset in VR_SEEDS:
+            i = Island(replace(exp.scenario, seed=exp.scenario.seed + offset))
+            for day in range(1, VR_DAYS + 1):
+                i.step()
+                if day == VR_WARMUP:
+                    opening = Counter(i.totals["vr_experience"])
+            window.update(i.totals["vr_experience"])
+            window.subtract(opening)
+            summaries.append(summary(i))
+        days = (VR_DAYS - VR_WARMUP) * len(VR_SEEDS)
+        return exp.group, {"summary": summaries[:1], "vr": [vr_stats(i, window, days)]}
     i = Island(exp.scenario)
     data = {"summary": [], "resources": [], "daily": [], "levels": [], "vr": []}
     for day in range(1, max(exp.horizons) + 1):
@@ -239,6 +258,4 @@ def simulate(exp):
                 data["resources"].extend(resource(i, r) for r in RES)
     if exp.group == "levels":
         data["levels"].extend(level_stats(i, r) for r in RES)
-    if exp.group == "vr":
-        data["vr"].append(vr_stats(i))
     return exp.group, data

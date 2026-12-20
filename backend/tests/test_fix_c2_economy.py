@@ -34,25 +34,28 @@ def test_chips_factory_starts_on_first_tier_goods_only():
     assert set(bc.get_consumption_breakdown("chips_factory", 1)) <= T1_GOODS
 
 
-def test_owner_restocks_yesterdays_sales_only():
+def test_owner_restocks_to_a_base_stock():
+    """C3: the listing covers the expected sales until the next batch plus a safety stock; stock is subtracted."""
+    world = Island(Scenario(levels="L1", activity=100))
+    world.chance = 0.5          # works every other day on average: cover 1 + 1/p = 3 days, gap variance 2
     a = Account(1, 0)
-    a.sold_before = Counter(x=4)
-    a.carried = Counter(x=2)
+    a.rate, a.spread = {"x": 4.0}, {"x": 0.0}
+    # target = 4 * 3 + 1.65 * sqrt(0 * 3 + 4 * 4 * 2) = 21.33
     a.goods = Counter(x=2)
-    assert Island.restock(a, "x", 10) == 4          # sold 4, 2 left over: 4 - 0 extra stock
-    a.goods = Counter(x=7)
-    a.carried = Counter(x=7)
-    assert Island.restock(a, "x", 10) == 1          # 7 in stock cover 4 sales but 3: make 1
-    a.goods = Counter(x=9)
-    a.carried = Counter(x=9)
-    assert Island.restock(a, "x", 10) == 0          # stock covers yesterday twice over
-    a.carried = Counter()
+    assert world.restock(a, "x", 10) == 10          # 19 short, one day's output at most
+    a.goods = Counter(x=15)
+    assert world.restock(a, "x", 10) == 6           # round(21.33 - 15)
+    a.incoming["x"] = 6
+    assert world.restock(a, "x", 10) == 0           # today's batch already covers it
+    a.incoming.clear()
+    a.goods = Counter(x=25)
+    assert world.restock(a, "x", 10) == 0           # stock above the target
     a.goods = Counter()
-    assert Island.restock(a, "x", 10) == 10         # sold out: a full day
-    a.sold_before = Counter()
-    assert Island.restock(a, "x", 10) == 10         # cold start
+    assert world.restock(a, "x", 10) == 10          # sold out: a full day
+    a.rate = {}
+    assert world.restock(a, "x", 10) == 10          # cold start
     a.goods = Counter(x=1)
-    assert Island.restock(a, "x", 10) == 0          # nothing sold, goods on the shelf
+    assert world.restock(a, "x", 10) == 0           # nothing sold, goods on the shelf
 
 
 def test_unsold_days_are_classified_and_inputs_are_not_bought_for_them():
