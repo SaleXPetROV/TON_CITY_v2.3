@@ -208,9 +208,10 @@ def test_city_stock_resold_only_after_a_buy():
 def test_cycle_and_capacity_projection():
     from tools.econ.gramcity.diagnostics import capacity, cycles
     rows = list(cycles())
-    assert len(rows) == 20
+    # M13: chips are made from first-tier goods, so the second-tier loop through chips is gone; one T1 loop per level
+    assert len(rows) == 10
     assert all(r["can_amplify_without_external_goods"] == int(not r["external_inputs"]) for r in rows)
-    assert {r["external_inputs"] for r in rows if r["requires"] == "chips>repair_kits>profit_ton>logistics>vr_experience>nft>neurocode>chips"} == {"biomass/cooling/cu/energy/quartz/scrap/traffic"}
+    assert not any("chips" in r["requires"].split(">") for r in rows)
     for row in capacity():
         assert row["applicants_per_slot"] <= 0.85
         assert row["fixed_served"] + row["fixed_unserved"] == row["applicants"]
@@ -263,8 +264,8 @@ def test_paired_runs_start_with_the_same_cash_and_other_477_plots():
                         and d["demand"] == row["demand"])
         assert float(expected["net_real_day"]) == row["net_real_day"]
         assert float(expected["net_game_day"]) == row["net_game_day"]
-        if row["level"] == 2:
-            assert not expected["marginal_game_days"] and int(expected["non_growing"]) == 1
+        if row["level"] == 2:   # H10: the casino's second level now adds output and pays back
+            assert float(expected["marginal_game_days"]) > 0 and int(expected["non_growing"]) == 0
 
 
 def test_published_runs_cover_all_scenarios():
@@ -282,15 +283,20 @@ def test_published_runs_cover_all_scenarios():
             for row in csv.DictReader(stream):
                 assert row["cash_drift_micro"] == row["bonus_drift_micro"] == "0"
 
-def test_no_seed_goods_still_blocks_entire_second_tier():
+def test_no_seed_goods_no_longer_blocks_second_tier():
+    """M13: chips start on first-tier goods, so an empty second tier refills itself within a week."""
     from tools.econ.gramcity.model import WEIGHT
     island = Island(Scenario(levels="L1", activity=100, zero_pair=True))
     chain = "chips repair_kits profit_ton logistics vr_experience nft neurocode".split()
     for owner in island.owners:
         for resource in chain:
-            owner.occupied -= WEIGHT[resource] * owner.goods.pop(resource, 0)
+            if resource in owner.goods:
+                owner.occupied -= WEIGHT[resource] * owner.goods[resource]
+                owner.goods[resource] = 0
     for resource in chain:
         island.stock[resource] = island.start[resource] = 0
-    for _ in range(5):
+    island.step()
+    assert island.totals["chips"]["made"] > 0
+    for _ in range(9):
         island.step()
-    assert all(island.totals[r]["made"] == 0 for r in chain)
+    assert all(island.totals[r]["made"] > 0 for r in chain)

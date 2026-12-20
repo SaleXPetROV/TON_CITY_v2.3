@@ -157,8 +157,8 @@ def test_contract_fed_auto_shift_and_cleanup():
     async def go():
         db, c = await _db()
         await db.tender_contracts.insert_one({"id": "k1", "status": "ACTIVE", "buyer_id": "buy", "resource_type": "quartz", "daily_amount": 10 ** 6})
-        assert "bb" not in await dl.contract_fed_business_ids(db)      # repair kits are not covered
-        await db.tender_contracts.insert_one({"id": "k2", "status": "ACTIVE", "buyer_id": "buy", "resource_type": "repair_kits", "daily_amount": 10 ** 6})
+        assert "bb" not in await dl.contract_fed_business_ids(db)      # energy is not covered
+        await db.tender_contracts.insert_one({"id": "k2", "status": "ACTIVE", "buyer_id": "buy", "resource_type": "energy", "daily_amount": 10 ** 6})
         assert "bb" in await dl.contract_fed_business_ids(db)
         await db.users.insert_one({"id": "npc-baron_kvant", "is_npc": True})
         await db.market_listings.insert_one({"id": "l1", "seller_id": "npc-baron_kvant", "status": "active"})

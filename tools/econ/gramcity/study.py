@@ -116,7 +116,7 @@ def summary(i):
         "cash_drift_micro": i.cash_check, "bonus_drift_micro": i.bonus_check,
     }
     money = ("turnover_real", "turnover_bonus", "deposits", "withdrawn", "withdraw_fees", "tax", "fees",
-             "repair", "upgrade_cash", "rent", "income", "infra", "city_spend", "city_revenue",
+             "repair", "upgrade_cash", "rent", "income", "infra", "city_spend", "city_revenue", "city_bonus_spend",
              "bonus_issued", "burn")
     record.update({field: c[field] / G for field in money})
     return record

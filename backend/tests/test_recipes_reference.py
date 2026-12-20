@@ -78,18 +78,21 @@ def test_payback_is_owner_only_and_independent_volume_limits_sales(monkeypatch):
 
 def test_no_mixed_recipes_on_startup():
     before = bc.get_consumption_breakdown("arena", 1)
+    assert set(before) == {"profit_ton", "scrap"}
     with pytest.raises(ValueError, match="review_recipe_inputs"):
-        bc.apply_config_override("arena", consumption={"1": {"vr_experience": 33, "scrap": 244}})
-    assert before == bc.get_consumption_breakdown("arena", 1) == {"profit_ton": 33, "scrap": 244}
+        bc.apply_config_override("arena", consumption={"1": {"vr_experience": before["profit_ton"],
+                                                             "scrap": before["scrap"]}})
+    assert before == bc.get_consumption_breakdown("arena", 1)
 
 
 def test_export_conversion_is_idempotent_and_preserves_input():
     from scripts.recipe_migration import convert
-    original = [{"business_type": "repair_shop", "consumption":{"1":{"chips":9, "scrap":288}}}]
+    rec = bc.get_consumption_breakdown("repair_shop", 1)
+    original = [{"business_type": "repair_shop", "consumption":{"1":{"chips":rec["profit_ton"], "scrap":rec["scrap"]}}}]
     migrated, diff = convert(original)
     assert diff == [("repair_shop","1")]
     assert "chips" in original[0]["consumption"]["1"]
-    assert migrated[0]["consumption"]["1"] == {"profit_ton":9,"scrap":288}
+    assert migrated[0]["consumption"]["1"] == {"profit_ton":rec["profit_ton"],"scrap":rec["scrap"]}
     assert convert(migrated) == (migrated, [])
     original[0]["consumption"]["1"]["chips"] = 99
     with pytest.raises(ValueError):

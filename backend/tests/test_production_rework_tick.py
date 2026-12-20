@@ -11,6 +11,7 @@ import mongomock_motor
 from motor.motor_asyncio import AsyncIOMotorClient
 
 import background_tasks as bt
+import business_config as bc
 from core import production as p, production_tick as tick, production_batch as batch
 
 NOW = datetime(2026, 12, 16, 13, tzinfo=timezone.utc)
@@ -52,7 +53,8 @@ def setup(monkeypatch, fn, *, real=False):
 
 def test_validator_carry_survives_dry_run_and_replay(monkeypatch):
     async def go(db):
-        await db.users.insert_one({"id": "u", "resources": {"energy": 259, "neurocode": 36}})
+        day_inputs = bc.get_consumption_breakdown("validator", 1)
+        await db.users.insert_one({"id": "u", "resources": dict(day_inputs)})
         await db.businesses.insert_one(business("v", business_type="validator"))
         user = await db.users.find_one({})
         biz = await db.businesses.find_one({})
@@ -66,7 +68,8 @@ def test_validator_carry_survives_dry_run_and_replay(monkeypatch):
             assert await db[collection].count_documents({}) == 0
         summary = await bt.economic_tick(now=NOW)
         assert summary["total_production"] == {"neuro_core": .002083}
-        assert summary["total_consumption"] == {"energy": .179861, "neurocode": .025}
+        # one minute of a day's recipe, rounded down to micro-units
+        assert summary["total_consumption"] == {r: q * 10**6 // 1440 / 10**6 for r, q in day_inputs.items()}
         after = await db.businesses.find_one({})
         assert after["production_carry"]["neuro_core"] > 0
         assert after["produced_total"] == summary["total_production"]

@@ -57,7 +57,7 @@ def test_market_analytics():
             assert c.get("/api/analytics/resource/nope").status_code == 404
             ch = c.get("/api/economy/chain").json()
             chips = next(x for x in ch["businesses"] if x["code"] == "chips_factory")
-            assert chips["produces"] == "chips" and set(chips["consumes"]) == {"quartz", "repair_kits"}
+            assert chips["produces"] == "chips" and set(chips["consumes"]) == {"quartz", "energy"}
             assert len(ch["resources"]) == 21
         finally:
             c.portal.call(db.market_trades.delete_many, {"$or": [{"buyer_id": b}, {"seller_id": s}, {"ref": f"sc-{tag}"}]})

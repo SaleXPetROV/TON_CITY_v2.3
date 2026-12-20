@@ -3,6 +3,8 @@ from collections import Counter, deque
 from dataclasses import dataclass, field
 from random import Random
 
+from market_maker import stock_target
+
 from .config import (
     BOOK, CAP, CITY, G, MAKER, MIN_WITHDRAW, PRICE, RES, SEED, SLOTS, T3_CAP, TAX, TIER,
     TRADE_BP, WEIGHT, WITHDRAW_BP, Recipe, select_slots, warehouse_spoilage,
@@ -181,6 +183,7 @@ class Island:
         self.city = Account(-2, s.city_reserve * G)
         self.cash_open = self.city.real + self.cohort.real + sum(o.real for o in self.owners)
         self.city_stock = Counter()
+        self.city_sales = deque(maxlen=max(1, int(MAKER.get("demand_window_days") or 7)))
         self.counters = Counter()
         self.traded = set()
         self.prices = PRICE.copy()
@@ -228,8 +231,7 @@ class Island:
 
     def settle(self, buyer, seller, r, qty, unit_price):
         cash, promo = buyer.pay(qty * unit_price)
-        city_purchase = buyer is self.city
-        real, bonus, fee = sale_split(cash, promo, TAX[r], 0 if city_purchase else self.s.fee_bp)
+        real, bonus, fee = sale_split(cash, promo, TAX[r], self.s.fee_bp)
         seller.real += real
         seller.bonus += bonus
         seller.pnl_real += real
@@ -243,16 +245,12 @@ class Island:
         c["tax"] += cash - real - fee
         c["fees"] += fee
         c["burn"] += promo - bonus
-        if city_purchase:
-            d["city_buy"] += qty
-            c["city_spend"] += cash
-        else:
-            d["p2p"] += qty
-            d["turnover"] += cash + promo
-            c["turnover_real"] += cash
-            c["turnover_bonus"] += promo
-            c["fills"] += 1
-            self.traded.add(seller.uid)
+        d["p2p"] += qty
+        d["turnover"] += cash + promo
+        c["turnover_real"] += cash
+        c["turnover_bonus"] += promo
+        c["fills"] += 1
+        self.traded.add(seller.uid)
         seller.remove(r, qty)
         self.available[r] -= qty
 
@@ -414,36 +412,56 @@ class Island:
                     self.flow[r]["buff_sink"] += qty
 
     def buyback(self, owners):
-        """Optional finite City bid for residual T1. Optional separate NPC consumption of food."""
+        """City bid for residual goods, paid only in bonus (owner decision 20.12.2026): no real money leaves the City.
+
+        Bounded by the daily bonus cap, the stock target of market_maker.stock_target and the per-player caps.
+        Optional separate NPC consumption of food on the same terms."""
         s = self.s
-        ceiling = s.city_daily * G * s.city_limit // 100
-        left = min(self.city.real, ceiling)
+        self.city_sales.append(Counter({r: d["city_sell"] for r, d in self.flow.items() if d["city_sell"]}))
+        ceiling = MAKER["bonus_daily_cap_city"] * (G // CITY) * s.city_limit // 100
+        left = ceiling
         if s.no_buyers or not left:
             return
-        cap = int(MAKER["inventory_cap_units"] * s.city_limit / 100)
+        sellers = Counter(r for a in owners for r, q in a.goods.items() if q)
+        cap = {r: int(stock_target(MAKER, r, sum(c[r] for c in self.city_sales) / len(self.city_sales),
+                                   sellers[r])["target"] * s.city_limit / 100)
+               for r in MAKER["buy_resources"]}
+        floor = int(MAKER["inventory_cap_units"] * s.city_limit / 100)  # food sink: NPC use, not City stock
+        share = ceiling * MAKER.get("max_player_share_pct", 100) // 100
         bid = {r: round(p * (100 - MAKER["buy_discount_pct"]) / 100) for r, p in PRICE.items()}
+        c = self.counters
         for a in owners:
             spent = units = 0
             for r, stock in a.goods.items():
                 food = s.food_sink and r == "profit_ton"
                 if not stock or (not food and r not in MAKER["buy_resources"]):
                     continue
-                q = min(stock, cap - self.city_stock[r], left // bid[r],
-                        MAKER["player_daily_cap_units"] - units,
-                        (round(MAKER["player_daily_cap_ton"] * G) - spent) // bid[r],
-                        (ceiling * MAKER["max_player_share_pct"] // 100 - spent) // bid[r])
+                q = min(stock, cap.get(r, floor) - self.city_stock[r], left // bid[r],
+                        MAKER["player_daily_cap_units"] - units, (share - spent) // bid[r])
                 if food:
                     q = min(q, 8 - self.flow[r]["npc_sink"])
                 if q <= 0:
                     continue
-                self.settle(self.city, a, r, q, bid[r])
+                paid = q * bid[r]
+                _, net, _ = sale_split(0, paid, TAX[r], 0)
+                a.bonus += net
+                a.pnl_bonus += net
+                a.sold[r] += q
+                a.remove(r, q)
+                self.available[r] -= q
+                c["bonus_issued"] += paid
+                c["burn"] += paid - net
+                c["city_bonus_spend"] += paid
+                d = self.flow[r]
+                d["receipts_bonus"] += net
+                d["city_buy"] += q
                 if food:
-                    self.flow[r]["npc_sink"] += q
+                    d["npc_sink"] += q
                 else:
                     self.city_stock[r] += q
                 units += q
-                spent += q * bid[r]
-                left -= q * bid[r]
+                spent += paid
+                left -= paid
 
     def close_storage(self):
         self.stock = Counter()

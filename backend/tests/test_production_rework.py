@@ -7,6 +7,7 @@ import random
 import pytest
 from bson import BSON
 
+import business_config as bc
 from core import production as p
 
 NOW = datetime(2026, 12, 16, 13, tzinfo=timezone.utc)
@@ -30,7 +31,7 @@ def test_1440_ticks_and_bson_restart(cfg, level):
         if minute == 714:
             b, stock = [BSON(BSON.encode(doc)).decode() for doc in (b, stock)]
             assert b["production_carry"]["neuro_core"]
-    assert stock == {"energy": 0, "neurocode": 0, "neuro_core": [3, 5, 7][level-1]}
+    assert stock == {"energy": 0, "neurocode": 0, "neuro_core": bc.get_production("validator", level)}
     assert b["production_carry"]["neuro_core"] == 0
     assert b["consumption_carry"] == {"energy": 0, "neurocode": 0}
 
