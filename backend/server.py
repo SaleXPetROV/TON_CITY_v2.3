@@ -4209,7 +4209,10 @@ async def get_my_warehouse_value(current_user: User = Depends(get_current_user))
     if not user:
         return {"basis": "level0", "total_city": 0, "items": {}}
     from core.pricing import level0_price_ton
-    target = await market_maker.payout_target(db, user)
+    import zero_business as _zb
+    # by the seller's business, not by the payout asset: the City pays everyone bonus now
+    level0 = await _zb.seller_paid_in_bonus(
+        db, {user.get("id"), user.get("wallet_address"), user.get("email"), user.get("username")} - {None, ""})
     cfg = await market_maker.get_config(db)
     items, total = {}, 0.0
     for res, amount in (user.get("resources") or {}).items():
@@ -4220,14 +4223,14 @@ async def get_my_warehouse_value(current_user: User = Depends(get_current_user))
         if units < 1 or str(res).endswith("_tutorial") or res not in RESOURCE_TYPES:
             continue
         units = math.floor(units)
-        if target == "bonus":
+        if level0:
             unit_city = round((await level0_price_ton(db, res)) * 1000.0, 4)
         else:
             unit_city = market_maker.prices_city(cfg, res)[0]
         value = round(units * unit_city, 2)
         items[res] = {"units": units, "unit_city": unit_city, "value_city": value}
         total += value
-    return {"basis": "level0" if target == "bonus" else "city_market", "total_city": round(total, 2), "items": items}
+    return {"basis": "level0" if level0 else "city_market", "total_city": round(total, 2), "items": items}
 
 
 @api_router.get("/tier3/buffs")
@@ -6397,7 +6400,7 @@ async def _buy_land(db, data, current_user):
             {"id": biz_id, "level": 0},
             {"$set": {"owner": buyer_id, "owner_wallet": current_user.wallet_address,
                       "owner_username": buyer.get("username"), "level": 1, "on_sale": False},
-             "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "lease_ton_bonus": "", "zero_trial": ""}},
+             "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "lease_ton_bonus": "", "zero_trial": "", "lease_bonus_earned": ""}},
         )
         if not biz:
             await db.users.update_one({"id": buyer_id}, {"$inc": {"balance_ton": price}})
@@ -6411,10 +6414,13 @@ async def _buy_land(db, data, current_user):
         # ended (bought by another player) without them buying it out to level 1.
         try:
             await _zb.clawback_lease_bonus(db, old_owner_id, biz)
+            # owner's rule: the free business leaves together with the bonus earned on it
+            import zero_lease as _zl
+            await _zl.take_lease_bonus(db, biz, old_owner)
         except Exception:
             if atomic.active():
                 raise
-            pass
+            logger.exception("zero lot sale: lease bonus clawback failed for %s", biz_id)
         from business_config import get_storage_capacity as _gsc
         await db.businesses.update_one(
             {"id": biz_id},
@@ -13364,7 +13370,9 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     seller_receives, seller_tax = allocation.proceeds, allocation.fee
     if seller_receives and not await credit_proceeds(db, seller_filter, allocation):
         raise HTTPException(409, "seller_missing")
-    real_proceeds = 0.0                                   # the City never pays real money for goods
+    # The City never pays real money for goods. Credit repayment and the tax-haven levy take only real income, so a
+    # sale to the City repays nothing: bonus must never turn into real money (owner's rule; wiki «credit»).
+    real_proceeds = 0.0
 
     # Credit repayment (withhold seller's configured % per active credit)
     credit_total_deducted, credit_details = await apply_credit_deduction(

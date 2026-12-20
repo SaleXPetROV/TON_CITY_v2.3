@@ -279,21 +279,11 @@ def tables(names: List[str], lang: str, v: Dict[str, Any]) -> Dict[str, Any]:
             except Exception:
                 UPGRADE_COSTS_TABLE, BUSINESSES = {}, {}
             rows = []
-            for code, lv in UPGRADE_COSTS_TABLE.items():
-                if code not in BUSINESSES:
-                    continue
-                spans = []  # [resource, first level, last level], consecutive levels merged
-                for level in sorted(lv):
-                    r = (lv[level] or {}).get("resource")
-                    if not r:
-                        continue
-                    if spans and spans[-1][0] == r and spans[-1][2] == level - 1:
-                        spans[-1][2] = level
-                    else:
-                        spans.append([r, level, level])
+            from business_config import upgrade_spans, levels_label
+            for code in UPGRADE_COSTS_TABLE:
+                spans = upgrade_spans(code) if code in BUSINESSES else []
                 if spans:
-                    rows.append([f"{{biz:{code}}}", ", ".join(
-                        f"{{res:{r}}} ({a}–{b})" if a != b else f"{{res:{r}}} ({a})" for r, a, b in spans)])
+                    rows.append([f"{{biz:{code}}}", ", ".join(f"{{res:{r}}} ({levels_label(a, b)})" for r, a, b in spans)])
             out[n] = {"head": [u["biz_col"], u["res_col"]], "rows": rows, "note": u["upg_note"]}
         elif n == "credit":
             out[n] = {"head": [u["lender"], u["rate"]], "rows": [[u["state"], f"{v['credit_rate']}%"],

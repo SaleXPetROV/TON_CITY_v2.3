@@ -104,7 +104,7 @@ class Command:
         field = _FIELDS[asset]
         users = self.db.users
         target = {"id": uid}
-        projection = {field: 1, "id": 1, "tender_reserved_micro": 1, "frozen_city_for_tenders": 1}
+        projection = {field: 1, "id": 1, "wallet_address": 1, "tender_reserved_micro": 1, "frozen_city_for_tenders": 1}
         row = await users.find_one(target, projection, session=self.session)
         if not row:
             raise HTTPException(404, "wallet_user_missing")
@@ -144,6 +144,10 @@ class Command:
                 {"_id": row["_id"], field: after[field]}, {"$set": {field: float(expected)}}, session=self.session)
             if not corrected.matched_count:
                 raise HTTPException(409, "wallet_rounding_conflict")
+        if units < 0 and asset == "bonus":
+            import zero_business
+            await zero_business.cap_lease_bonus(self.db, [uid, row.get("wallet_address")], float(expected),
+                                                session=self.session)
         return float(expected)
 
     async def _change(self, account, asset, units, other_hold=0):

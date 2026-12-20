@@ -286,7 +286,7 @@ def create_business_mgmt_router(db):
             _res = await db.businesses.find_one_and_update(
                 {"id": business_id, "level": 0},
                 {"$set": {"level": 1, "on_sale": False},
-                 "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "expires_at": "", "zero_lease_warned": "", "lease_ton_bonus": "", "zero_trial": ""}},
+                 "$unset": {"is_zero_business": "", "zero_map_price": "", "zero_listing_id": "", "listing_id": "", "expires_at": "", "zero_lease_warned": "", "lease_ton_bonus": "", "zero_trial": "", "lease_bonus_earned": ""}},
             )
             if not _res:
                 await db.users.update_one(get_user_filter(user), {"$inc": {"balance_ton": _charge}})     # refund

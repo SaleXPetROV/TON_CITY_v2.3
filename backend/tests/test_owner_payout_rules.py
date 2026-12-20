@@ -116,6 +116,46 @@ def test_lease_end_without_earned_bonus_keeps_the_bonus_balance(monkeypatch):
     rs(go)
 
 
+def test_spent_earned_bonus_is_gone_and_a_later_gift_is_never_taken(monkeypatch):
+    """Earned 1.0 on the free business, spent all of it, then got a 1.0 quest reward: the lease end takes nothing."""
+    import zero_lease as lease
+    from core import wallet
+    from core.balance import debit_user_split
+    from core.settlement import credit_proceeds, settle
+    monkeypatch.setattr("core.notify.notify_user", AsyncMock())
+
+    async def go(db):
+        await db.users.insert_one({"id": "u", "balance_ton": 0.0, "bonus_balance": 0.0})
+        await db.businesses.insert_one(_zero("z0", "u"))
+        assert await credit_proceeds(db, {"id": "u"}, settle({"from_real": 0.0, "from_bonus": 1.0}, 1.0))
+        assert (await debit_user_split(db, {"id": "u"}, 0.6))["ok"]                     # a purchase
+        assert (await db.businesses.find_one({"id": "z0"}))["lease_bonus_earned"] == pytest.approx(0.4)
+        await wallet.transfer(db, "spend-rest", "bonus", wallet.user("u"), "fees:test", 0.4, "test", "x")
+        assert (await db.businesses.find_one({"id": "z0"}))["lease_bonus_earned"] == 0
+        await db.users.update_one({"id": "u"}, {"$inc": {"bonus_balance": 1.0}})         # quest reward
+        assert await lease._expire_zero_business(db, await db.businesses.find_one({"id": "z0"}))
+        assert (await db.users.find_one({"id": "u"}))["bonus_balance"] == pytest.approx(1.0)
+        assert not await db.transactions.count_documents({"tx_type": "zero_lease_bonus_clawback"})
+    rs(go)
+
+
+def test_free_business_taken_another_way_takes_the_earned_bonus_once(monkeypatch):
+    """Seized for inactivity or bought by another player: the earned bonus leaves too, booked once."""
+    import zero_lease as lease
+
+    async def go(db):
+        await db.users.insert_one({"id": "u", "balance_ton": 0.0, "bonus_balance": 2.0})
+        await db.businesses.insert_one(_zero("z0", "u", lease_bonus_earned=1.5))
+        biz = await db.businesses.find_one({"id": "z0"})
+        user = await db.users.find_one({"id": "u"})
+        assert await lease.take_lease_bonus(db, biz, user) == pytest.approx(1.5)
+        assert await lease.take_lease_bonus(db, biz, user) == 0         # the same business is never taken twice
+        assert (await db.users.find_one({"id": "u"}))["bonus_balance"] == pytest.approx(0.5)
+        assert await db.transactions.count_documents({"tx_type": "zero_lease_bonus_clawback"}) == 1
+        await assert_no_negatives(db)
+    rs(go)
+
+
 def _business_sale_world(monkeypatch):
     import server
     import core.sale_notify
@@ -166,4 +206,18 @@ def test_business_sale_pays_the_seller_in_the_buyers_asset(monkeypatch, real, bo
         assert tx["seller_paid_to"] == paid_to
         assert tx["seller_real"] == pytest.approx(seller_real) and tx["seller_bonus"] == pytest.approx(seller_bonus)
         await assert_no_negatives(db)
+    rs(go)
+
+
+def test_warehouse_value_basis_follows_the_business_level_not_the_payout_asset(monkeypatch):
+    """The City pays everyone bonus, but a level 1+ player's warehouse is still valued at the City buy price."""
+    import server
+    from types import SimpleNamespace
+
+    async def go(db):
+        monkeypatch.setattr(server, "db", db)
+        await db.users.insert_many([{"id": "p1", "resources": {"energy": 10}}, {"id": "p0", "resources": {"energy": 10}}])
+        await db.businesses.insert_many([{"id": "b1", "owner": "p1", "level": 2}, _zero("z0", "p0")])
+        assert (await server.get_my_warehouse_value(SimpleNamespace(id="p1")))["basis"] == "city_market"
+        assert (await server.get_my_warehouse_value(SimpleNamespace(id="p0")))["basis"] == "level0"
     rs(go)

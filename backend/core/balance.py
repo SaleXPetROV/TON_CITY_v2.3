@@ -71,7 +71,7 @@ async def debit_user_split(
             for key in fields
         ):
             raise ValueError("unsafe_extra_update")
-    proj = {"id": 1, "bonus_balance": 1, "balance_ton": 1, "frozen_city_for_tenders": 1, "tender_reserved_micro": 1, "tender_reserve_version": 1}
+    proj = {"id": 1, "wallet_address": 1, "bonus_balance": 1, "balance_ton": 1, "frozen_city_for_tenders": 1, "tender_reserved_micro": 1, "tender_reserve_version": 1}
     opts = {'session': session} if session is not None else {}
     for _ in range(8):
         u = await db.users.find_one(match, proj, **opts)
@@ -121,6 +121,10 @@ async def debit_user_split(
                 raise
             res = await db.users.find_one_and_update(filt, update, return_document=ReturnDocument.AFTER)
         if res:
+            if from_bonus:
+                import zero_business
+                await zero_business.cap_lease_bonus(db, [u.get("id"), u.get("wallet_address")],
+                                                    res.get("bonus_balance"), session=session)
             return {"ok": True, "from_bonus": from_bonus, "from_real": from_real,
                     "bonus_balance": _f(res.get("bonus_balance")), "balance_ton": _f(res.get("balance_ton"))}
     return {"ok": False, "reason": "race"}

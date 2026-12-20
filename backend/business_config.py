@@ -1385,6 +1385,25 @@ def get_business_config_matrix():
     return out
 
 
+def upgrade_spans(business_type):
+    """The upgrade material of a business by level ranges: [(resource, first level, last level), …] —
+    consecutive levels that need the same resource are merged (chips_factory: neurocode 2–3, neuro_core 4–10)."""
+    spans = []
+    for level, step in sorted((UPGRADE_COSTS_TABLE.get(business_type) or {}).items()):
+        res = (step or {}).get("resource")
+        if not res:
+            continue
+        if spans and spans[-1][0] == res and spans[-1][2] == level - 1:
+            spans[-1][2] = level
+        else:
+            spans.append([res, level, level])
+    return [tuple(x) for x in spans]
+
+
+def levels_label(first, last):
+    return f"{first}–{last}" if first != last else str(first)
+
+
 def _positive_units(value):
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise ValueError("invalid_recipe_quantity")

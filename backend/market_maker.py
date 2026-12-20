@@ -279,7 +279,7 @@ async def _inc_daily(db, inc: Dict[str, Any], set_: Optional[Dict[str, Any]] = N
     await db.mm_daily.update_one({"day": _day()}, upd, upsert=True)
 
 
-async def reserve_bonus_budget(db, cost_ton: float) -> None:
+async def reserve_bonus_budget(db, cost_ton: float, *, admin: bool = True) -> None:
     """The administration's buyout is the City buying too (owner's rule: the City pays bonus only), so it
     spends the same daily bonus budget, bonus_daily_cap_city. Reserved on the day's row with a guarded $inc:
     parallel buyouts can never overspend it. 409 when the budget is short — nothing is paid."""
@@ -291,7 +291,7 @@ async def reserve_bonus_budget(db, cost_ton: float) -> None:
     await db.mm_daily.update_one({"day": day}, {"$setOnInsert": {"day": day, "bonus_spent_ton": 0.0}}, upsert=True)
     done = await db.mm_daily.update_one(
         {"day": day, "$or": [{"bonus_spent_ton": {"$lte": room + 1e-9}}, {"bonus_spent_ton": {"$exists": False}}]},
-        {"$inc": {"bonus_spent_ton": float(cost_ton), "admin_bonus_spent_ton": float(cost_ton)}})
+        {"$inc": {"bonus_spent_ton": float(cost_ton), **({"admin_bonus_spent_ton": float(cost_ton)} if admin else {})}})
     if not done.modified_count:
         raise HTTPException(409, "city_bonus_budget_exhausted")
 
@@ -887,6 +887,12 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
                               "reason": reason, "detail": f"Будет выкуплено {units} ед. в ближайший цикл (раз в 5 мин)."})
             continue
 
+        # The day's bonus budget is shared with the administration's buyout: reserve it with the same guard.
+        try:
+            await reserve_bonus_budget(db, cost, admin=False)
+        except HTTPException:
+            skip("budget", "Исчерпан дневной бюджет бонусных выплат Города (с учётом выкупа администрацией).")
+            continue
         # Reserve atomically so a player buying the same lot at the same time
         # can never get units the City Market already took.
         from pymongo import ReturnDocument
@@ -894,6 +900,7 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
             {"id": lst["id"], "status": "active", "amount": {"$gte": units}},
             {"$inc": {"amount": -units}}, return_document=ReturnDocument.BEFORE)
         if not before:
+            await _inc_daily(db, {"bonus_spent_ton": -cost})       # give the budget back
             skip("race")
             continue
         remaining = int(before["amount"]) - units
@@ -910,6 +917,7 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
             # give the units back to the player's lot if the seller-side failed
             await db.market_listings.update_one({"id": lst["id"]},
                                                 {"$inc": {"amount": units}, "$set": {"status": "active"}})
+            await _inc_daily(db, {"bonus_spent_ton": -cost})
             logger.error(f"city market: sale failed for lot {lst['id']}: {e}")
             skip("error")
             continue
@@ -924,7 +932,7 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
                  "lot_age_min": round(age_min, 1), "ts": now.isoformat(), "day": _day(now)}
         await db.mm_trades.insert_one(dict(trade))
         res_units[res] = res_units.get(res, 0) + units
-        await _inc_daily(db, {"bonus_spent_ton": cost, "bought_ton": cost, "bought_units": units,
+        await _inc_daily(db, {"bought_ton": cost, "bought_units": units,
                               f"res_units.{res}": units, f"groups.{gid}.ton": cost, f"groups.{gid}.units": units,
                               f"groups.{gid}.bonus_ton": cost})
         bonus_left -= cost

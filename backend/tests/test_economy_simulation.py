@@ -153,7 +153,7 @@ def test_stale_balances_on_simultaneous_debits():
             await asyncio.sleep(0)
             return await db.users.find_one_and_update(*args, **kwargs)
 
-        proxy = SimpleNamespace(tender_contracts=db.tender_contracts, users=SimpleNamespace(find_one=db.users.find_one, find_one_and_update=collide))
+        proxy = SimpleNamespace(tender_contracts=db.tender_contracts, businesses=db.businesses, users=SimpleNamespace(find_one=db.users.find_one, find_one_and_update=collide))
         results = await asyncio.wait_for(asyncio.gather(*(
             debit_user_split(proxy, {"id": "p"}, 1, use_bonus=(i % 3 != 0)) for i in range(100)
         )), timeout=10)

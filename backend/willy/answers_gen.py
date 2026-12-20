@@ -63,6 +63,10 @@ def businesses(out: List[Dict[str, Any]]) -> None:
         prod = _rn(b.get("produces"))
         raws = [_rn(r) for r in (b.get("consumes") or {})]
         up_res = (UPGRADE_COSTS_TABLE.get(code, {}).get(2) or {}).get("resource")
+        from business_config import upgrade_spans, levels_label
+        spans = upgrade_spans(code)
+        up_text = ", ".join(f"«{_rn(r)}» (ур. {levels_label(a, z)})" for r, a, z in spans)
+        up_have = " ".join(f"«{_rn(r)}»: {{cfg:have:{r}}}." for r in dict.fromkeys(r for r, _, _ in spans))
         for lvl in range(1, 11):
             lq = _lv(lvl)
             _a(out, f"prod:{code}:{lvl}", "business", f"{nm}, ур. {lvl}: сколько производит", "shift",
@@ -126,8 +130,8 @@ def businesses(out: List[Dict[str, Any]]) -> None:
                                                             f"сколько стоит 1 уровень {nm}"], checks=["main_balance"])
         if up_res:
             _a(out, f"bizupres:{code}", "business", f"{nm}: каким ресурсом улучшать", "upgrade",
-               f"{icon} {nm}: для улучшения до ур. 2 и выше нужен ресурс эшелона 3 «{_rn(up_res)}» (наградный не подходит — только свой). У вас сейчас: "
-               f"{{cfg:have:{up_res}}}. Сколько штук на каждый уровень — на кнопке «Апгрейд».",
+               f"{icon} {nm}: для улучшения нужен ресурс {up_text} (наградный не подходит — только свой). У вас сейчас: "
+               f"{up_have} Сколько штук на каждый уровень — на кнопке «Апгрейд».",
                [f"какой ресурс нужен для улучшения {n}" for n in names] + [f"чем улучшать {nm}", f"{nm} апгрейд ресурс", f"{_rn(up_res)} для {nm}",
                                                                           f"что нужно для апгрейда {nm}"])
         _a(out, f"bizraw:{code}", "business", f"{nm}: где взять сырьё", "raw-materials",
@@ -172,7 +176,7 @@ def businesses(out: List[Dict[str, Any]]) -> None:
                 3: "Эшелон 3 делает редкий ресурс: из него включают бафы и улучшают бизнесы; сам бизнес может быть покровителем."}[tier]
         _a(out, f"bizrole:{code}", "business", f"{nm}: место в цепочке", "chains",
            f"{icon} {nm}: {', '.join(raws) or 'без сырья'} → {prod}. {role}"
-           + (f" Для улучшения до ур. 2+ нужен ресурс «{_rn(up_res)}»." if up_res else ""),
+           + (f" Для улучшения нужен ресурс {up_text}." if up_text else ""),
            [f"зачем нужен {n}" for n in names] + [f"{nm} цепочка", f"выгоден ли {nm}", f"стоит ли брать {nm}", f"{nm} какой эшелон",
                                                   f"что за бизнес {nm}"])
         if tier == 3:
@@ -227,9 +231,11 @@ def resources(out: List[Dict[str, Any]]) -> None:
         add("rsys", "системная цена", "zero-business",
             f"Системной цены для продажи больше нет: цену «{nm}» вы пишете сами, и с бизнесом 0 уровня тоже. Город покупает «{nm}» у всех игроков по одной цене выкупа: {{cfg:city:{r}}}. Деньги бизнеса 0 уровня идут на бонусный счёт.",
             [f"системная цена {nm}", f"цена {nm} у бизнеса 0 уровня", f"почем город купит {nm} у новичка", f"по какой цене город берет {nm} на 0 уровне"])
-        ups = [_names(c)[0] for c, lv in __import__('business_config').UPGRADE_COSTS_TABLE.items() if (lv.get(2) or {}).get("resource") == r]
+        _bc = __import__('business_config')
+        ups = [f"{_names(c)[0]} (ур. {_bc.levels_label(a, b)})" for c in _bc.UPGRADE_COSTS_TABLE
+               for res, a, b in _bc.upgrade_spans(c) if res == r]
         if ups:
-            add("rupg", "для каких улучшений", "upgrade", f"«{nm}» нужен для улучшения до ур. 2 и выше: {', '.join(ups)}.",
+            add("rupg", "для каких улучшений", "upgrade", f"«{nm}» нужен для улучшения: {', '.join(ups)}.",
                 [f"для чего {nm} в улучшении", f"какие бизнесы улучшаются {nm}", f"куда потратить {nm}", f"{nm} для апгрейда"])
         makers = [_names(c)[0] for c, x in BUSINESSES.items() if x.get("produces") == r]
         users = [_names(c)[0] for c, x in BUSINESSES.items() if r in (x.get("consumes") or {})]

@@ -85,7 +85,7 @@ Le menu ☰ contient le Wiki, l’Historique, les Récompenses, le Marketplace, 
 - Vous fixez vous-même le prix des marchandises, comme tous les joueurs. La Ville achète à son **prix de rachat**, le même pour tous. L’argent des ventes va au compte bonus.
 - Tant qu’elle est au niveau 0, un autre joueur peut l’acheter au prix de la carte ×{{zero_mult}}. Elle devient alors la sienne et vous pouvez en prendre une autre.
 - Sans amélioration avant la fin, l’entreprise revient à la Ville et la parcelle est libérée. Nous prévenons 24, 12 et 2 heures avant.
-- Quand l’entreprise revient à la Ville, le bonus gagné par vos ventes pendant la location est retiré avec elle. Les bonus des quêtes, cadeaux et parrainages restent.
+- Quand l’entreprise vous quitte — elle revient à la Ville, est saisie ou achetée par un autre joueur —, le bonus gagné par vos ventes pendant la location et pas encore dépensé est retiré avec elle. Les bonus des quêtes, cadeaux et parrainages restent.
 > Vous ne pouvez prendre une entreprise gratuite que si vous n’avez jamais eu d’entreprise de niveau 1.""",
         show=["Touchez « En vente » : la liste des entreprises offertes par la Ville s’ouvre."],
     ),
@@ -420,7 +420,7 @@ Sans le code ou la Passkey, le retrait ne passe pas.
     "credit": dict(
         t="Prêt garanti par une entreprise",
         s="De l’argent maintenant ; une part des revenus le rembourse.",
-        b="""Empruntez des $CITY contre une entreprise en garantie, à l’État ou à la banque d’un joueur. Une part de vos revenus rembourse seule.
+        b="""Empruntez des $CITY contre une entreprise en garantie, à l’État ou à la banque d’un joueur. Une part de vos revenus en argent principal rembourse seule ; les revenus en bonus (y compris les ventes à la Ville) ne remboursent pas le crédit.
 - Seulement contre une entreprise de niveau 1 ou plus, jusqu’à {{credit_max}} % de sa valeur.
 [[table:credit]]
 - Aucun paiement pendant {{credit_days}} jours (une banque fixe son propre délai) : le prêt est en retard et le taux double.

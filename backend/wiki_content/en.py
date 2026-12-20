@@ -85,7 +85,7 @@ The ☰ menu holds the Wiki, History, Game rewards, Marketplace, Settings, Help,
 - You set the goods price yourself, like every player. The City buys at its **buy price** — the same for every player. Sales money goes to the bonus account.
 - While the business is level 0, another player can buy it at the map price ×{{zero_mult}}. It then becomes theirs, and you can take a new one.
 - If you do not upgrade before the term ends, the business goes back to the City and the plot is freed. We warn you 24, 12 and 2 hours before.
-- When the business goes back to the City, the bonus you earned by selling during the lease is taken back with it. Bonuses from quests, gifts and referrals stay.
+- When the business leaves you — goes back to the City, is seized or is bought by another player — the bonus you earned by selling during the lease and have not spent is taken back with it. Bonuses from quests, gifts and referrals stay.
 > You can take a free business only if you never had a level-1 business.""",
         show=["Tap «For sale» — the list of businesses the City gives for free opens."],
     ),
@@ -420,7 +420,7 @@ Without the code or Passkey a withdrawal does not go through.
     "credit": dict(
         t="A loan secured by a business",
         s="Money now, part of the income pays it back.",
-        b="""Take $CITY secured by a business — from the state or a player's bank. Part of your income pays it back by itself.
+        b="""Take $CITY secured by a business — from the state or a player's bank. Part of your income in main money pays it back by itself; bonus income (including sales to the City) does not repay a credit.
 - Only against a business of level 1 or higher, up to {{credit_max}}% of its value.
 [[table:credit]]
 - No payment for {{credit_days}} days (a bank sets its own term) — the loan is overdue and the rate doubles.

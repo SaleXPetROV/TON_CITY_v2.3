@@ -48,10 +48,11 @@ def generated() -> List[Dict[str, Any]]:
         old = (b.get("name") or {}).get("ru") or ""
         prod = rn(b.get("produces"))
         cons = [f"{rn(r)} ({str(v).replace('.', ',')} в сутки)" for r, v in (b.get("consumes") or {}).items()]
-        up = (UPGRADE_COSTS_TABLE.get(code, {}).get(2) or {}).get("resource")
+        from business_config import upgrade_spans, levels_label
+        up = ", ".join(f"«{rn(r)}» (ур. {levels_label(a, z)})" for r, a, z in upgrade_spans(code))
         text = (f"{b.get('icon', '🏭')} {name} — бизнес эшелона {b.get('tier')}. Производит: {prod}. "
                 + (f"Расход на первом уровне — {_ru_list(cons)}. " if cons else "Сырьё не нужно. ")
-                + (f"Для улучшения до ур. 2 и выше нужен ещё ресурс «{rn(up)}»." if up else ""))
+                + (f"Для улучшения нужен ещё ресурс: {up}." if up else ""))
         q = [f"что производит {name}", f"что делает {name}", f"{name}", f"что тратит {name}", f"сырье для {name}",
              f"что нужно для улучшения {name}", f"какой ресурс нужен для апгрейда {name}", f"{name} что дает",
              f"стоит ли покупать {name}", f"чем полезен {name}"]
@@ -66,7 +67,9 @@ def generated() -> List[Dict[str, Any]]:
         name = rn(r)
         makers = [bn(c) for c, b in BUSINESSES.items() if b.get("produces") == r]
         users = [bn(c) for c, b in BUSINESSES.items() if r in (b.get("consumes") or {})]
-        ups = [bn(c) for c, lv in UPGRADE_COSTS_TABLE.items() if (lv.get(2) or {}).get("resource") == r]
+        from business_config import upgrade_spans, levels_label
+        ups = [f"{bn(c)} (ур. {levels_label(a, z)})" for c in UPGRADE_COSTS_TABLE
+               for res, a, z in upgrade_spans(c) if res == r]
         tier = info.get("tier")
         text = f"«{name}» — ресурс эшелона {tier}. Производит: {_ru_list(makers)}. Купить можно в Торговле → «Купить». "
         if users:

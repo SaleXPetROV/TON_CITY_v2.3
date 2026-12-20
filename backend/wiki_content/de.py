@@ -85,7 +85,7 @@ Im Menü ☰: Handbuch, Verlauf, Belohnungen, Marktplatz, Einstellungen, Hilfe, 
 - Den Warenpreis legst du selbst fest, wie alle Spieler. Die Stadt kauft zu ihrem **Ankaufspreis** – für alle Spieler gleich. Das Geld aus Verkäufen geht aufs Bonuskonto.
 - Solange es Stufe 0 hat, kann ein anderer Spieler es zum Kartenpreis ×{{zero_mult}} kaufen. Dann gehört es ihm, und du kannst ein neues nehmen.
 - Ohne Upgrade bis zum Ende geht das Unternehmen an die Stadt zurück und das Grundstück wird frei. Wir warnen 24, 12 und 2 Stunden vorher.
-- Geht das Unternehmen an die Stadt zurück, wird der in der Mietzeit durch Verkäufe verdiente Bonus mit eingezogen. Boni aus Quests, Geschenken und Empfehlungen bleiben.
+- Verlierst du das Unternehmen — es geht an die Stadt zurück, wird eingezogen oder von einem anderen Spieler gekauft —, wird der in der Mietzeit durch Verkäufe verdiente und noch nicht ausgegebene Bonus mit eingezogen. Boni aus Quests, Geschenken und Empfehlungen bleiben.
 > Ein Gratis-Unternehmen kannst du nur nehmen, wenn du noch nie eines der Stufe 1 hattest.""",
         show=["Tippe auf «Im Verkauf» — die Liste der Gratis-Unternehmen der Stadt öffnet sich."],
     ),
@@ -420,7 +420,7 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
     "credit": dict(
         t="Kredit gegen ein Unternehmen",
         s="Geld jetzt, ein Teil der Einnahmen zahlt ihn zurück.",
-        b="""Nimm $CITY mit einem Unternehmen als Sicherheit auf — beim Staat oder bei der Bank eines Spielers. Ein Teil deiner Einnahmen tilgt ihn von selbst.
+        b="""Nimm $CITY mit einem Unternehmen als Sicherheit auf — beim Staat oder bei der Bank eines Spielers. Ein Teil deiner Einnahmen in Hauptgeld tilgt ihn von selbst; Bonuseinnahmen (auch Verkäufe an die Stadt) tilgen keinen Kredit.
 - Nur gegen ein Unternehmen ab Stufe 1, bis {{credit_max}} % seines Werts.
 [[table:credit]]
 - {{credit_days}} Tage keine Zahlung (eine Bank legt ihre eigene Frist fest) — der Kredit ist überfällig, der Zins verdoppelt sich.

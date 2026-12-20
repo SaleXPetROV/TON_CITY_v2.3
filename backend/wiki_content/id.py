@@ -85,7 +85,7 @@ Menu ☰ berisi Wiki, Riwayat, Hadiah, Marketplace, Pengaturan, Bantuan, Aturan,
 - Harga barang Anda tentukan sendiri, seperti semua pemain. Kota membeli dengan **harga belinya** — sama untuk semua pemain. Uang penjualan masuk ke akun bonus.
 - Selama level 0, pemain lain bisa membelinya dengan harga peta ×{{zero_mult}}. Lalu bisnis itu menjadi miliknya, dan Anda bisa mengambil yang baru.
 - Jika tidak ditingkatkan sampai batas waktu, bisnis kembali ke Kota dan lahannya kosong. Kami mengingatkan 24, 12, dan 2 jam sebelumnya.
-- Jika bisnis kembali ke Kota, bonus yang Anda peroleh dari penjualan selama sewa ikut ditarik. Bonus dari misi, hadiah, dan referal tetap ada.
+- Jika bisnis lepas dari Anda — kembali ke Kota, disita, atau dibeli pemain lain — bonus yang Anda peroleh dari penjualan selama sewa dan belum dipakai ikut ditarik. Bonus dari misi, hadiah, dan referal tetap ada.
 > Bisnis gratis hanya bisa diambil jika Anda belum pernah punya bisnis level 1.""",
         show=["Ketuk «Dijual» — daftar bisnis gratis dari Kota terbuka."],
     ),
@@ -420,7 +420,7 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
     "credit": dict(
         t="Pinjaman dengan jaminan bisnis",
         s="Uang sekarang, sebagian penghasilan melunasinya.",
-        b="""Pinjam $CITY dengan bisnis sebagai jaminan — dari negara atau bank pemain. Sebagian penghasilan melunasinya otomatis.
+        b="""Pinjam $CITY dengan bisnis sebagai jaminan — dari negara atau bank pemain. Sebagian penghasilan dalam saldo utama melunasinya otomatis; penghasilan bonus (termasuk penjualan ke Kota) tidak melunasi kredit.
 - Hanya dengan bisnis level 1 ke atas, hingga {{credit_max}}% dari nilainya.
 [[table:credit]]
 - Tidak ada pembayaran selama {{credit_days}} hari (bank punya batas sendiri) — pinjaman menunggak dan bunga berlipat dua.

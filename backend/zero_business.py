@@ -112,6 +112,19 @@ async def note_lease_bonus(db, user_ids, amount, *, session=None) -> bool:
     return bool(res.modified_count)
 
 
+async def cap_lease_bonus(db, user_ids, bonus_after, *, session=None) -> None:
+    """After any bonus debit: what is left of the bonus earned on the free business can never exceed the bonus the
+    player still holds. Spent bonus stays spent; gifts or quest rewards received later are never counted as earned,
+    so the lease-end clawback cannot take them."""
+    ids = [i for i in (user_ids or []) if i]
+    if not ids:
+        return
+    left = max(0.0, float(bonus_after or 0))
+    await db.businesses.update_one(
+        {**owner_query(ids), "level": 0, "is_zero_business": True, "lease_bonus_earned": {"$gt": left}},
+        {"$set": {"lease_bonus_earned": left}}, session=session)
+
+
 async def create_zero_listing(db, business, seller_user_id, seller_username, uuid_mod, datetime_mod, timezone_mod, *, session=None):
     """Auto-create the marketplace lot for a freshly claimed level-0 business.
     Price is FIXED at map_price * 1.2 at claim time. Returns the listing id.

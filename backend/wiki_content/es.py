@@ -85,7 +85,7 @@ En el menú ☰ están la Wiki, Historial, Recompensas, Marketplace, Ajustes, Ay
 - El precio de la mercancía lo pones tú, como todos. La Ciudad compra a su **precio de recompra**, el mismo para todos. El dinero de las ventas va a la cuenta bonus.
 - Mientras sea de nivel 0, otro jugador puede comprarlo al precio del mapa ×{{zero_mult}}. Entonces será suyo y tú podrás tomar otro.
 - Si no lo mejoras a tiempo, el negocio vuelve a la Ciudad y la parcela queda libre. Avisamos 24, 12 y 2 horas antes.
-- Si el negocio vuelve a la Ciudad, con él se retira la bonificación ganada con ventas durante el alquiler. Las bonificaciones de misiones, regalos y referidos se quedan.
+- Si el negocio deja de ser tuyo —vuelve a la Ciudad, se embarga o lo compra otro jugador—, con él se retira la bonificación ganada con ventas durante el alquiler que aún no gastaste. Las bonificaciones de misiones, regalos y referidos se quedan.
 > Solo puedes tomar un negocio gratis si nunca tuviste uno de nivel 1.""",
         show=["Toca «En venta»: se abre la lista de negocios que la Ciudad da gratis."],
     ),
@@ -420,7 +420,7 @@ Sin el código o la Passkey, el retiro no se hace.
     "credit": dict(
         t="Préstamo con garantía de un negocio",
         s="Dinero ahora; parte de los ingresos lo devuelve.",
-        b="""Pide $CITY con un negocio como garantía, al Estado o al banco de un jugador. Parte de tus ingresos lo devuelve sola.
+        b="""Pide $CITY con un negocio como garantía, al Estado o al banco de un jugador. Parte de tus ingresos en dinero principal lo devuelve sola; los ingresos en bonificación (también las ventas a la Ciudad) no pagan el crédito.
 - Solo con un negocio de nivel 1 o superior, hasta el {{credit_max}}% de su valor.
 [[table:credit]]
 - Sin ningún pago en {{credit_days}} días (un banco fija su propio plazo): el préstamo vence y el tipo se duplica.

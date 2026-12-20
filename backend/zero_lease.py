@@ -246,6 +246,9 @@ async def _take_lease_bonus(db, business: dict, user, session) -> float:
     earned = round(float(business.get("lease_bonus_earned") or 0), 6)
     if earned <= 0 or not user or not user.get("id"):
         return 0.0
+    op = f"zero_lease_clawback:{business['id']}"
+    if await db.transactions.find_one({"_id": op}, {"_id": 1}, session=session):   # already taken once
+        return 0.0
     fresh = await db.users.find_one({"id": user["id"]}, {"bonus_balance": 1}, session=session)
     take = round(min(earned, max(0.0, float((fresh or {}).get("bonus_balance") or 0))), 6)
     if take <= 0:
@@ -254,7 +257,6 @@ async def _take_lease_bonus(db, business: dict, user, session) -> float:
                                     {"$inc": {"bonus_balance": -take}}, session=session)
     if not res.modified_count:          # the balance moved under us: the transaction retries
         raise RuntimeError("zero_lease_bonus_changed")
-    op = f"zero_lease_clawback:{business['id']}"
     import ledger
     await ledger.record(db, "zero_lease_bonus_clawback", take, real=False, user_id=user["id"], ref=business["id"],
                         operation_id=op, session=session, note=f"earned {earned}")
@@ -269,6 +271,13 @@ async def _take_lease_bonus(db, business: dict, user, session) -> float:
                     "earned_ton": earned, "taken_ton": take},
         "created_at": now, "completed_at": now}, session=session)
     return take
+
+
+async def take_lease_bonus(db, business: dict, user) -> float:
+    """The free business left its owner some other way (seized for inactivity, bought by another player): take
+    back the bonus earned on it, as at expiry. Joins the caller's transaction or opens its own."""
+    from core import wallet
+    return await wallet.transact(db, lambda session: _take_lease_bonus(db, business, user, session))
 
 
 async def _expire_zero_business(db, biz: dict) -> bool:
