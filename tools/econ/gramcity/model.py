@@ -12,6 +12,8 @@ from .config import (
 
 BP = 10_000
 T3 = tuple(r for r in RES if TIER[r] == 3)
+RATE_SMOOTHING = 0.3  # weight of yesterday's sales in the owner's estimate of daily sales
+SAFETY = 1.65  # safety stock, standard deviations of demand over the cover period (about 95% service)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +45,7 @@ class Scenario:
     price_attack: bool = False
     floating_price: bool = False
     rent_bp: int = 0
+    listed: bool = True  # owners keep their stock on the market; False: goods go back to the warehouse at night
     probe_type: str = ''
     probe_level: int = 1
     seed: int = SEED
@@ -75,7 +78,9 @@ class Account:
     pnl_bonus: int = 0
     sold: Counter = field(default_factory=Counter)
     sold_before: Counter = field(default_factory=Counter)
-    carried: Counter = field(default_factory=Counter)
+    rate: dict = field(default_factory=dict)  # smoothed daily sales per resource
+    spread: dict = field(default_factory=dict)  # smoothed squared deviation of daily sales
+    on_market: bool = False  # the whole stock is listed; lots never spoil (warehouse_spoilage)
 
     def pay(self, total):
         if total < 0 or self.real + self.bonus < total:
@@ -382,19 +387,26 @@ class Island:
         d["service"] += repair + rent
         d["wear_pct"] += wear
 
-    @staticmethod
-    def restock(a, r, output):
-        """Units an owner makes today: tomorrow's listing covers yesterday's sales.
+    def restock(self, a, r, output):
+        """Units an owner makes today: the listing covers the expected sales until the next batch arrives.
 
-        Nothing sold and no stock means a full day (cold start), as does a listing that sold out. Unsold
-        stock carried over from earlier days is subtracted before raw materials are bought."""
+        A base-stock rule. The owner smooths past daily sales (`Account.rate`, `Account.spread`). A batch made today
+        reaches buyers tomorrow and the next working day comes in 1/p days on average (p is the daily chance that the
+        owner runs the plot, the gap is geometric). The listing plus the batch covers the expected sales of those
+        1 + 1/p days plus a safety stock of SAFETY deviations of the demand over that time, the random gap included.
+        Stock still listed is subtracted before raw materials are bought: no purchases for goods nobody buys.
+        Without sales history the owner makes a full day only on an empty listing (cold start); an empty listing after
+        sales means demand may exceed the listing, so it is a full day as well."""
         stock = a.goods.get(r, 0)
-        last = a.sold_before[r]
-        if not last:
+        rate = a.rate.get(r)
+        if not rate:
             return 0 if stock + a.incoming[r] else output
-        if not a.carried[r]:
-            return output  # sold out yesterday: demand may be higher than the listing
-        return max(0, min(output, last - max(0, stock - last) - a.incoming[r]))
+        if not stock:
+            return output
+        cover = 1 + 1 / self.chance
+        gap = (1 - self.chance) / self.chance ** 2  # variance of the number of days until the next batch
+        target = rate * cover + SAFETY * (a.spread.get(r, 0) * cover + rate * rate * gap) ** 0.5
+        return max(0, min(output, round(target - stock - a.incoming[r])))
 
     def consume(self, rng, elasticity):
         """Synthetic external demand for consumable T3 goods. No bonus-to-cash redemption."""
@@ -467,13 +479,15 @@ class Island:
         self.stock = Counter()
         cfg = warehouse_spoilage.DEFAULTS
         for a in self.owners:
-            a.carried = Counter({r: q for r, q in a.goods.items() if q})
             for r, qty in a.incoming.items():
                 a.goods[r] += qty
             a.incoming.clear()
             if a.occupied > a.storage:
                 raise ArithmeticError("Warehouse overflow")
-            if cfg["enabled"] and a.occupied:
+            # Lots on the market never spoil (warehouse_spoilage.plan). An owner who lists the stock in the morning
+            # and the day's batch as it comes out has nothing in the warehouse at 21:00. The opening stock and the
+            # `listed=False` stress case stay in the warehouse and lose 10% a night.
+            if cfg["enabled"] and a.occupied and not a.on_market:
                 if len(a.goods) == 1:
                     r, n = next(iter(a.goods.items()))
                     dec = {} if TIER[r] == 3 else {r: min(n, max(int(cfg["min_units"]),
@@ -537,13 +551,23 @@ class Island:
         rng.shuffle(owners)
         rng.shuffle(plots)
         for a in owners:
+            for r in set(a.sold) | set(a.rate):
+                q = a.sold[r]
+                if r in a.rate:
+                    gap = q - a.rate[r]
+                    a.spread[r] = (1 - RATE_SMOOTHING) * (a.spread.get(r, 0) + RATE_SMOOTHING * gap * gap)
+                    a.rate[r] += RATE_SMOOTHING * gap
+                else:
+                    a.rate[r] = q
             a.sold_before, a.sold = a.sold, Counter()
         for a in owners:
             for r, qty in a.goods.items():
                 if qty:
                     self.orders[r].append(a)
                     self.counters["listed"] += 1
+            a.on_market = s.listed
         elasticity = max(0, BP - s.fee_bp * 2)
+        self.chance = max(1, s.activity * elasticity // 100) / BP
         for plot in plots:
             if rng.randrange(BP) < s.activity * elasticity // 100:
                 self.produce(plot)
