@@ -106,10 +106,17 @@ async def note_lease_bonus(db, user_ids, amount, *, session=None) -> bool:
     ids = [i for i in (user_ids or []) if i]
     if not ids or not amount or amount <= 0:
         return False
-    res = await db.businesses.update_one(
-        {**owner_query(ids), "level": 0, "is_zero_business": True, "is_trial": {"$ne": True}},
-        {"$inc": {"lease_bonus_earned": float(amount)}}, session=session)
+    res = await db.businesses.update_one(_live_lease(ids), {"$inc": {"lease_bonus_earned": float(amount)}},
+                                         session=session)
+    if res.modified_count:     # bonus debits look at this flag before touching businesses (cap_lease_bonus)
+        await db.users.update_one({"$or": [{"id": {"$in": ids}}, {"wallet_address": {"$in": ids}}]},
+                                  {"$set": {"lease_bonus_open": True}}, session=session)
     return bool(res.modified_count)
+
+
+def _live_lease(ids):
+    """The player's live free (level-0, non-trial) business."""
+    return {**owner_query(ids), "level": 0, "is_zero_business": True, "is_trial": {"$ne": True}}
 
 
 async def cap_lease_bonus(db, user_ids, bonus_after, *, session=None) -> None:
@@ -120,9 +127,8 @@ async def cap_lease_bonus(db, user_ids, bonus_after, *, session=None) -> None:
     if not ids:
         return
     left = max(0.0, float(bonus_after or 0))
-    await db.businesses.update_one(
-        {**owner_query(ids), "level": 0, "is_zero_business": True, "lease_bonus_earned": {"$gt": left}},
-        {"$set": {"lease_bonus_earned": left}}, session=session)
+    await db.businesses.update_one({**_live_lease(ids), "lease_bonus_earned": {"$gt": left}},
+                                   {"$set": {"lease_bonus_earned": left}}, session=session)
 
 
 async def create_zero_listing(db, business, seller_user_id, seller_username, uuid_mod, datetime_mod, timezone_mod, *, session=None):

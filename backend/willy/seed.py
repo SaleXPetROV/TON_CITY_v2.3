@@ -20,7 +20,8 @@ def _ru_list(xs: List[str]) -> str:
 
 
 def generated() -> List[Dict[str, Any]]:
-    from business_config import BUSINESSES, RESOURCE_TYPES, UPGRADE_COSTS_TABLE
+    from business_config import BUSINESSES, RESOURCE_TYPES, UPGRADE_COSTS_TABLE, upgrade_spans, levels_label
+    spans = {c: upgrade_spans(c) for c in UPGRADE_COSTS_TABLE}
     from wiki_content.effects import RES, T3, BOOST, PATRON
     try:
         from routes.buffs import RESOURCE_BUFFS
@@ -48,8 +49,7 @@ def generated() -> List[Dict[str, Any]]:
         old = (b.get("name") or {}).get("ru") or ""
         prod = rn(b.get("produces"))
         cons = [f"{rn(r)} ({str(v).replace('.', ',')} в сутки)" for r, v in (b.get("consumes") or {}).items()]
-        from business_config import upgrade_spans, levels_label
-        up = ", ".join(f"«{rn(r)}» (ур. {levels_label(a, z)})" for r, a, z in upgrade_spans(code))
+        up = ", ".join(f"«{rn(r)}» (ур. {levels_label(a, z)})" for r, a, z in spans.get(code, ()))
         text = (f"{b.get('icon', '🏭')} {name} — бизнес эшелона {b.get('tier')}. Производит: {prod}. "
                 + (f"Расход на первом уровне — {_ru_list(cons)}. " if cons else "Сырьё не нужно. ")
                 + (f"Для улучшения нужен ещё ресурс: {up}." if up else ""))
@@ -67,9 +67,7 @@ def generated() -> List[Dict[str, Any]]:
         name = rn(r)
         makers = [bn(c) for c, b in BUSINESSES.items() if b.get("produces") == r]
         users = [bn(c) for c, b in BUSINESSES.items() if r in (b.get("consumes") or {})]
-        from business_config import upgrade_spans, levels_label
-        ups = [f"{bn(c)} (ур. {levels_label(a, z)})" for c in UPGRADE_COSTS_TABLE
-               for res, a, z in upgrade_spans(c) if res == r]
+        ups = [f"{bn(c)} (ур. {levels_label(a, z)})" for c, sp in spans.items() for res, a, z in sp if res == r]
         tier = info.get("tier")
         text = f"«{name}» — ресурс эшелона {tier}. Производит: {_ru_list(makers)}. Купить можно в Торговле → «Купить». "
         if users:

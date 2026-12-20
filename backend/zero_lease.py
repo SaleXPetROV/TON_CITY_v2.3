@@ -244,7 +244,10 @@ async def _take_lease_bonus(db, business: dict, user, session) -> float:
     """Inside the expiry transaction: take back the bonus earned on this free business, capped by what the bonus
     balance still holds (spent bonus is gone). Booked in the ledger and the player's history once per business."""
     earned = round(float(business.get("lease_bonus_earned") or 0), 6)
-    if earned <= 0 or not user or not user.get("id"):
+    if not user or not user.get("id"):
+        return 0.0
+    await db.users.update_one({"id": user["id"]}, {"$unset": {"lease_bonus_open": ""}}, session=session)
+    if earned <= 0:
         return 0.0
     op = f"zero_lease_clawback:{business['id']}"
     if await db.transactions.find_one({"_id": op}, {"_id": 1}, session=session):   # already taken once
@@ -278,6 +281,14 @@ async def take_lease_bonus(db, business: dict, user) -> float:
     back the bonus earned on it, as at expiry. Joins the caller's transaction or opens its own."""
     from core import wallet
     return await wallet.transact(db, lambda session: _take_lease_bonus(db, business, user, session))
+
+
+async def lease_lost(db, business: dict, owner_key, user) -> float:
+    """Every way a free business leaves its owner other than expiry: close the trial bonus and take back the bonus
+    earned on the business — one call per exit path, so none of them can forget a half."""
+    import zero_business as zb
+    await zb.clawback_lease_bonus(db, owner_key, business)
+    return await take_lease_bonus(db, business, user)
 
 
 async def _expire_zero_business(db, biz: dict) -> bool:

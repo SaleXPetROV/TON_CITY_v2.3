@@ -279,21 +279,25 @@ async def _inc_daily(db, inc: Dict[str, Any], set_: Optional[Dict[str, Any]] = N
     await db.mm_daily.update_one({"day": _day()}, upd, upsert=True)
 
 
-async def reserve_bonus_budget(db, cost_ton: float, *, admin: bool = True) -> None:
-    """The administration's buyout is the City buying too (owner's rule: the City pays bonus only), so it
-    spends the same daily bonus budget, bonus_daily_cap_city. Reserved on the day's row with a guarded $inc:
-    parallel buyouts can never overspend it. 409 when the budget is short — nothing is paid."""
-    cfg = await get_config(db)
-    room = float(cfg["bonus_daily_cap_city"]) / 1000.0 - float(cost_ton)
+async def reserve_bonus_budget(db, cost_ton: float, *, admin: bool = True, cap_city: Optional[float] = None) -> None:
+    """The City's daily bonus budget (bonus_daily_cap_city) is shared by the City Market and the administration's
+    buyout (owner's rule: the City pays bonus only). Reserved on the day's row with a guarded $inc: parallel buys can
+    never overspend it. 409 when the budget is short — nothing is paid. `cap_city`: the caller's config, if loaded."""
+    if cap_city is None:
+        cap_city = (await get_config(db))["bonus_daily_cap_city"]
+    room = float(cap_city) / 1000.0 - float(cost_ton)
     if room < -1e-9:
         raise HTTPException(409, "city_bonus_budget_exhausted")
     day = _day()
-    await db.mm_daily.update_one({"day": day}, {"$setOnInsert": {"day": day, "bonus_spent_ton": 0.0}}, upsert=True)
-    done = await db.mm_daily.update_one(
-        {"day": day, "$or": [{"bonus_spent_ton": {"$lte": room + 1e-9}}, {"bonus_spent_ton": {"$exists": False}}]},
-        {"$inc": {"bonus_spent_ton": float(cost_ton), **({"admin_bonus_spent_ton": float(cost_ton)} if admin else {})}})
-    if not done.modified_count:
-        raise HTTPException(409, "city_bonus_budget_exhausted")
+    guard = {"day": day, "$or": [{"bonus_spent_ton": {"$lte": room + 1e-9}}, {"bonus_spent_ton": {"$exists": False}}]}
+    inc = {"$inc": {"bonus_spent_ton": float(cost_ton), **({"admin_bonus_spent_ton": float(cost_ton)} if admin else {})}}
+    if (await db.mm_daily.update_one(guard, inc)).modified_count:
+        return
+    if not await db.mm_daily.find_one({"day": day}, {"_id": 1}):      # the day's first purchase: create the row once
+        await db.mm_daily.update_one({"day": day}, {"$setOnInsert": {"day": day, "bonus_spent_ton": 0.0}}, upsert=True)
+        if (await db.mm_daily.update_one(guard, inc)).modified_count:
+            return
+    raise HTTPException(409, "city_bonus_budget_exhausted")
 
 
 async def stock(db) -> Dict[str, Dict[str, float]]:
@@ -402,10 +406,12 @@ async def _is_first_sale(db, user: Dict[str, Any]) -> bool:
     return True
 
 
+PAYOUT = "bonus"   # owner's rule (20 Dec 2026): everything the City buys from players is paid in bonus
+
+
 async def payout_target(db, user: Dict[str, Any]) -> str:
-    """Owner's rule (20 Dec 2026): everything the City buys from players is paid in bonus, whatever the seller's
-    business level — the City's money never becomes a player's withdrawable balance."""
-    return "bonus"
+    """Whatever the seller's business level, the City's money never becomes a player's withdrawable balance."""
+    return PAYOUT
 
 
 def is_tier1(resource: str) -> bool:
@@ -478,7 +484,6 @@ async def buy_quote(db, seller: Dict[str, Any], resource: str) -> Dict[str, Any]
     cfg = await get_config(db)
     if resource not in cfg["buy_resources"]:
         return {"on": False, "code": "resource"}
-    target = await payout_target(db, seller)
     # one buy price for everybody: the admin's «Цена выкупа» of the resource (owner, 15 Nov 2026); paid in bonus
     price, _ = prices_city(cfg, resource)
     if not cfg["newbie_buy_enabled"]:
@@ -490,16 +495,16 @@ async def buy_quote(db, seller: Dict[str, Any], resource: str) -> Dict[str, Any]
     # …and what it may still buy from THIS player today (his caps, the budget, the share rule): the book shows only
     # what a sale would really get — a bid that would not fill must not be shown (it looked like «выкуп отвалился»)
     if left > 0:
-        mine = await seller_units_now(db, cfg, seller, target, resource, price / 1000.0)
+        mine = await seller_units_now(db, cfg, seller, resource, price / 1000.0)
         if mine["units"] <= 0:
             return {"on": False, "code": mine["code"], "detail": mine.get("detail")}
         left = min(left, mine["units"])
     k, d = price_precision(resource)
     return {"on": True, "price_city": round(_half_up(price * k, d) / k, 2), "price_ton": price / 1000.0,
-            "delay_min": int(delay + 0.999), "target": target, "units_left": left, "daily_units": (cfg[DAILY_UNITS_KEY] or {}).get(resource)}
+            "delay_min": int(delay + 0.999), "target": PAYOUT, "units_left": left, "daily_units": (cfg[DAILY_UNITS_KEY] or {}).get(resource)}
 
 
-async def seller_units_now(db, cfg: Dict[str, Any], seller: Dict[str, Any], target: str, resource: str,
+async def seller_units_now(db, cfg: Dict[str, Any], seller: Dict[str, Any], resource: str,
                            price_ton: float, daily: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """How many units the City Market would buy from this seller right now at `price_ton` per unit — the same caps as
     run_buy_side (per player / device group, the bonus caps, the share of the day). {units, code}."""
@@ -619,13 +624,11 @@ async def seller_hints(db, seller: Dict[str, Any], lots: List[Dict[str, Any]]) -
     if not lots:
         return out
     cfg = await get_config(db)
-    target = await payout_target(db, seller)
     inv = await stock(db)
     daily = await _daily(db)
     gid = await device_group(db, seller["id"], {})
     g = (daily.get("groups") or {}).get(gid, {}) or {}
     targets = await stock_targets(db, cfg)
-    from core.pricing import level0_price_ton
     first = None
     now = _now()
     for lst in lots:
@@ -763,7 +766,6 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
     sys_price_cache: Dict[str, float] = {}
     # one cycle may see many lots of the same seller: look each seller up once
     seller_cache: Dict[str, Any] = {}
-    target_cache: Dict[str, str] = {}
     first_sale_cache: Dict[str, bool] = {}
     async def _first_sale(seller):
         if seller["id"] not in first_sale_cache:
@@ -804,12 +806,9 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
         if res not in sys_price_cache:
             sys_price_cache[res] = await level0_price_ton(db, res)
         sys_price = sys_price_cache[res]
-        if seller["id"] not in target_cache:
-            target_cache[seller["id"]] = await payout_target(db, seller)
-        target = target_cache[seller["id"]]
 
         # level-0 sellers (bonus payout) — «Выкуп у новичков»
-        newbie_ok = bool(cfg["newbie_buy_enabled"]) and target == "bonus"
+        newbie_ok = bool(cfg["newbie_buy_enabled"])
         # 1) first sale ever, at most the system price (what level-0 lots use)
         # every seller writes his own price; the City buys at or below its buy price («Цена выкупа» in the admin)
         buy_city, _sell_city = prices_city(cfg, res)
@@ -858,8 +857,7 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
         # the bonus caps: all players together and one player (device group) per day
         player_left = float(cfg["per_newbie_daily_cap_city"]) / 1000.0 - float(g.get("bonus_ton", 0) or 0)
         left = min(bonus_left, max(0.0, player_left))
-        if left != float("inf"):
-            units = min(units, int((left + 1e-9) // price))   # tolerance: 0.03 / 0.003 must give 10, not 9
+        units = min(units, int((left + 1e-9) // price))   # tolerance: 0.03 / 0.003 must give 10, not 9
         # every tier is bought per unit: a cap may leave part of the lot on sale — players can buy any number of units
         if units <= 0:
             skip("budget" if left < price else "player_cap",
@@ -889,7 +887,7 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
 
         # The day's bonus budget is shared with the administration's buyout: reserve it with the same guard.
         try:
-            await reserve_bonus_budget(db, cost, admin=False)
+            await reserve_bonus_budget(db, cost, admin=False, cap_city=cfg["bonus_daily_cap_city"])
         except HTTPException:
             skip("budget", "Исчерпан дневной бюджет бонусных выплат Города (с учётом выкупа администрацией).")
             continue
@@ -910,7 +908,7 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
 
         try:
             res_sale = await apply_sale(before, units, CITY_MARKET_NAME, "city_market",
-                                        payout=target, skip_listing_update=True, city_market=True)
+                                        payout=PAYOUT, skip_listing_update=True, city_market=True)
         except Exception as e:
             if atomic.active():
                 raise
@@ -926,7 +924,7 @@ async def _buy_pass(db, apply_sale: Optional[ApplySale], dry: bool = False, only
         inv.setdefault(res, {"amount": 0})["amount"] = int((inv.get(res) or {}).get("amount", 0) or 0) + units
         trade = {"id": str(uuid.uuid4()), "side": "buy", "resource": res, "units": units,
                  "price_ton": price, "total_ton": cost, "user_id": seller["id"], "group": gid,
-                 "listing_id": lst["id"], "payout": target,
+                 "listing_id": lst["id"], "payout": PAYOUT,
                  "seller_received_ton": float((res_sale or {}).get("seller_received_ton", 0) or 0),
                  "reason": reason,
                  "lot_age_min": round(age_min, 1), "ts": now.isoformat(), "day": _day(now)}

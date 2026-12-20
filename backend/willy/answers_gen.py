@@ -54,7 +54,7 @@ def _a(out, key, topic, title, wiki, text, q, route=None, checks=None, agent_onl
 
 
 def businesses(out: List[Dict[str, Any]]) -> None:
-    from business_config import BUSINESSES, UPGRADE_COSTS_TABLE
+    from business_config import BUSINESSES, UPGRADE_COSTS_TABLE, upgrade_spans, levels_label
     for code, b in BUSINESSES.items():
         names = _names(code)
         nm = names[0]
@@ -62,9 +62,8 @@ def businesses(out: List[Dict[str, Any]]) -> None:
         tier = int(b.get("tier") or 1)
         prod = _rn(b.get("produces"))
         raws = [_rn(r) for r in (b.get("consumes") or {})]
-        up_res = (UPGRADE_COSTS_TABLE.get(code, {}).get(2) or {}).get("resource")
-        from business_config import upgrade_spans, levels_label
         spans = upgrade_spans(code)
+        up_res = spans[0][0] if spans else None
         up_text = ", ".join(f"«{_rn(r)}» (ур. {levels_label(a, z)})" for r, a, z in spans)
         up_have = " ".join(f"«{_rn(r)}»: {{cfg:have:{r}}}." for r in dict.fromkeys(r for r, _, _ in spans))
         for lvl in range(1, 11):
@@ -187,7 +186,8 @@ def businesses(out: List[Dict[str, Any]]) -> None:
 
 
 def resources(out: List[Dict[str, Any]]) -> None:
-    from business_config import BUSINESSES, RESOURCE_TYPES
+    from business_config import BUSINESSES, RESOURCE_TYPES, UPGRADE_COSTS_TABLE, upgrade_spans, levels_label
+    spans = {c: upgrade_spans(c) for c in UPGRADE_COSTS_TABLE}
     for r, info in RESOURCE_TYPES.items():
         nm = _rn(r)
         tier = int(info.get("tier") or 1)
@@ -231,9 +231,7 @@ def resources(out: List[Dict[str, Any]]) -> None:
         add("rsys", "системная цена", "zero-business",
             f"Системной цены для продажи больше нет: цену «{nm}» вы пишете сами, и с бизнесом 0 уровня тоже. Город покупает «{nm}» у всех игроков по одной цене выкупа: {{cfg:city:{r}}}. Деньги бизнеса 0 уровня идут на бонусный счёт.",
             [f"системная цена {nm}", f"цена {nm} у бизнеса 0 уровня", f"почем город купит {nm} у новичка", f"по какой цене город берет {nm} на 0 уровне"])
-        _bc = __import__('business_config')
-        ups = [f"{_names(c)[0]} (ур. {_bc.levels_label(a, b)})" for c in _bc.UPGRADE_COSTS_TABLE
-               for res, a, b in _bc.upgrade_spans(c) if res == r]
+        ups = [f"{_names(c)[0]} (ур. {levels_label(a, b)})" for c, sp in spans.items() for res, a, b in sp if res == r]
         if ups:
             add("rupg", "для каких улучшений", "upgrade", f"«{nm}» нужен для улучшения: {', '.join(ups)}.",
                 [f"для чего {nm} в улучшении", f"какие бизнесы улучшаются {nm}", f"куда потратить {nm}", f"{nm} для апгрейда"])

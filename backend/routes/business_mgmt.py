@@ -291,7 +291,8 @@ def create_business_mgmt_router(db):
             if not _res:
                 await db.users.update_one(get_user_filter(user), {"$inc": {"balance_ton": _charge}})     # refund
                 raise HTTPException(status_code=409, detail="Бизнес больше недоступен для улучшения")
-            await db.users.update_one(get_user_filter(user), {"$set": {"has_graduated_zero": True}})
+            await db.users.update_one(get_user_filter(user), {"$set": {"has_graduated_zero": True},
+                                                              "$unset": {"lease_bonus_open": ""}})
             await db.users.update_one({"id": user["id"], "zero_trial_claim.business_id": business_id},
                                       {"$set": {"zero_trial_claim.status": "graduated"}})
             _lid = business.get("zero_listing_id")

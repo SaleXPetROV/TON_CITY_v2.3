@@ -543,6 +543,13 @@ async def chests_today(db, uid: str, members: Optional[Set[str]] = None) -> int:
                                                                          {"_id": 0, "n": 1})])
 
 
+async def shown_chests_today(db, uid: str, per_day: int) -> int:
+    """What the player sees: a racing account of the same cluster may hold a slot it is about to give back, so the
+    shown count never exceeds the daily budget (take_cluster_slot needs the raw sum)."""
+    n = await chests_today(db, uid)
+    return min(int(per_day), n) if int(per_day) > 0 else n
+
+
 async def take_chest_slot(db, uid: str, per_day: int) -> bool:
     """Atomically count one more chest today; False when all `per_day` are taken (MSK day)."""
     day = msk_day()
@@ -580,8 +587,7 @@ async def game_chest(db, uid: str, session_id: str, stars: int, cfg: Dict, notif
     else:
         uc = await grant_container(db, uid, cid, "game", session_id, notify=notify)
         out.update(given=True, user_container_id=uc["id"], opened=uc.get("status") == "opened", chest=await public_chest(db, uc))
-    # a racing account of the same cluster may hold a slot it is about to give back: never show more than the budget
-    out["chests_today"] = min(per_day, await chests_today(db, uid)) if per_day > 0 else await chests_today(db, uid)
+    out["chests_today"] = await shown_chests_today(db, uid, per_day)
     out["chests_per_day"] = per_day
     return out
 
@@ -1050,7 +1056,8 @@ async def my_rewards(db, uid: str, cfg: Dict, game: str = "sorter", campaign_id:
             "rewards": rewards, "containers": containers, "boosters": boosters, "puzzles": puzzles, "nfts": nfts,
             "wallet_linked": bool(u.get("wallet_address")), "profile_frame": u.get("profile_frame"),
             "nft_network": (await nft_settings(db))["network"],
-            "chests_today": await chests_today(db, uid), "chests_per_day": int(cfg.get("chests_per_day") or 0),
+            "chests_today": await shown_chests_today(db, uid, int(cfg.get("chests_per_day") or 0)),
+            "chests_per_day": int(cfg.get("chests_per_day") or 0),
             "chest_min_stars": int(cfg.get("chest_min_stars") or 2),
             "chest_min_points": int(chest_min_points) if chest_min_points is not None else
             int((cfg.get("star_points") or [300, 1000, 2000])[max(0, int(cfg.get("chest_min_stars") or 2) - 1)]),

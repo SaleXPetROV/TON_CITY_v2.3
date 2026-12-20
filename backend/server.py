@@ -4211,8 +4211,7 @@ async def get_my_warehouse_value(current_user: User = Depends(get_current_user))
     from core.pricing import level0_price_ton
     import zero_business as _zb
     # by the seller's business, not by the payout asset: the City pays everyone bonus now
-    level0 = await _zb.seller_paid_in_bonus(
-        db, {user.get("id"), user.get("wallet_address"), user.get("email"), user.get("username")} - {None, ""})
+    level0 = await _zb.seller_paid_in_bonus(db, _zb.user_identifiers(user))
     cfg = await market_maker.get_config(db)
     items, total = {}, 0.0
     for res, amount in (user.get("resources") or {}).items():
@@ -6413,10 +6412,9 @@ async def _buy_land(db, data, current_user):
         # Reclaim the tier-3 lease welcome bonus from the former owner — the lease
         # ended (bought by another player) without them buying it out to level 1.
         try:
-            await _zb.clawback_lease_bonus(db, old_owner_id, biz)
             # owner's rule: the free business leaves together with the bonus earned on it
             import zero_lease as _zl
-            await _zl.take_lease_bonus(db, biz, old_owner)
+            await _zl.lease_lost(db, biz, old_owner_id, old_owner)
         except Exception:
             if atomic.active():
                 raise
@@ -13339,8 +13337,8 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     """Execute the seller-side of a P2P sale for an admin buyout.
     buyer_label {lang: name}: a named buyer (an oligarch) — the seller is told «<name> bought …», not «the City».
 
-    Replicates /market/buy seller economics (tier tax + seller buffs + credit
-    deduction + tax haven + treasury tax, no referral split). There is NO buyer
+    Replicates /market/buy seller economics (tier tax + seller buffs + treasury tax, no referral split); the
+    seller is paid bonus, so no credit deduction or tax-haven levy applies. There is NO buyer
     balance (the buyer is a masked bot; no treasury balance is tracked)."""
     db = _trade_db()
     resource_type = listing["resource_type"]
@@ -13371,58 +13369,9 @@ async def _admin_buyout_apply_sale(listing: dict, amount: int, buyer_nick: str, 
     if seller_receives and not await credit_proceeds(db, seller_filter, allocation):
         raise HTTPException(409, "seller_missing")
     # The City never pays real money for goods. Credit repayment and the tax-haven levy take only real income, so a
-    # sale to the City repays nothing: bonus must never turn into real money (owner's rule; wiki «credit»).
-    real_proceeds = 0.0
-
-    # Credit repayment (withhold seller's configured % per active credit)
-    credit_total_deducted, credit_details = await apply_credit_deduction(
-        db,
-        listing.get("seller_id") or listing.get("seller_user_id"),
-        real_proceeds,
-        seller_wallet=listing.get("seller_wallet"),
-        source="resource_sale",
-        context={
-            "listing_id": listing.get("id"),
-            "resource": resource_type,
-            "sale_amount_units": amount,
-            "sale_amount_ton": seller_receives,
-            "admin_buyout": True,
-        },
-    )
-
-    # Alliance: Tax Haven (patron levy on seller's TON income)
-    try:
-        seller_user = await db.users.find_one(seller_filter, {"_id": 0, "id": 1, "balance_ton": 1})
-        if seller_user and listing.get("business_id"):
-            seller_biz = await db.businesses.find_one({"id": listing.get("business_id")}, {"_id": 0})
-            if seller_biz and seller_biz.get("contract_id"):
-                active_contract = await db.contracts.find_one(
-                    {"id": seller_biz["contract_id"], "status": "active", "type": "tax_haven"},
-                    {"_id": 0},
-                )
-                if active_contract:
-                    rate = float(active_contract.get("tax_rate", 0.10) or 0.10)
-                    patron_share = float(credit(max(0, real_proceeds - credit_total_deducted) * rate))
-                    available = float(seller_user.get("balance_ton", 0) or 0)
-                    if patron_share > available:
-                        patron_share = round(max(0.0, available), 6)
-                    if patron_share > 0:
-                        patron_id = active_contract.get("patron_id")
-                        levy = await debit_user_split(seller_filter, patron_share, use_bonus=False)
-                        if not levy["ok"]:
-                            raise ValueError("patron_funds_unavailable")
-                        await db.users.update_one(
-                            {"$or": [{"id": patron_id}, {"wallet_address": patron_id}]},
-                            {"$inc": {"balance_ton": patron_share}},
-                        )
-                        await db.contracts.update_one(
-                            {"id": active_contract["id"]},
-                            {"$inc": {"total_patron_income": patron_share}},
-                        )
-    except Exception as e:
-        if atomic.active():
-            raise
-        logger.error(f"admin buyout tax haven error: {e}")
+    # sale to the City repays nothing and pays no levy: bonus must never turn into real money (owner's rule; wiki
+    # «credit»).
+    credit_total_deducted = 0.0
 
     # Update the listing (partial or fully sold). Skipped when the caller
     # (City Market) already reserved the units atomically.
@@ -13713,6 +13662,7 @@ async def _buyout_batch(db, data, admin, op):
     import time as _time
     _t0 = _time.monotonic()
     admin_name = admin.username or admin.email or "admin"
+    cap_city = (await market_maker.get_config(db))["bonus_daily_cap_city"]      # the City's daily bonus budget
     results = []
     total_units = 0
     total_cost_ton = 0.0
@@ -13733,7 +13683,8 @@ async def _buyout_batch(db, data, admin, op):
             continue
         buyer_nick = data.bot_username if data.mask_mode == "specific" else pick_buyout_nick()
         await market_commit.validate_price(db, listing["resource_type"], listing["price_per_unit"])
-        await market_maker.reserve_bonus_budget(db, round(amount * float(listing["price_per_unit"]), 6))
+        await market_maker.reserve_bonus_budget(db, round(amount * float(listing["price_per_unit"]), 6),
+                                                cap_city=cap_city)
         res = await _admin_buyout_apply_sale(listing, amount, buyer_nick, admin_name)
         results.append(res)
         total_units += res["amount"]

@@ -270,10 +270,8 @@ async def seize_inactive_businesses(db) -> Dict[str, int]:
             )
             seized_zero += 1
             try:
-                import zero_business as _zb
-                await _zb.clawback_lease_bonus(db, owner_key, biz)
                 import zero_lease as _zl                 # the bonus earned on the free business leaves with it
-                await _zl.take_lease_bonus(db, biz, owner)
+                await _zl.lease_lost(db, biz, owner_key, owner)
                 await db.businesses.update_one({"id": biz_id}, {"$unset": {"lease_ton_bonus": "", "lease_bonus_earned": ""}})
             except Exception as e:
                 logger.error(f"seize clawback failed for {biz_id}: {e}")
