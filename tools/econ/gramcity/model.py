@@ -71,6 +71,9 @@ class Account:
     incoming: Counter = field(default_factory=Counter)
     pnl_real: int = 0
     pnl_bonus: int = 0
+    sold: Counter = field(default_factory=Counter)
+    sold_before: Counter = field(default_factory=Counter)
+    carried: Counter = field(default_factory=Counter)
 
     def pay(self, total):
         if total < 0 or self.real + self.bonus < total:
@@ -231,6 +234,7 @@ class Island:
         seller.bonus += bonus
         seller.pnl_real += real
         seller.pnl_bonus += bonus
+        seller.sold[r] += qty
         d = self.flow[r]
         d["receipts_real"] += real
         d["receipts_bonus"] += bonus
@@ -331,10 +335,21 @@ class Island:
             needs = tuple((k, (q * s.inputs * (s.vr_inputs if k == "vr_experience"
                                               and rec.key in ("dex", "arena") else 100) + BP - 1) // BP)
                           for k, q in needs)
-        for k, qty in needs:
-            self.flow[k]["input_need"] += qty
         output, carry = divmod(rec.units * s.production * (s.vr_supply if r == "vr_experience" else 100)
                                + plot.remainder, BP)
+        run = self.restock(a, r, output) if output else output
+        if output and not run:
+            # Yesterday's sales are covered by the unsold stock: no raw purchase for goods nobody buys.
+            d["unsold"] += 1
+            return
+        repair, wear = rec.repair, rec.wear_pct
+        if run < output:
+            # The owner stops the line once tomorrow's listing is made. Inputs round up, wear scales down.
+            needs = tuple((k, (q * run + output - 1) // output) for k, q in needs)
+            repair, wear = repair * run // output, wear * run / output
+            output, carry = run, plot.remainder
+        for k, qty in needs:
+            self.flow[k]["input_need"] += qty
         d["planned"] += output
         order, reason = self.prepare(a, needs)
         if reason:
@@ -342,7 +357,7 @@ class Island:
             return
         plan, bill = order
         rent = BOOK[rec.key, 1].step_cash * s.rent_bp // BP
-        if bill + rec.repair + rent > a.real + a.bonus:
+        if bill + repair + rent > a.real + a.bonus:
             d["funds"] += 1
             return
         room = a.storage - a.occupied + sum(own * WEIGHT[k] for k, own, _, _ in plan)
@@ -354,7 +369,7 @@ class Island:
         self.execute(a, plan)
         d["input_real"] += before - a.real
         before = a.real
-        self.charge(a, rec.repair, "repair")
+        self.charge(a, repair, "repair")
         if rent:
             self.charge(a, rent, "rent")
         d["service_real"] += before - a.real
@@ -366,8 +381,22 @@ class Island:
         d["made"] += output
         d["worked"] += 1
         d["input_cost"] += bill
-        d["service"] += rec.repair + rent
-        d["wear_pct"] += rec.wear_pct
+        d["service"] += repair + rent
+        d["wear_pct"] += wear
+
+    @staticmethod
+    def restock(a, r, output):
+        """Units an owner makes today: tomorrow's listing covers yesterday's sales.
+
+        Nothing sold and no stock means a full day (cold start), as does a listing that sold out. Unsold
+        stock carried over from earlier days is subtracted before raw materials are bought."""
+        stock = a.goods.get(r, 0)
+        last = a.sold_before[r]
+        if not last:
+            return 0 if stock + a.incoming[r] else output
+        if not a.carried[r]:
+            return output  # sold out yesterday: demand may be higher than the listing
+        return max(0, min(output, last - max(0, stock - last) - a.incoming[r]))
 
     def consume(self, rng, elasticity):
         """Synthetic external demand for consumable T3 goods. No bonus-to-cash redemption."""
@@ -420,6 +449,7 @@ class Island:
         self.stock = Counter()
         cfg = warehouse_spoilage.DEFAULTS
         for a in self.owners:
+            a.carried = Counter({r: q for r, q in a.goods.items() if q})
             for r, qty in a.incoming.items():
                 a.goods[r] += qty
             a.incoming.clear()
@@ -458,7 +488,7 @@ class Island:
             lost = d["spoilage"] + d["input_used"] + d["buff_sink"] + d["npc_sink"] + d["upgrade_used"]
             if opening[r] + d["made"] != self.stock[r] + self.city_stock[r] + lost:
                 raise ArithmeticError(f"Resource drift {r} day {self.day}")
-            if d["worked"] + d["scarce"] + d["funds"] + d["full"] + d["closed"] != d["attempts"]:
+            if d["worked"] + d["scarce"] + d["funds"] + d["full"] + d["closed"] + d["unsold"] != d["attempts"]:
                 raise ArithmeticError("Unclassified production outcome")
             self.totals[r].update(d)
             trades = [(self.prices[r], d["p2p"], 1, 2, False)] if d["p2p"] else []
@@ -488,6 +518,8 @@ class Island:
         owners, plots = self.owners.copy(), self.plots.copy()
         rng.shuffle(owners)
         rng.shuffle(plots)
+        for a in owners:
+            a.sold_before, a.sold = a.sold, Counter()
         for a in owners:
             for r, qty in a.goods.items():
                 if qty:

@@ -7,6 +7,9 @@ from statistics import median
 from .config import BOOK, COUNTS, DAYS, FILLS, G, LEVELS, PLAYERS, PRICE, PRODUCER, RES, SEED, SLOTS, TAX, TIER
 from .model import BP, Island, Scenario
 
+PAIRED_DAYS = 90  # an upgrade that pays back in 60-120 days needs a horizon of the same order
+PAIRED_SEEDS = (0, 7919, 15838, 23757, 31676, 39595)  # six independent environments per paired point
+
 
 @dataclass(frozen=True)
 class Experiment:
@@ -68,7 +71,7 @@ def experiments(seed=SEED):
 
     for label, activity, demand in (("low", 45, 50), ("base", 80, 100), ("high", 100, 150)):
         for k, level in BOOK:
-            yield run("paired", f"paired_{label}_{k}_{level}", (30,), activity=activity,
+            yield run("paired", f"paired_{label}_{k}_{level}", (PAIRED_DAYS,), activity=activity,
                       demand=demand, floating_price=True, probe_type=k, probe_level=level)
 
 
@@ -209,11 +212,20 @@ def one_plot(i):
 
 
 def simulate(exp):
-    i = Island(exp.scenario)
     if exp.group == "paired":
-        for _ in range(max(exp.horizons)):
-            i.step()
-        return exp.group, {"summary": [one_plot(i)]}
+        rows = []
+        for offset in PAIRED_SEEDS:
+            i = Island(replace(exp.scenario, seed=exp.scenario.seed + offset))
+            for _ in range(max(exp.horizons)):
+                i.step()
+            rows.append(one_plot(i))
+        # Common environments for every level; the mean over seeds removes queue-order noise between levels.
+        row = dict(rows[0])
+        for key in ("end_stock", "net_real_day", "net_game_day"):
+            row[key] = round(sum(r[key] for r in rows) / len(rows), 6)
+        row["seeds"] = len(rows)
+        return exp.group, {"summary": [row]}
+    i = Island(exp.scenario)
     data = {"summary": [], "resources": [], "daily": [], "levels": [], "vr": []}
     for day in range(1, max(exp.horizons) + 1):
         i.step()

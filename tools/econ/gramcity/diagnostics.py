@@ -33,15 +33,20 @@ def cycles():
 
 
 def capacity():
-    """H14. One plot per applicant. City copies scale potential capacity, not executed turnover."""
+    """H14. One plot per applicant. fixed_* is the rule of the current code (backend/city_expansion.py:
+    a block of 478 lots opens at 80% owned, up to the configured maximum). expanded_* keeps the earlier
+    hypothesis (copies at 85% occupancy, no cap). Potential output scales with blocks, turnover does not."""
+    from city_expansion import plan_capacity
     for players in PLAYERS:
         for fraction in (20, 100):
             applicants = players * fraction // 100
+            code = plan_capacity(applicants, slots=len(SLOTS))
             copies = max(1, ceil(applicants / (len(SLOTS) * 0.85)))
             count = copies * len(SLOTS)
             record = {
                 "players": players, "request_pct": fraction, "applicants": applicants,
-                "fixed_served": min(applicants, len(SLOTS)), "fixed_unserved": max(0, applicants - len(SLOTS)),
+                "fixed_served": code["served"], "fixed_unserved": applicants - code["served"],
+                "fixed_blocks": code["blocks"] + 1, "fixed_slots": code["slots"],
                 "islands": copies, "slots": count, "applicants_per_slot": ratio(applicants, count),
                 "expanded_served": min(applicants, count),
             }

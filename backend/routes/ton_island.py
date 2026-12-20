@@ -200,6 +200,12 @@ def create_ton_island_router(db):
 
         return island
 
+    @router.get("/island/expansion")
+    async def get_island_expansion():
+        """H14: blocks opened so far, occupancy and how many lots remain until the next block opens."""
+        from city_expansion import status
+        return await status(db)
+
     @router.get("/island/cell/{x}/{y}")
     async def get_island_cell(x: int, y: int):
         """Get fresh data for a specific cell on GRAM Island"""
@@ -638,6 +644,13 @@ def create_ton_island_router(db):
             await check_partner_conditions(db, user_id)
         except Exception as _e:
             logger.debug(f"check_partner_conditions (island buy) failed: {_e}")
+
+        # H14: the city opens a new block of districts when the owned share reaches the threshold
+        try:
+            from city_expansion import ensure_capacity
+            await ensure_capacity(db)
+        except Exception as _e:
+            logger.error(f"city expansion check failed: {_e}")
 
         new_balance_city = user_balance_city - price_city
         new_balance_ton = new_balance_city / 1000

@@ -135,7 +135,22 @@ export function UpgradePaybackLine({ bizId, lang = 'ru' }) {
     <div className="rounded-lg bg-emerald-500/10 border border-emerald-400/25 p-2 text-xs text-emerald-200 flex gap-2" data-testid="upgrade-payback">
       <TrendingUp className="w-4 h-4 shrink-0 mt-0.5" />
       <span>{nx.extra_city == null || nx.material_estimated ? T.noHistory : nx.mode === "buyout" ? T.costBuy : nextText(T, nx)}
+        <MaterialLine T={T} nx={nx} lang={lang} />
         <span className="block text-emerald-200/60 mt-0.5">{T.marketTitle}</span></span>
     </div>
+  );
+}
+
+/** H12: the upgrade material and the shortest time to collect it at the current market volume
+ *  (backend/payback.py, next.material_days_lower_bound; null — too few trades to tell) */
+function MaterialLine({ T, nx, lang }) {
+  if (!nx.resource || !nx.qty) return null;
+  const name = (getResource(nx.resource, lang) || {}).name || nx.resource;
+  const days = nx.material_days_lower_bound;
+  return (
+    <span className="block mt-0.5" data-testid="upgrade-material">
+      <ResIcon id={nx.resource} /> {f(T.material, { q: n0(nx.qty), r: name })}.{' '}
+      {days == null ? T.materialUnknown : f(T.materialDays, { d: dd(days) })}
+    </span>
   );
 }
