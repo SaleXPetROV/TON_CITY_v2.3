@@ -80,6 +80,40 @@ async def should_credit_bonus(db, user_ids) -> bool:
     return any((d.get("level", 1) == 0) for d in docs)
 
 
+async def owns_level0_business(db, user_ids, *, session=None) -> bool:
+    """The player holds a free (level-0) business under any of his identifiers (id, wallet, e-mail)."""
+    ids = [i for i in (user_ids or []) if i]
+    if not ids:
+        return False
+    return await db.businesses.find_one(
+        {"$or": [{"owner": {"$in": ids}}, {"owner_wallet": {"$in": ids}}, {"rental_owner": {"$in": ids}}],
+         "is_trial": {"$ne": True}, "tutorial": {"$ne": True},
+         "$and": [{"$or": [{"level": 0}, {"is_zero_business": True}]}]},
+        {"_id": 1}, session=session) is not None
+
+
+def user_identifiers(user) -> set:
+    if not user:
+        return set()
+    if isinstance(user, dict):
+        values = (user.get("id"), user.get("wallet_address"), user.get("email"))
+    else:
+        values = (getattr(user, "id", None), getattr(user, "wallet_address", None), getattr(user, "email", None))
+    return {v for v in values if v}
+
+
+async def seller_paid_in_bonus(db, seller_ids, buyer_ids=None, *, session=None) -> bool:
+    """Owner's rule for every player-to-player resource sale (market lot, order book, tender delivery):
+    the seller is paid on the BONUS balance when
+      • the seller has no business or holds a level-0 one (should_credit_bonus), or
+      • the BUYER owns a level-0 (free) business — so money bought with a free business cannot be farmed into
+        another player's real balance.
+    Free-business owners may still buy and sell resources."""
+    if buyer_ids and await owns_level0_business(db, buyer_ids, session=session):
+        return True
+    return await should_credit_bonus(db, seller_ids)
+
+
 async def city_market_payout_is_real(db, user_ids) -> bool:
     """City Market (market maker) payout rule, set by the project owner:
     REAL balance if the seller owns at least one business of level 1+,

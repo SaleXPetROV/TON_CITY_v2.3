@@ -83,6 +83,10 @@ async def debit_user_split(
             frozen = await locked_real(db, u, session)
         except ValueError:
             logger.error("Invalid wallet or tender hold for user_id=%s", u.get("id"))
+            from frozen_tenders import report_inconsistency      # H1: an incident, not extra balance
+            await report_inconsistency(db, u.get("id"), "invalid_counter",
+                                       frozen_city=u.get("frozen_city_for_tenders"),
+                                       reserved_micro=u.get("tender_reserved_micro"))
             return {"ok": False, "reason": "inconsistent_balance"}
         available = max(0, real - frozen - other_hold)
         parts = split_amounts(bonus, available, amount)

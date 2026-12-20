@@ -217,7 +217,8 @@ def create_repair_router(db):
             from_bonus, from_real = _deb["from_bonus"], _deb["from_real"]
             try:
                 import ledger as _ledger
-                await _ledger.record(db, "repair", cost_ton, real_ton=from_real, user_id=user.get("id"), ref=business_id)
+                await _ledger.record(db, "repair", cost_ton, real_ton=from_real, user_id=user.get("id"), ref=business_id,
+                                     operation_id=str(uuid_mod.uuid4()))
             except Exception:
                 pass
 

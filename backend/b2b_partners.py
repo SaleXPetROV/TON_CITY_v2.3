@@ -11,6 +11,11 @@ rates per partner:
 Earnings accrue to the partner record (`b2b_partners.earn_total`) and to an
 append-only ledger (`b2b_earnings`) used for time-windowed stats. The same
 stats power the partner's in-bot panel.
+
+M15: income never exceeds the commission the platform collected, never comes
+from self-dealing (the partner's own / linked accounts), stays within the
+per-period caps (per partner and per referred player) and is reversed when the
+deal is refunded (reverse_earnings).
 """
 import uuid
 import secrets
@@ -67,24 +72,93 @@ async def tag_user_with_partner(db, user_id: str, referral_code: str) -> bool:
     return True
 
 
-async def _credit(db, partner_id: str, amount: float, kind: str, user_id: str = None):
+# Payout caps (M15): per partner and per referred player, per period. The admin sets the defaults
+# (admin_settings {type: "b2b_caps"}, PUT /api/admin/b2b/caps); a partner may carry its own values.
+DEFAULT_CAPS = {"period_days": 30, "partner_cap_ton": 50.0, "per_user_cap_ton": 2.0}
+CAPS_TYPE = "b2b_caps"
+
+
+def _clean_caps(raw) -> dict:
+    out = {}
+    for key, default in DEFAULT_CAPS.items():
+        value = (raw or {}).get(key)
+        if value is None or value == "":
+            continue
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=f"{key} должен быть числом")
+        if value < 0 or value != value or (key == "period_days" and not 1 <= value <= 366):
+            raise HTTPException(status_code=400, detail=f"{key}: недопустимое значение")
+        out[key] = int(value) if key == "period_days" else round(value, 6)
+    return out
+
+
+async def get_caps(db, partner: dict = None) -> dict:
+    doc = await db.admin_settings.find_one({"type": CAPS_TYPE}, {"_id": 0}) or {}
+    caps = {**DEFAULT_CAPS, **_clean_caps(doc)}
+    caps.update(_clean_caps({k: (partner or {}).get(k) for k in ("partner_cap_ton", "per_user_cap_ton")}))
+    return caps
+
+
+def _period(caps: dict, now=None) -> str:
+    days = int(caps["period_days"])
+    epoch_day = int((now or _now()).timestamp() // 86400)
+    return f"{days}d-{epoch_day // days}"
+
+
+async def _reserve_cap(db, partner: dict, user_id: str, amount: float) -> tuple:
+    """Take up to `amount` from the partner's and the player's budget for the current period (CAS, no overshoot
+    under concurrency). Returns (granted, period)."""
+    from core import wallet
+    caps = await get_caps(db, partner)
+    period = _period(caps)
+    key = f"{partner['id']}:{period}"
+    sub = "users." + wallet.digest([user_id or ""])[:24]
+    await db.b2b_cap_usage.update_one({"_id": key}, {"$setOnInsert": {"partner_id": partner["id"], "period": period,
+                                                                     "total": 0.0, "users": {}}}, upsert=True)
+    for _ in range(8):
+        row = await db.b2b_cap_usage.find_one({"_id": key}) or {}
+        used = float(row.get("total") or 0)
+        mine = float((row.get("users") or {}).get(sub.split(".", 1)[1]) or 0)
+        granted = round(min(amount, caps["partner_cap_ton"] - used, caps["per_user_cap_ton"] - mine), 8)
+        if granted <= 0:
+            return 0.0, period
+        guard = {"_id": key, "total": row.get("total"), sub: (row.get("users") or {}).get(sub.split(".", 1)[1])}
+        if guard[sub] is None:
+            guard[sub] = {"$exists": False}
+        done = await db.b2b_cap_usage.update_one(guard, {"$inc": {"total": granted, sub: granted}})
+        if done.modified_count:
+            return granted, period
+    return 0.0, period
+
+
+async def _credit(db, partner_id: str, amount: float, kind: str, user_id: str = None, *, partner: dict = None,
+                  ref: str = None):
     if not partner_id or not amount or amount <= 0:
         return 0.0
-    amount = round(float(amount), 8)
+    partner = partner or await db.b2b_partners.find_one({"id": partner_id}) or {"id": partner_id}
+    amount, period = await _reserve_cap(db, partner, user_id, round(float(amount), 8))
+    if amount <= 0:
+        return 0.0
+    earning_id = str(uuid.uuid4())
     await db.b2b_partners.update_one(
         {"id": partner_id}, {"$inc": {"earn_total": amount}}
     )
     await db.b2b_earnings.insert_one({
-        "id": str(uuid.uuid4()),
+        "id": earning_id,
         "partner_id": partner_id,
         "amount": amount,
         "kind": kind,
         "user_id": user_id,
+        "ref": ref,
+        "period": period,
         "created_at": _iso(_now()),
     })
     try:
         import ledger as _ledger
-        await _ledger.record(db, "partner_commission", amount, user_id=user_id, ref=partner_id, note=f"B2B {kind}")
+        await _ledger.record(db, "partner_commission", amount, user_id=user_id, ref=partner_id,
+                             operation_id=earning_id, note=f"B2B {kind}")
     except Exception:
         from core import atomic
         if atomic.active():
@@ -99,9 +173,34 @@ def _is_partner(user, partner):
             or bool(name) and any(_clean_username(user.get(k) or "").casefold() == name for k in ("username", "telegram_username")))
 
 
-async def credit_land_sale(db, buyer_user_id: str, sale_amount: float) -> float:
-    """Credit the buyer's B2B partner `sales_percent` of a land sale. No-op if
-    the buyer has no partner. Returns the credited TON amount."""
+async def _partner_accounts(db, partner):
+    """The partner's own game accounts: flagged by flag_partner_user or matching his Telegram id / username."""
+    ors = [{"b2b_partner_ref_id": partner["id"]}]
+    tid = partner.get("telegram_user_id")
+    if tid:
+        ors += [{k: str(tid)} for k in ("telegram_user_id", "telegram_chat_id", "telegram_id")]
+    return await db.users.find({"$or": ors}).to_list(20)
+
+
+async def _linked_to_partner(db, partner, *users) -> bool:
+    """Self-dealing (M15): a player who IS the partner or shares a wallet / Telegram / device with one of the
+    partner's accounts (core.referral_qualification.relationship — strong signals only, never IP alone)."""
+    from core.referral_qualification import relationship
+    accounts = await _partner_accounts(db, partner)
+    for user in users:
+        if not user:
+            continue
+        if _is_partner(user, partner):
+            return True
+        for acct in accounts:
+            if await relationship(db, user, acct):
+                return True
+    return False
+
+
+async def credit_land_sale(db, buyer_user_id: str, sale_amount: float, *, ref: str = None) -> float:
+    """Credit the buyer's B2B partner `sales_percent` of a land sale. No-op if the buyer has no partner or is
+    linked to the partner's own accounts. Returns the credited TON amount (after the period caps)."""
     try:
         if not buyer_user_id or not sale_amount or sale_amount <= 0:
             return 0.0
@@ -110,12 +209,13 @@ async def credit_land_sale(db, buyer_user_id: str, sale_amount: float) -> float:
         if not pid:
             return 0.0
         partner = await db.b2b_partners.find_one({"id": pid})
-        if not partner or _is_partner(user, partner):
+        if not partner or await _linked_to_partner(db, partner, user):
             return 0.0
         pct = float(partner.get("sales_percent") or 0)
         if pct <= 0:
             return 0.0
-        return await _credit(db, pid, min(sale_amount, sale_amount * pct / 100.0), "land_sale", buyer_user_id)
+        return await _credit(db, pid, min(sale_amount, sale_amount * pct / 100.0), "land_sale", buyer_user_id,
+                             partner=partner, ref=ref)
     except Exception as e:
         from core import atomic
         if atomic.active():
@@ -124,8 +224,10 @@ async def credit_land_sale(db, buyer_user_id: str, sale_amount: float) -> float:
         return 0.0
 
 
-async def credit_yield(db, ref_user_id: str, profit_amount: float, fee_limit: float, buyer_id: str) -> float:
-    """Credit the referral's B2B partner `yield_percent` of a profit event."""
+async def credit_yield(db, ref_user_id: str, profit_amount: float, fee_limit: float, buyer_id: str, *,
+                       ref: str = None) -> float:
+    """Credit the referral's B2B partner `yield_percent` of a profit event, never above the commission the platform
+    collected (`fee_limit`), never for self-dealing, within the period caps."""
     try:
         if not ref_user_id or not profit_amount or profit_amount <= 0:
             return 0.0
@@ -134,22 +236,55 @@ async def credit_yield(db, ref_user_id: str, profit_amount: float, fee_limit: fl
         if not pid:
             return 0.0
         partner = await db.b2b_partners.find_one({"id": pid})
-        if not partner or _is_partner(user, partner):
+        if not partner:
             return 0.0
         pct = float(partner.get("yield_percent") or 0)
         if pct <= 0:
             return 0.0
         from core.referral_qualification import relationship
         buyer = await db.users.find_one({"id": buyer_id})
-        if not buyer or _is_partner(buyer, partner) or await relationship(db, user, buyer):
+        if not buyer or await relationship(db, user, buyer) or await _linked_to_partner(db, partner, user, buyer):
             return 0.0
-        return await _credit(db, pid, min(fee_limit, profit_amount * pct / 100.0), "yield", ref_user_id)
+        return await _credit(db, pid, min(fee_limit, profit_amount * pct / 100.0), "yield", ref_user_id,
+                             partner=partner, ref=ref)
     except Exception as e:
         from core import atomic
         if atomic.active():
             raise
         logger.warning(f"credit_yield failed: {e}")
         return 0.0
+
+
+async def reverse_earnings(db, *, ref: str, reason: str) -> float:
+    """A refunded / cancelled deal takes back the partner income it created (once per earning): earn_total goes
+    down, the period budget is released, a negative b2b_earnings row and a `partner_reversal` posting are written."""
+    if not ref:
+        return 0.0
+    from core import wallet
+    total = 0.0
+    async for row in db.b2b_earnings.find({"ref": ref, "amount": {"$gt": 0}, "reversed": {"$ne": True}}):
+        claimed = await db.b2b_earnings.update_one({"_id": row["_id"], "reversed": {"$ne": True}},
+                                                   {"$set": {"reversed": True, "reversed_at": _iso(_now()),
+                                                             "reversal_reason": reason}})
+        if not claimed.modified_count:
+            continue
+        amount = float(row["amount"])
+        await db.b2b_partners.update_one({"id": row["partner_id"]}, {"$inc": {"earn_total": -amount}})
+        if row.get("period"):
+            sub = "users." + wallet.digest([row.get("user_id") or ""])[:24]
+            await db.b2b_cap_usage.update_one({"_id": f"{row['partner_id']}:{row['period']}"},
+                                              {"$inc": {"total": -amount, sub: -amount}})
+        await db.b2b_earnings.insert_one({"id": str(uuid.uuid4()), "partner_id": row["partner_id"], "amount": -amount,
+                                          "kind": "reversal", "user_id": row.get("user_id"), "ref": ref,
+                                          "reverses": row["id"], "reason": reason, "created_at": _iso(_now())})
+        try:
+            import ledger as _ledger
+            await _ledger.record(db, "partner_reversal", amount, user_id=row.get("user_id"), ref=row["id"],
+                                 operation_id="reversal:" + row["id"], note=f"B2B reversal: {reason}")
+        except Exception:
+            logger.warning("partner reversal ledger failed for %s", row.get("id"))
+        total += amount
+    return round(total, 8)
 
 
 async def _sum_earn(db, partner_id: str, since_iso: str = None, kind: str = None) -> float:
@@ -303,6 +438,8 @@ class PartnerCreate(BaseModel):
     sales_percent: float = 0.0
     yield_percent: float = 0.0
     telegram_user_id: Optional[str] = None
+    partner_cap_ton: Optional[float] = None      # payout cap per period for this partner (None = the default)
+    per_user_cap_ton: Optional[float] = None     # payout cap per referred player per period (None = the default)
 
 
 class PartnerUpdate(BaseModel):
@@ -310,6 +447,14 @@ class PartnerUpdate(BaseModel):
     sales_percent: Optional[float] = None
     yield_percent: Optional[float] = None
     telegram_user_id: Optional[str] = None
+    partner_cap_ton: Optional[float] = None
+    per_user_cap_ton: Optional[float] = None
+
+
+class CapsUpdate(BaseModel):
+    period_days: Optional[int] = None
+    partner_cap_ton: Optional[float] = None
+    per_user_cap_ton: Optional[float] = None
 
 
 def _validate_pct(v, field):
@@ -324,6 +469,18 @@ def _validate_pct(v, field):
 def create_b2b_router(db, admin_dependency):
     router = APIRouter(prefix="/api/admin/b2b", tags=["b2b-partners"])
 
+    @router.get("/caps")
+    async def read_caps(admin=Depends(admin_dependency)):
+        return {"caps": await get_caps(db), "defaults": DEFAULT_CAPS}
+
+    @router.put("/caps")
+    async def write_caps(data: CapsUpdate, admin=Depends(admin_dependency)):
+        caps = _clean_caps(data.dict())
+        if not caps:
+            raise HTTPException(status_code=400, detail="Нет полей для обновления")
+        await db.admin_settings.update_one({"type": CAPS_TYPE}, {"$set": {"type": CAPS_TYPE, **caps}}, upsert=True)
+        return {"caps": await get_caps(db)}
+
     @router.get("/partners")
     async def list_partners(admin=Depends(admin_dependency)):
         partners = await db.b2b_partners.find({}, {"_id": 0}).sort("created_at", -1).to_list(length=1000)
@@ -337,6 +494,9 @@ def create_b2b_router(db, admin_dependency):
                 "telegram_user_id": p.get("telegram_user_id"),
                 "sales_percent": p.get("sales_percent", 0),
                 "yield_percent": p.get("yield_percent", 0),
+                "partner_cap_ton": p.get("partner_cap_ton"),
+                "per_user_cap_ton": p.get("per_user_cap_ton"),
+                "caps": await get_caps(db, p),
                 "referral_link": f"https://t.me/gramcity_games_bot?start=p_{p['partner_code']}",
                 "created_at": p.get("created_at"),
                 "stats": stats,
@@ -362,6 +522,7 @@ def create_b2b_router(db, admin_dependency):
             "sales_percent": round(float(data.sales_percent or 0), 4),
             "yield_percent": round(float(data.yield_percent or 0), 4),
             "earn_total": 0.0,
+            **_clean_caps({"partner_cap_ton": data.partner_cap_ton, "per_user_cap_ton": data.per_user_cap_ton}),
             "created_at": _iso(_now()),
         }
         await db.b2b_partners.insert_one(doc.copy())
@@ -388,6 +549,7 @@ def create_b2b_router(db, admin_dependency):
             updates["yield_percent"] = round(_validate_pct(data.yield_percent, "yield_percent"), 4)
         if data.telegram_user_id is not None:
             updates["telegram_user_id"] = str(data.telegram_user_id).strip() or None
+        updates.update(_clean_caps({"partner_cap_ton": data.partner_cap_ton, "per_user_cap_ton": data.per_user_cap_ton}))
         if not updates:
             raise HTTPException(status_code=400, detail="Нет полей для обновления")
         res = await db.b2b_partners.update_one({"id": partner_id}, {"$set": updates})

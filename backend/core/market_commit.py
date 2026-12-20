@@ -99,6 +99,7 @@ def receipt(lot, uid, address, qty, gross, paid, split, op):
             "amount_ton": gross, "tax": split.fee, "paid_real": paid["from_real"],
             "paid_bonus": paid["from_bonus"], "seller_real": split.real, "seller_bonus": split.bonus,
             "tax_real": split.real_fee, "tax_bonus": split.bonus_fee, "rounding": split.rounding,
+            "seller_paid_to": split.paid_to, "converted_real": split.converted_real,
             "resource_type": lot["resource_type"], "resource_amount": qty, "listing_id": lot["id"],
             "status": "completed", "created_at": datetime.now(timezone.utc).isoformat()}
 

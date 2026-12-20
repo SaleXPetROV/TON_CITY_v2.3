@@ -1487,7 +1487,8 @@ async def _process_tick(contract: dict) -> None:
     except Exception:
         pass
     await _emit_ws(contract["buyer_id"], {"type": "tender_contract_paid", "contract_id": contract["id"], "gross_city": gross_city})
-    await _emit_ws(contract["seller_id"], {"type": "tender_contract_paid", "contract_id": contract["id"], "net_city": net_city})
+    await _emit_ws(contract["seller_id"], {"type": "tender_contract_paid", "contract_id": contract["id"], "net_city": net_city,
+                                           "seller_paid_to": settlement.get("seller_paid_to", "real")})
 
 
 async def run_tender_clearing(now: Optional[datetime] = None) -> dict:

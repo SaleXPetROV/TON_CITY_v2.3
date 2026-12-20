@@ -193,7 +193,7 @@ export default function FounderPassModal({ open, onClose }) {
                 <div className="flex justify-between"><span className="text-text-muted">{t('fp_selected')}:</span><span className="font-bold text-amber-300">{selTier.name}</span></div>
                 <div className="flex justify-between"><span className="text-text-muted">{t('fp_price')}:</span><span className="font-bold text-white">{fmtMoney(selTier.price, cur)}</span></div>
                 <div className="flex justify-between"><span className="text-text-muted">{t('fp_share')}:</span><span className="font-bold text-white">{selTier.share_pct}%</span></div>
-                <div className="flex justify-between"><span className="text-text-muted">{fill(t('fp_cap'), { p: capPct })}:</span><span className="font-bold text-emerald-400">{fmtMoney(selTier.max_payout, cur)}</span></div>
+                <div className="flex justify-between"><span className="text-text-muted">{fill(t('fp_cap'), { p: selTier.cap_pct ?? capPct })}:</span><span className="font-bold text-emerald-400">{fmtMoney(selTier.max_payout, cur)}</span></div>
                 {perkLines(selTier.perks, t).length > 0 && (
                   <div className="pt-2 border-t border-amber-500/20" data-testid="founder-pass-perks">
                     <div className="text-text-muted mb-1">{t('fp_perks')}:</div>
@@ -202,7 +202,7 @@ export default function FounderPassModal({ open, onClose }) {
                   </div>
                 )}
                 <p className="text-[10px] text-amber-200/80 pt-2 border-t border-amber-500/20 leading-relaxed">
-                  ⚠️ {fill(t('fp_buyout'), { p: capPct, max: fmtMoney(selTier.max_payout, cur) })}
+                  ⚠️ {fill(t('fp_buyout'), { p: selTier.cap_pct ?? capPct, max: fmtMoney(selTier.max_payout, cur) })}
                 </p>
                 <div className="text-[10px] text-white/60 pt-1">{fill(t('fp_pay_real'), { b: fmtMoney(data.balance_ton, cur) })}</div>
                 <button

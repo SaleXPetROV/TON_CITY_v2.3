@@ -52,6 +52,19 @@ const TYPE_ICONS = {
   default: <Wallet className="w-5 h-5 text-text-muted" />,
 };
 
+// «paid to the bonus balance» mark (owner's rule: a seller without a real business, or a buyer with a level-0
+// business, is paid on the bonus balance; server field seller_paid_to / to_balance)
+const TO_BONUS_MARK = {
+  ru: 'на бонусный', en: 'to bonus', es: 'al bono', zh: '计入奖励余额', fr: 'sur le bonus',
+  de: 'aufs Bonusguthaben', ja: 'ボーナス残高へ', ko: '보너스 잔액으로', id: 'ke saldo bonus',
+};
+
+function paidToBonus(tx) {
+  if (!tx) return false;
+  if (tx.to_balance === 'bonus' && tx.tx_type !== 'resource_purchase') return true;
+  return tx.seller_paid_to === 'bonus' && (tx.tx_type === 'resource_sale' || tx.tx_type === 'contract_payment_in');
+}
+
 export default function TransactionHistoryPage({ user }) {
   const navigate = useNavigate();
   const { language: lang } = useLanguage();
@@ -329,6 +342,11 @@ export default function TransactionHistoryPage({ user }) {
                             <p className={`text-sm sm:text-base font-medium ${colorClass}`}>
                               {sign}{Math.abs(amountCity).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $CITY
                             </p>
+                            {paidToBonus(tx) && (
+                              <span className="text-[10px] sm:text-xs px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 whitespace-nowrap" data-testid={`tx-bonus-${tx.id}`}>
+                                {TO_BONUS_MARK[lang] || TO_BONUS_MARK.en}
+                              </span>
+                            )}
                           </div>
                         </button>
                       );
@@ -442,6 +460,11 @@ export default function TransactionHistoryPage({ user }) {
                 <span className="text-text-muted">{t('operationType') || 'Тип операции'}</span>
                 <span className="text-white">
                   {selectedTx.type_icon} {typeLabel(selectedTx.tx_type, lang, selectedTx.type_name, selectedTx.type_name_lang)}
+                  {paidToBonus(selectedTx) && (
+                    <span className="ml-2 text-xs px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300" data-testid="tx-detail-bonus">
+                      {TO_BONUS_MARK[lang] || TO_BONUS_MARK.en}
+                    </span>
+                  )}
                 </span>
               </div>
               
