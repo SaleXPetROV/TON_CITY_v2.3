@@ -911,9 +911,6 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
       }
 
       if (!res.ok) {
-        if (data.detail?.code === 'repair_kits_required') {
-          throw new Error(`${getResourceName('repair_kits', lang)}: ${data.detail.have} / ${data.detail.need}`);
-        }
         throw new Error(formatErrorDetail(data.detail) || 'Ошибка ремонта');
       }
 
@@ -1913,11 +1910,6 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                   </>
                 ) : (
                   <span className="text-sm text-text-muted">{t('loading') || 'Loading...'}</span>
-                )}
-                {Number(selectedBusiness.repair_cost_data?.repair_kits) > 0 && (
-                  <div className="flex items-center gap-1 text-sm font-semibold text-yellow-300 mt-1" data-testid="repair-kits-cost">
-                    + {selectedBusiness.repair_cost_data.repair_kits} × <ResIcon id="repair_kits" /> {getResourceName('repair_kits', lang)}
-                  </div>
                 )}
                 {selectedBusiness.repair_cost_data?.cost_per_pct !== undefined && (() => {
                   // every % below 50 % durability costs ×2: «1 $CITY × 50% + 2 $CITY × 4%»

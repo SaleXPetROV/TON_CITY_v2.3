@@ -30,46 +30,25 @@ def _repair(db):
     return next(r.endpoint for r in router.routes if r.path.endswith("/repair"))
 
 
-# ───────────────────────── M10 / M9: repair kits ─────────────────────────
+# ───────────────────────── M10 / M9: repair is paid in $CITY only ─────────────────────────
 
-def test_repair_kit_formula_rounds_down_and_scales():
-    from business_config import calculate_repair_cost as crc
-    assert crc("helios", 1, 50)["repair_kits"] == 0          # tier-1 L1 never needs a kit
-    assert crc("helios", 1, 100)["repair_kits"] == 1
-    assert crc("helios", 3, 50)["repair_kits"] == 1
-    assert crc("helios", 10, 100)["repair_kits"] == 10
-
-
-def test_repair_takes_declared_kits_atomically_and_refuses_without_them():
-    from business_config import calculate_repair_cost as crc
+def test_parallel_repairs_charge_once_and_never_touch_repair_kits():
     from core.models import User
 
     async def go(db):
-        need = crc("helios", 4, 60)["repair_kits"]
-        assert need == 2
-        await db.users.insert_many([
-            {"id": "u", "balance_ton": 5, "bonus_balance": 0, "resources": {"repair_kits": 3}},
-            {"id": "v", "balance_ton": 5, "bonus_balance": 0, "resources": {"repair_kits": 1}}])
-        await db.businesses.insert_many([_biz("bu", "u", level=4, durability=40),
-                                         _biz("bv", "v", level=4, durability=40)])
+        await db.users.insert_one({"id": "u", "balance_ton": 5, "bonus_balance": 0,
+                                   "resources": {"repair_kits": 3}})
+        await db.businesses.insert_one(_biz("bu", "u", level=4, durability=40))
         repair = _repair(db)
         results = await asyncio.gather(*(repair("bu", User(id="u")) for _ in range(10)), return_exceptions=True)
         ok = [r for r in results if isinstance(r, dict)]
-        assert len(ok) == 1 and ok[0]["repair_kits_spent"] == need
+        assert len(ok) == 1 and "repair_kits_spent" not in ok[0]
         u = await db.users.find_one({"id": "u"})
-        assert u["resources"]["repair_kits"] == 3 - need
+        assert u["resources"]["repair_kits"] == 3
         assert u["balance_ton"] == pytest.approx(5 - ok[0]["cost_paid"])
-        rows = [r async for r in db.resource_transactions.find({"user_id": "u"})]
-        assert len(rows) == 1 and rows[0]["amount"] == -need and rows[0]["resource_type"] == "repair_kits"
+        assert await db.resource_transactions.count_documents({"user_id": "u"}) == 0
         tx = await db.transactions.find_one({"user_id": "u", "tx_type": "repair"})
-        assert tx["details"]["repair_kits"] == need
-
-        with pytest.raises(HTTPException) as e:
-            await repair("bv", User(id="v"))
-        assert e.value.status_code == 400 and e.value.detail["code"] == "repair_kits_required"
-        v = await db.users.find_one({"id": "v"})
-        assert (v["balance_ton"], v["resources"]["repair_kits"]) == (5, 1)
-        assert (await db.businesses.find_one({"id": "bv"}))["durability"] == 40
+        assert "repair_kits" not in tx["details"]
         assert await assert_no_negatives(db) is None
     rs(go)
 

@@ -198,10 +198,8 @@ def create_business_mgmt_router(db):
             pass
 
         final_cost_city = round(base_cost_city * repair_mult, 2)
-        from business_config import calculate_repair_cost as _crc   # ТЗ M10: the kits the repair really takes
         repair_cost = {
             "cost_city": final_cost_city,
-            "repair_kits": int(_crc(biz_type, int(biz_level or 1), missing).get("repair_kits", 0) or 0) if missing > 0 else 0,
             "base_cost_city": round(base_cost_city, 2),
             "cost_per_pct": cost_per_pct,
             "base_pct": round(_rb["base_pct"], 1),

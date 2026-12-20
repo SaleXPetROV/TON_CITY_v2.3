@@ -713,26 +713,28 @@ def test_m8_server_payback_upgrade_vs_new_l1_ideal_tables():
 # ───────────────────────── M10 ─────────────────────────
 
 @pytest.mark.tz("M10")
-def test_m10_repair_kits_declared_are_really_spent_or_refused(monkeypatch):
-    """calculate_repair_cost объявляет расход ремкомплектов: ремонт должен их списать (и отказать при нехватке)."""
+def test_m10_repair_does_not_promise_or_take_repair_kits(monkeypatch):
+    """ТЗ M10 разрешает «атомарно списывать repair_kits + $CITY или не обещать их расход».
+    Решение владельца: ремонт только за $CITY, ремкомплект — обычный ресурс. Значит расчёт ремонта
+    их не объявляет, а сам ремонт не трогает склад и не пишет ресурсный журнал."""
     from business_config import calculate_repair_cost
     from core.models import User
 
     async def go(db):
-        declared = calculate_repair_cost("helios", 1, 50)["repair_kits"]
+        for level in (1, 5, 10):
+            assert "repair_kits" not in calculate_repair_cost("helios", level, 100)
         await db.users.insert_many([
             {"id": "u", "balance_ton": 5, "bonus_balance": 0, "resources": {"repair_kits": 10}},
-            {"id": "v", "balance_ton": 5, "bonus_balance": 0, "resources": {"repair_kits": 0}}])
-        await db.businesses.insert_many([biz("bu", owner="u", durability=50), biz("bv", owner="v", durability=50)])
+            {"id": "v", "balance_ton": 5, "bonus_balance": 0, "resources": {}}])
+        await db.businesses.insert_many([biz("bu", owner="u", durability=50, level=10),
+                                         biz("bv", owner="v", durability=50, level=10)])
         repair = _repair_endpoint(db)
-        await repair("bu", User(id="u"))
-        kits = (await db.users.find_one({"id": "u"}))["resources"]["repair_kits"]
-        if declared:
-            assert kits == 10 - declared, f"объявлено {declared} ремкомплект(ов), склад не изменился ({kits})"
-            assert await db.resource_transactions.count_documents({"user_id": "u", "resource_type": "repair_kits"}) == 1
-            with pytest.raises(HTTPException):
-                await repair("bv", User(id="v"))
-            assert (await db.businesses.find_one({"id": "bv"}))["durability"] == 50
+        res = await repair("bu", User(id="u"))
+        assert "repair_kits_spent" not in res
+        assert (await db.users.find_one({"id": "u"}))["resources"]["repair_kits"] == 10
+        assert await db.resource_transactions.count_documents({"resource_type": "repair_kits"}) == 0
+        await repair("bv", User(id="v"))            # без ремкомплектов ремонт проходит
+        assert (await db.businesses.find_one({"id": "bv"}))["durability"] == 100
     rs(go)
 
 

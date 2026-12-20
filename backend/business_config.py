@@ -1078,36 +1078,19 @@ def repair_cost_breakdown(cost_per_pct: float, durability: float) -> dict:
 
 
 def calculate_repair_cost(business_type: str, level: int, missing_durability: float) -> dict:
-    """
-    Calculate repair cost: $CITY (as TON) + Repair Kits.
-    missing_durability: 0-100 (how much to repair)
+    """Repair cost in $CITY (as TON) for ``missing_durability`` (0-100) percent.
 
-    ТЗ M10: the kits declared here are really taken by POST /business/{id}/repair (routes/repair.py,
-    atomically with the money; a repair is refused when the warehouse holds fewer). Kits scale with
-    level × tier × the missing share, rounded DOWN: small repairs of the first levels need none
-    (tier-1 L1 never needs a kit), a tier-3 L10 business from 0 % needs 30.
+    ТЗ M10: a repair is paid in $CITY only — repair kits are an ordinary resource and are never
+    taken by a repair, so this function does not declare them.
     """
     config = BUSINESSES.get(business_type)
     if not config:
-        return {"ton": 0, "repair_kits": 0}
-    
+        return {"ton": 0}
     tier = config.get("tier", 1)
     # the same price the real repair charges: $CITY per 1% (admin value or tier default)
     ton_cost = repair_cost_breakdown(repair_cost_per_pct_city(business_type, tier, level),
                                      100.0 - float(missing_durability or 0))["cost"] / 1000.0
-    
-    # Repair kits needed: scales with level and tier (whole kits, rounded down — see the docstring)
-    try:
-        lvl = max(1, int(level or 1))
-        miss = min(100.0, max(0.0, float(missing_durability or 0)))
-    except (TypeError, ValueError):
-        lvl, miss = 1, 0.0
-    kits_needed = int(lvl * int(tier or 1) * miss / 100.0 + 1e-9)
-    
-    return {
-        "ton": round(ton_cost, 4),
-        "repair_kits": kits_needed,
-    }
+    return {"ton": round(ton_cost, 4)}
 
 
 # Mapping from CITY_BUSINESSES keys to BUSINESS_LEVELS keys

@@ -57,8 +57,6 @@ def _tx_doc(user: dict, business_id: str, q: dict, deb: dict, now_iso: str, op_i
     else:
         biz_name_ru = str(biz_name) if biz_name else btype
     description = f"Ремонт бизнеса «{biz_name_ru}» (ур. {level}) на {round(missing, 1)}%"
-    if q["kits"]:
-        description += f", ремкомплектов: {q['kits']}"
     return {
         "id": str(uuid_mod.uuid4()),
         "operation_id": op_id,
@@ -83,7 +81,6 @@ def _tx_doc(user: dict, business_id: str, q: dict, deb: dict, now_iso: str, op_i
             "missing_pct": round(missing, 1),
             "cost_city": q["cost_city"],
             "cost_ton": round(q["cost_ton"], 6),
-            "repair_kits": q["kits"],
             "from_bonus": round(deb.get("from_bonus", 0), 6),
             "from_real": round(deb.get("from_real", 0), 6),
         },
@@ -162,14 +159,11 @@ def create_repair_router(db):
         tier = int(config.get("tier", 1) or 1)
         tier = max(1, min(3, tier))
 
-        from business_config import (repair_cost_per_pct_city as _rcp, repair_cost_breakdown as _rcb,
-                                     calculate_repair_cost as _crc)
+        from business_config import repair_cost_per_pct_city as _rcp, repair_cost_breakdown as _rcb
 
         cost_per_pct = _rcp(btype, tier, level)            # admin value or tier default
         _rb = _rcb(cost_per_pct, current_dur)             # every % below 50 % costs ×2
         cost_city = round(_rb["cost"], 2)                  # 0.3 $CITY per 1% stays exact
-        # ТЗ M10: the repair kits calculate_repair_cost declares are really taken (see below)
-        kits = int(_crc(btype, level, missing).get("repair_kits", 0) or 0)
 
         # Patron Tier3 buff (-25% repair) — prefer per-business contract buff
         try:
@@ -229,19 +223,18 @@ def create_repair_router(db):
 
         return {"current_dur": current_dur, "missing": missing, "btype": btype, "level": level,
                 "cost_per_pct": cost_per_pct, "rb": _rb, "cost_city": cost_city,
-                "cost_ton": cost_city / 1000.0, "kits": kits}
+                "cost_ton": cost_city / 1000.0}
 
     class _Stale(Exception):
         """The durability changed (economic tick) between the quote and the commit — quote again."""
 
     @router.post("/business/{business_id}/repair")
     async def repair_business(business_id: str, current_user: User = Depends(get_current_user)):
-        """Repair business to full durability. Cost in $CITY (+ repair kits from level 2 / tier 2 on).
+        """Repair business to full durability. Cost in $CITY only (ТЗ M10: repair kits are never taken).
 
         ТЗ M9: one MongoDB transaction does the compare-and-set of the durability that was priced
-        (durability < 100 and equal to the value read), the money debit (guarded split), the repair
-        kits debit (guarded $inc) and the journal. Twenty parallel repairs of one business — one
-        repair, one debit; a tick in between makes us re-price from the fresh durability.
+        (durability < 100 and equal to the value read), the money debit (guarded split) and the
+        journal. Twenty parallel repairs of one business — one repair, one debit; a tick in between makes us re-price from the fresh durability.
 
         NOTE: wrapped in try/except so any unexpected failure yields a
         JSON 500 with `detail` rather than an HTML Internal Server Error.
@@ -259,7 +252,7 @@ def create_repair_router(db):
                     raise HTTPException(status_code=403, detail="Это не ваш бизнес")
                 user = ui["user"]
                 q = await _quote(business, user, ui["ids"])
-                cost_city, cost_ton, kits = q["cost_city"], q["cost_ton"], q["kits"]
+                cost_city, cost_ton = q["cost_city"], q["cost_ton"]
 
                 # Clear refusals before the transaction (re-checked with guards inside it)
                 bonus_bal = float(user.get("bonus_balance", 0) or 0)
@@ -269,11 +262,6 @@ def create_repair_router(db):
                         status_code=400,
                         detail=f"Недостаточно средств. Нужно {cost_city} $CITY ({cost_ton:.3f} GRAM)"
                     )
-                have_kits = float((user.get("resources") or {}).get("repair_kits", 0) or 0)
-                if kits and have_kits + 1e-9 < kits:
-                    raise HTTPException(status_code=400, detail={
-                        "code": "repair_kits_required", "need": kits, "have": int(have_kits),
-                        "message": f"Недостаточно ремкомплектов: нужно {kits}, на складе {int(have_kits)}"})
 
                 ufilter = get_user_filter(user)
                 now_iso = datetime.now(timezone.utc).isoformat()
@@ -287,19 +275,6 @@ def create_repair_router(db):
                         "work_status": "active", "is_active": True}})
                     if not changed.modified_count:
                         raise _Stale()
-                    if kits:
-                        took = await store.users.update_one(
-                            {**ufilter, "resources.repair_kits": {"$gte": kits}},
-                            {"$inc": {"resources.repair_kits": -kits}})
-                        if not took.modified_count:
-                            raise HTTPException(status_code=400, detail={
-                                "code": "repair_kits_required", "need": kits, "have": int(have_kits),
-                                "message": f"Недостаточно ремкомплектов: нужно {kits}"})
-                        await store.resource_transactions.insert_one({
-                            "_id": op_id + ":kits", "id": op_id + ":kits", "type": "repair",
-                            "user_id": user.get("id"), "business_id": business_id,
-                            "resource_type": "repair_kits", "amount": -kits, "operation_id": op_id,
-                            "created_at": now_iso})
                     deb = await _split(store, ufilter, cost_ton) if cost_ton > 0 else \
                         {"ok": True, "from_bonus": 0.0, "from_real": 0.0}
                     if not deb.get("ok"):
@@ -349,7 +324,6 @@ def create_repair_router(db):
                 "cost_city": cost_city,
                 "cost_paid": cost_ton,
                 "cost_ton": round(cost_ton, 4),
-                "repair_kits_spent": kits,
                 "missing_pct": round(q["missing"], 1),
                 "cost_per_pct": q["cost_per_pct"],
                 "base_pct": round(_rb["base_pct"], 1),
