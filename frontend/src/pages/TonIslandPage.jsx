@@ -2311,9 +2311,8 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
                         {canStakeZero && (
                           /* Before claiming: the level-0 business is a 3-day lease; to keep it
                              forever it must be upgraded to level 1 (paid from the real balance). */
-                          <div className="mb-3 rounded-lg border border-yellow-400/40 bg-yellow-500/10 px-2.5 py-2 text-[11px] leading-snug text-yellow-100"
+                          <div className="mb-3 rounded-lg border border-yellow-400/40 bg-yellow-500/10 px-2 py-1.5 text-[10px] leading-tight text-yellow-100"
                             data-testid="zero-stake-warning">
-                            {ZERO_I18N[lang]?.claimed || ZERO_I18N.en.claimed}<br />
                             ⚠️ {(t('zeroClaimWarning') || '').replace('{price}', `${formatCity(selectedCell.price_city || 0)} $CITY`)}
                           </div>
                         )}
