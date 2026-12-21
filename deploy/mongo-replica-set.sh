@@ -8,7 +8,10 @@
 #   sudo deploy/mongo-replica-set.sh
 #
 # Что делает (каждый шаг с проверкой; при ошибке возвращает прежние настройки):
-#   1. проверяет администратора MongoDB (база admin, роль root или clusterAdmin) — спросит логин и пароль;
+#   1. проверяет администратора MongoDB (база admin, роль root или clusterAdmin) — спросит логин и пароль.
+#      Не помните их — нажмите Enter: скрипт на минуту выключит авторизацию (MongoDB слушает только 127.0.0.1),
+#      создаст администратора gramcity_root со случайным паролем, включит авторизацию обратно и сохранит
+#      логин и пароль в /root/gramcity-mongo-admin.txt (доступ только root). При повторном запуске берёт их оттуда;
 #   2. останавливает бэкенд и делает копию базы игры (mongodump) в /var/backups/gramcity/;
 #   3. создаёт ключ узла /etc/mongod.key (нужен, когда включена авторизация);
 #   4. добавляет в /etc/mongod.conf security.keyFile и replication.replSetName (копия — mongod.conf.bak-…);
@@ -51,13 +54,60 @@ PY
 HOST="127.0.0.1:$PORT"
 
 # ── 1. администратор MongoDB ──────────────────────────────────────────────────────────────────────────────
-say "Администратор MongoDB (пользователь базы admin с ролью root или clusterAdmin)"
-read -r -p "  логин: " ADMIN_USER
-read -r -s -p "  пароль: " ADMIN_PASS; echo
-export MONGO_ADMIN_URL="mongodb://$(python3 -c 'import sys,urllib.parse as u;print(u.quote(sys.argv[1],safe="")+":"+u.quote(sys.argv[2],safe=""))' "$ADMIN_USER" "$ADMIN_PASS")@$HOST/admin?directConnection=true"
+CRED_FILE="${CRED_FILE:-/root/gramcity-mongo-admin.txt}"
+LOCAL_URL="mongodb://$HOST/admin?directConnection=true"
+admin_url() {
+  MONGO_ADMIN_URL="mongodb://$(python3 -c 'import sys,urllib.parse as u;print(u.quote(sys.argv[1],safe="")+":"+u.quote(sys.argv[2],safe=""))' "$ADMIN_USER" "$ADMIN_PASS")@$HOST/admin?directConnection=true"
+}
 adm() { mongosh "$MONGO_ADMIN_URL" --quiet --eval "$1"; }
+wait_ping() { # url
+  for _ in $(seq 1 30); do mongosh "$1" --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 && return 0; sleep 1; done
+  return 1
+}
 
-adm 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 || die "не удалось войти как $ADMIN_USER в базу admin. Проверьте логин и пароль."
+create_admin() {
+  ADMIN_USER="gramcity_root"
+  ADMIN_PASS="$(openssl rand -hex 24)"
+  say "Создаю администратора MongoDB «$ADMIN_USER»: на минуту выключаю авторизацию (MongoDB доступна только с этого сервера)"
+  supervisorctl stop "$BACKEND_PROGRAM" >/dev/null 2>&1 || true
+  local bak="$MONGO_CONF.bak-auth-$STAMP"
+  cp -p "$MONGO_CONF" "$bak"
+  # any exit before the end of this function puts authorization back
+  trap "printf '\n✗ возвращаю прежний mongod.conf (авторизация включена)\n' >&2; cp -p '$bak' '$MONGO_CONF'; systemctl restart mongod || true" EXIT
+  python3 - "$MONGO_CONF" <<'PY'
+import re, sys
+p = sys.argv[1]; s = open(p).read()
+s = re.sub(r'^([ \t]+)authorization:[ \t]*enabled', r'\1authorization: disabled', s, flags=re.M)
+s = re.sub(r'^[ \t]+keyFile:.*\n?', '', s, flags=re.M)  # a keyFile switches authorization on by itself
+open(p, "w").write(s)
+PY
+  systemctl restart mongod || die "mongod не запустился без авторизации"
+  wait_ping "$LOCAL_URL" || die "mongod не отвечает без авторизации"
+  MONGO_NEW_USER="$ADMIN_USER" MONGO_NEW_PASS="$ADMIN_PASS" mongosh "$LOCAL_URL" --quiet --eval '
+    const a = db.getSiblingDB("admin"), u = process.env.MONGO_NEW_USER, p = process.env.MONGO_NEW_PASS;
+    const roles = [{role: "root", db: "admin"}];
+    if (a.getUser(u)) a.updateUser(u, {pwd: p, roles}); else a.createUser({user: u, pwd: p, roles});
+    print("created")' | grep -q created || die "не удалось создать пользователя $ADMIN_USER"
+  cp -p "$bak" "$MONGO_CONF"
+  trap - EXIT
+  systemctl restart mongod || die "mongod не перезапустился (прежний конфиг: $bak)"
+  admin_url
+  wait_ping "$MONGO_ADMIN_URL" || die "mongod не отвечает после включения авторизации"
+  ( umask 077; printf 'MongoDB admin (база admin, роль root)\nлогин: %s\nпароль: %s\n' "$ADMIN_USER" "$ADMIN_PASS" > "$CRED_FILE" )
+  ok "администратор создан, авторизация снова включена; логин и пароль — в $CRED_FILE"
+}
+
+say "Администратор MongoDB (пользователь базы admin с ролью root или clusterAdmin)"
+if [ -s "$CRED_FILE" ]; then
+  ADMIN_USER="$(sed -n 's/^логин: //p' "$CRED_FILE")"; ADMIN_PASS="$(sed -n 's/^пароль: //p' "$CRED_FILE")"
+  ok "беру логин и пароль из $CRED_FILE"
+else
+  read -r -p "  логин (не помните — нажмите Enter, скрипт создаст нового): " ADMIN_USER
+  if [ -n "$ADMIN_USER" ]; then read -r -s -p "  пароль: " ADMIN_PASS; echo; fi
+fi
+if [ -z "$ADMIN_USER" ]; then create_admin; else admin_url; fi
+
+adm 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 || die "не удалось войти как $ADMIN_USER в базу admin. Запустите скрипт ещё раз и на вопрос о логине нажмите Enter."
 ROLES="$(adm 'JSON.stringify(db.runCommand({connectionStatus:1}).authInfo.authenticatedUserRoles.map(r=>r.role))')"
 case "$ROLES" in
   *'"root"'*|*'"clusterAdmin"'*|*'"clusterManager"'*) ok "вход выполнен, роли: $ROLES" ;;
@@ -143,8 +193,7 @@ PY
     exit 1
   }
   systemctl restart mongod || restore_conf "mongod не перезапустился"
-  for _ in $(seq 1 30); do adm 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 && break; sleep 1; done
-  adm 'db.runCommand({ping:1}).ok' >/dev/null 2>&1 || restore_conf "mongod не отвечает после перезапуска"
+  wait_ping "$MONGO_ADMIN_URL" || restore_conf "mongod не отвечает после перезапуска"
   ok "mongod работает"
 
   say "Включаю replica set «$RS_NAME» ($HOST)"
