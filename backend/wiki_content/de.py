@@ -86,6 +86,7 @@ Im Menü ☰: Handbuch, Verlauf, Belohnungen, Marktplatz, Einstellungen, Hilfe, 
 - Um 22:00 Uhr Moskauer Zeit an den ersten beiden Miettagen und am Ende der Miete kommt ein Bericht: Schichten, Produktion, Verkäufe und wie viel davon auf deinem **echten** Guthaben wäre, wenn das Unternehmen dir gehörte.
 - Den Warenpreis legst du selbst fest, wie alle Spieler. Die Stadt kauft zu ihrem **Ankaufspreis** – für alle Spieler gleich. Das Geld aus Verkäufen geht aufs Bonuskonto.
 - Solange es Stufe 0 hat, kann ein anderer Spieler es zum Kartenpreis ×{{zero_mult}} kaufen. Dann gehört es ihm.
+- Ein kostenloses Unternehmen kann keine Lieferverträge anbieten: Seine Waren werden nur auf dem Markt verkauft.
 - Ohne Upgrade bis zum Ende geht das Unternehmen an die Stadt zurück und das Grundstück wird frei. Mit der Miete werden deine Angebote vom Markt genommen, Kaufaufträge storniert (das Geld kommt zurück) und die Ressourcen im Lager abgeschrieben. Wir warnen 24, 12 und 2 Stunden vorher.
 - Verlierst du das Unternehmen — es geht an die Stadt zurück, wird eingezogen oder von einem anderen Spieler gekauft —, wird der in der Mietzeit durch Verkäufe verdiente und noch nicht ausgegebene Bonus mit eingezogen. Boni aus Quests, Geschenken und Empfehlungen bleiben.
 > Ein Gratis-Unternehmen gibt es **nur einmal** pro Konto und nur, wenn du noch nie eines der Stufe 1 hattest.""",
@@ -358,7 +359,7 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
         s="Lieferung zwischen Unternehmen — und der Effekt des Förderers.",
         b="""Ein Kooperationsvertrag ist eine tägliche Lieferung einer Ressource von einem Unternehmen an ein anderes, bis zu 90 Tage.
 - Der Lieferant legt Ressource, Tagesmenge, Preis und Dauer fest.
-- Jede Lieferung zahlt die Verkaufssteuer der Ressourcenstufe (Steuer-Effekte gelten). Ein Lieferant ohne Unternehmen oder mit einem kostenlosen wird auf dem Bonusguthaben bezahlt.
+- Jede Lieferung zahlt die Verkaufssteuer der Ressourcenstufe (Steuer-Effekte gelten). Ein kostenloses Unternehmen (Stufe 0) kann keine Lieferverträge anbieten. Ein Lieferant ohne verbleibendes Unternehmen wird auf dem Bonusguthaben bezahlt.
 - Ist der Lieferant ein Unternehmen der Stufe 3, wirkt sein Effekt auf das empfangende Unternehmen, solange der Vertrag läuft.
 - Er kann jederzeit gekündigt werden; Geliefertes bleibt beim Empfänger.
 - Ein Vertrag versorgt nur die Unternehmen mit Rohstoffen, deren ganzen Tagesbedarf seine Menge deckt. Im Vertrag lässt sich festlegen, welche Unternehmen er beliefert: Sie werden zuerst versorgt.""",

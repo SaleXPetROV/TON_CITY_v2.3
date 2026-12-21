@@ -86,6 +86,7 @@ Menu ☰ berisi Wiki, Riwayat, Hadiah, Marketplace, Pengaturan, Bantuan, Aturan,
 - Pukul 22:00 waktu Moskow pada dua hari pertama sewa dan di akhir sewa Anda menerima laporan: shift, produksi, penjualan, dan berapa yang akan masuk ke saldo **nyata** jika bisnis itu milik Anda.
 - Harga barang Anda tentukan sendiri, seperti semua pemain. Kota membeli dengan **harga belinya** — sama untuk semua pemain. Uang penjualan masuk ke akun bonus.
 - Selama level 0, pemain lain bisa membelinya dengan harga peta ×{{zero_mult}}. Lalu bisnis itu menjadi miliknya.
+- Bisnis gratis tidak bisa menawarkan kontrak pasokan: barangnya hanya dijual di pasar.
 - Jika tidak ditingkatkan sampai batas waktu, bisnis kembali ke Kota dan lahannya kosong. Bersama sewa, lot Anda ditarik dari pasar, order beli dibatalkan (uangnya kembali), dan sumber daya di gudang dihapus. Kami mengingatkan 24, 12, dan 2 jam sebelumnya.
 - Jika bisnis lepas dari Anda — kembali ke Kota, disita, atau dibeli pemain lain — bonus yang Anda peroleh dari penjualan selama sewa dan belum dipakai ikut ditarik. Bonus dari misi, hadiah, dan referal tetap ada.
 > Bisnis gratis hanya diberikan **sekali** per akun, dan hanya jika Anda belum pernah punya bisnis level 1.""",
@@ -358,7 +359,7 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
         s="Pasokan antarbisnis — dan buff pelindung.",
         b="""Kontrak kerja sama adalah pasokan harian sumber daya dari satu bisnis ke bisnis lain hingga 90 hari.
 - Pemasok menentukan sumber daya, jumlah per hari, harga, dan masa.
-- Setiap pengiriman dikenai pajak penjualan sesuai tingkat sumber daya (buff pajak berlaku). Pemasok tanpa bisnis atau dengan bisnis gratis dibayar ke saldo bonus.
+- Setiap pengiriman dikenai pajak penjualan sesuai tingkat sumber daya (buff pajak berlaku). Bisnis gratis (level 0) tidak bisa menawarkan kontrak pasokan. Pemasok yang tidak lagi punya bisnis dibayar ke saldo bonus.
 - Jika pemasok adalah bisnis tingkat 3, buff-nya berlaku pada bisnis penerima selama kontrak berjalan.
 - Bisa dibatalkan kapan saja; yang sudah terkirim tetap milik penerima.
 - Kontrak hanya memasok bahan baku ke bisnis yang seluruh kebutuhan hariannya tertutup oleh volumenya. Anda bisa menyebut bisnis mana yang dilayani kontrak: bisnis itu mendapat bahan baku lebih dulu.""",

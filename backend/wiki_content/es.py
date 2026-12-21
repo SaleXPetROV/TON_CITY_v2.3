@@ -86,6 +86,7 @@ En el menú ☰ están la Wiki, Historial, Recompensas, Marketplace, Ajustes, Ay
 - A las 22:00 hora de Moscú los dos primeros días y al final del alquiler recibes un informe: turnos, producción, ventas y cuánto habría ido a tu saldo **real** si el negocio fuera tuyo.
 - El precio de la mercancía lo pones tú, como todos. La Ciudad compra a su **precio de recompra**, el mismo para todos. El dinero de las ventas va a la cuenta bonus.
 - Mientras sea de nivel 0, otro jugador puede comprarlo al precio del mapa ×{{zero_mult}}. Entonces será suyo.
+- Un negocio gratuito no puede ofrecer contratos de suministro: sus productos solo se venden en el mercado.
 - Si no lo mejoras a tiempo, el negocio vuelve a la Ciudad y la parcela queda libre. Con el alquiler se retiran tus lotes del mercado, se cancelan tus pedidos de compra (el dinero vuelve) y se dan de baja los recursos del almacén. Avisamos 24, 12 y 2 horas antes.
 - Si el negocio deja de ser tuyo —vuelve a la Ciudad, se embarga o lo compra otro jugador—, con él se retira la bonificación ganada con ventas durante el alquiler que aún no gastaste. Las bonificaciones de misiones, regalos y referidos se quedan.
 > El negocio gratis se da **una sola vez** por cuenta, y solo si nunca tuviste uno de nivel 1.""",
@@ -358,7 +359,7 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
         s="Suministro entre negocios y el efecto del patrocinador.",
         b="""Un contrato de cooperación es un suministro diario de un recurso de un negocio a otro durante hasta 90 días.
 - El proveedor fija el recurso, la cantidad diaria, el precio y el plazo.
-- Cada entrega paga el impuesto de venta del nivel del recurso (los efectos sobre impuestos cuentan). Un proveedor sin negocio o con uno gratuito cobra en el saldo de bonificación.
+- Cada entrega paga el impuesto de venta del nivel del recurso (los efectos sobre impuestos cuentan). Un negocio gratuito (nivel 0) no puede ofrecer contratos de suministro. Un proveedor que se queda sin negocio cobra en el saldo de bonificación.
 - Si el proveedor es un negocio de nivel 3, su efecto actúa sobre el negocio receptor mientras dure el contrato.
 - Se puede cancelar en cualquier momento; lo entregado se queda con el receptor.
 - Un contrato abastece de materia prima solo a los negocios cuya necesidad diaria completa cubre su volumen. Puedes indicar a qué negocios va el contrato: ellos reciben la materia prima primero.""",
