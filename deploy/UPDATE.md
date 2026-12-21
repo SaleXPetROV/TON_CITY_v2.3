@@ -15,6 +15,12 @@
    показывает «Технические работы» всем, включая админов, а когда сервер отвечает снова, перезагружается уже
    с новой версией.
 
+## MongoDB должна работать как replica set
+С этапа 6 деньги, производство и версии рецептов пишутся в транзакциях MongoDB. На standalone бэкенд падает при
+старте с ошибкой «Transaction numbers are only allowed on a replica set member», а сайт отвечает 502. Один раз
+переведите MongoDB в replica set из одного узла: `sudo deploy/mongo-replica-set.sh`. Скрипт делает копию базы,
+настраивает mongod, включает replica set, дописывает `replicaSet=` в MONGO_URL и запускает бэкенд.
+
 ## Как обновлять
 ```bash
 cd /путь/к/TON_CITY_v2.3
