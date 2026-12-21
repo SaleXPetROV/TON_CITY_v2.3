@@ -33,16 +33,14 @@ def test_seed_is_sane():
 
 
 def test_seed_vars_are_known():
+    """Every {var} in a seed answer is a player number or one the Справочник fills (routes/wiki.wiki_vars) —
+    the same source Willy fills answers from, so a new wiki number needs no second list here."""
+    import asyncio
     import re
+    import mongomock_motor
+    from routes.wiki import wiki_vars
     from willy.player import PLAYER_VARS
-    game = {"tax_t1", "tax_t2", "tax_t3", "plot_resale", "ref_pct", "spoil_in", "spoil_over", "spoil_time", "spoil_on",
-            "act_days", "act_buy", "act_sell", "lease_days", "t1_lot", "lot_hours", "shift_hours", "zero_mult",
-            "repair_t1", "repair_t2", "repair_t3", "credit_rate", "credit_back", "credit_max", "credit_days",
-            "bank_rate_max", "credit_deduct", "withdraw_fee", "withdraw_min", "instant_fee_max", "rent_fee",
-            "rent_max_days", "alliance_level", "alliance_cost", "pass_levels", "daily_first", "daily_last",
-            "daily_days", "guide_steps", "city_per_gram",
-            "bo_reward", "bo_refund", "bo_fail", "bo_fail_days", "bo_lit", "bo_lit_days", "bo_top", "bo_hours",
-            "dl_tile", "dl_min", "dl_max", "dl_speed", "dl_fee"}
+    game = asyncio.run(wiki_vars(mongomock_motor.AsyncMongoMockClient()["willy_vars"], use_cache=False))
     for a in all_seed():
         for v in re.findall(r"\{(\w+)\}", a["text"]):
             assert v in PLAYER_VARS or v in game, (a["key"], v)
