@@ -104,12 +104,18 @@ async def _owner_batch(db, keys, run, cfg, token, scanned):
     events = await wallet.transact(db, commit)
     # No externally visible side effect from an aborted retry.
     if events:
+        import quests
         import smart_notify
         if smart_notify._DB is None:
             smart_notify.init(db)
+        if quests._DB is None:
+            quests.init(db)
         for u, kind, values, ref in events:
             try:
-                smart_notify.send_bg(u, kind, values, ref=ref)
+                if kind == batch.SHIFT_STARTED:       # an auto-started shift counts like the button
+                    quests.fire(u.get("id"), "shift_start", 1, unique=ref)
+                else:
+                    smart_notify.send_bg(u, kind, values, ref=ref)
             except Exception:
                 logger.warning("Smart notification dispatch failed", exc_info=True)
 

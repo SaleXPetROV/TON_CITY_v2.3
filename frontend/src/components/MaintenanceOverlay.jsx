@@ -38,12 +38,28 @@ const isServerUpdating = async (res) => {
   try { return (await res.json())?.detail === 'server_updating'; } catch (_) { return false; }
 };
 
-export default function MaintenanceOverlay() {
+/**
+ * Whether the works screen covers the game. Never for an admin: the app's own signed-in user says so, or the
+ * overlay's own check made with the token the app holds now. Until one of them is known the screen waits, so an
+ * admin never sees it flash. A server update covers everybody (nothing works then).
+ */
+export function maintenanceVisible({ maintenance, authenticated, appUser, adminChecked, checkedToken, token,
+  onAdminPage, updating }) {
+  if (updating) return true;
+  if (!maintenance || !authenticated || onAdminPage) return false;
+  const known = appUser?.is_admin !== undefined || (!!token && checkedToken === token);
+  const admin = appUser?.is_admin === true || adminChecked === true;
+  return known && !admin;
+}
+
+export default function MaintenanceOverlay({ user = null }) {
   const { language } = useLanguage();
   const tr = MAINT_I18N[language] || MAINT_I18N.en;
   const [isMaintenanceMode, setIsMaintenanceMode] = useState(false);
   const [message, setMessage] = useState(DEFAULT_MAINTENANCE_MESSAGE);
   const [isAdmin, setIsAdmin] = useState(false);
+  // the token the admin check was last made with: the screen waits for it, so an admin never sees it flash
+  const [checkedToken, setCheckedToken] = useState(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [updating, setUpdating] = useState(false);       // the server is being updated right now
   const wasUpdating = useRef(false);
@@ -100,6 +116,8 @@ export default function MaintenanceOverlay() {
     };
   }, []);
 
+  const currentToken = () => localStorage.getItem('token') || localStorage.getItem('ton_city_token');
+
   const checkAdminStatus = async (token) => {
     try {
       if (!token) return;
@@ -113,6 +131,8 @@ export default function MaintenanceOverlay() {
       }
     } catch (error) {
       // Silent fail
+    } finally {
+      setCheckedToken(token);
     }
   };
 
@@ -122,6 +142,13 @@ export default function MaintenanceOverlay() {
       if (response.ok) {
         const data = await response.json();
         setIsMaintenanceMode(data.enabled === true);
+        // works are on: check the admin with the token the app holds NOW (Telegram signs in again on every start
+        // and a stale saved token answers 401 — then the admin was taken for a player)
+        const t = currentToken();
+        if (data.enabled === true && t) {
+          setIsAuthenticated(true);
+          if (t !== checkedToken) checkAdminStatus(t);
+        }
         if (data.message) {
           setMessage(data.message);
         }
@@ -165,7 +192,10 @@ export default function MaintenanceOverlay() {
   // Show if: maintenance is on AND user is authenticated (tried to login) AND user is NOT admin;
   // or the server is being updated (nothing works then — for everybody, admins too).
   const isOnAdminPage = typeof window !== 'undefined' && window.location.pathname === ADMIN_PATH;
-  const shouldShow = (isMaintenanceMode && isAuthenticated && !isAdmin && !isOnAdminPage) || updating;
+  const shouldShow = maintenanceVisible({
+    maintenance: isMaintenanceMode, authenticated: isAuthenticated, appUser: user, adminChecked: isAdmin,
+    checkedToken, token: currentToken(), onAdminPage: isOnAdminPage, updating,
+  });
 
   return (
     <AnimatePresence>

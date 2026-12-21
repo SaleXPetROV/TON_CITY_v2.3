@@ -164,6 +164,9 @@ def _name(b, user):
     return name.get(user_lang(user)) or name.get("en") or b.get("business_type") or "?"
 
 
+SHIFT_STARTED = "shift_started"   # not a notification: production_tick reports it to quests after the commit
+
+
 def prepare_shifts(user, group, covered, used, capacity, cfg, now, events):
     active = sum(1 for b in group if shift_is_active(b, now))
     state, kind = smart_notify.warehouse_event(user, used, capacity, active)
@@ -196,6 +199,9 @@ def prepare_shifts(user, group, covered, used, capacity, cfg, now, events):
                 fields.update(shift_started_at=now.isoformat(),
                               shift_ends_at=(now + timedelta(hours=SHIFT_DURATION_HOURS)).isoformat(),
                               shift_auto_started=True, shifts_started=int(b.get("shifts_started") or 0) + 1)
+                # owner's rule (21 Dec 2026): an auto-started shift counts like one started by hand — quests,
+                # City Pass XP and league points (sent after the commit, same unique key shape as the button)
+                events.append((user, SHIFT_STARTED, {"business_id": bid}, f"shift:{bid}:{now.isoformat()}"))
             if reason != b.get("auto_wait_reason"):
                 fields["auto_wait_reason"] = reason
             b.update(fields)

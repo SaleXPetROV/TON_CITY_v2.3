@@ -246,6 +246,7 @@ async function _runTelegramMiniAppLogin() {
       if (d?.token) {
         localStorage.setItem('token', d.token);
         localStorage.setItem('ton_city_token', d.token);
+        window.dispatchEvent(new Event('ton-city-auth'));   // the maintenance screen re-checks who is signed in
         if (d?.user?.language) {
           try { localStorage.setItem('ton_city_lang', d.user.language); } catch (_) {}
         }
@@ -290,6 +291,7 @@ async function telegramMiniAppCreate() {
     if (d?.token) {
       localStorage.setItem('token', d.token);
       localStorage.setItem('ton_city_token', d.token);
+      window.dispatchEvent(new Event('ton-city-auth'));     // the maintenance screen re-checks who is signed in
       if (d?.user?.language) {
         try { localStorage.setItem('ton_city_lang', d.user.language); } catch (_) {}
       }
@@ -1064,7 +1066,7 @@ function App() {
           <div className="noise-overlay" />
           
           {/* Maintenance Overlay - shows for all users except admins (checked inside component) */}
-          <MaintenanceOverlay />
+          <MaintenanceOverlay user={user} />
           
           {/* Blocked User Overlay */}
           <BlockedOverlay user={user} />

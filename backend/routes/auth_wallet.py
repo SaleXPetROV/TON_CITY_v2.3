@@ -566,7 +566,8 @@ def create_auth_wallet_router(db):
             "total_income": user_doc.get("total_income", 0.0),
             "plots_owned": user_doc.get("plots_owned", []),
             "businesses_owned": user_doc.get("businesses_owned", []),
-            "is_admin": user_doc.get("is_admin", False),
+            # same rule as the admin routes, so the app (e.g. the maintenance screen) knows the admin too
+            "is_admin": bool(user_doc.get("is_admin")) or bool(getattr(current_user, "is_admin", False)),
             "is_bank": user_doc.get("is_bank", False),
             "is_2fa_enabled": has_2fa or has_two_factor_secret,
             "has_passkeys": has_passkeys,

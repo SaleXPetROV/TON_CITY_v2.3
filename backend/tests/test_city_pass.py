@@ -518,3 +518,28 @@ def test_failed_premium_purchase_leaves_no_bigger_warehouse():
             await cp.buy_premium(db, "u1")
         assert "city_pass_storage" not in await db.users.find_one({"id": "u1"})
     run(go())
+
+
+def test_auto_started_shift_counts_like_the_button(monkeypatch):
+    """Owner's rule (21 Dec 2026): a shift the auto-start begins counts for the «start a shift» quests,
+    City Pass XP and league points, once per shift — exactly like pressing the button."""
+    import quests
+    seen = []
+
+    async def record(user_ref, event, amount=1, unique=None):
+        seen.append((user_ref, event, amount, unique))
+    monkeypatch.setattr(quests, "quest_event", record)
+
+    async def go():
+        bt, db, now = await _auto_world(monkeypatch, {"biomass": 50})
+        monkeypatch.setattr(quests, "_DB", db)
+        await bt.economic_tick()
+        await asyncio.sleep(0)                                    # let the fire-and-forget quest task run
+        await asyncio.gather(*list(quests._bg))
+        b = await db.businesses.find_one({"id": "b1"})
+        assert b["shift_auto_started"] is True
+        assert seen == [("p1", "shift_start", 1, f"shift:b1:{b['shift_started_at']}")]
+        await bt.economic_tick(now=dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=1))
+        await asyncio.gather(*list(quests._bg))
+        assert len(seen) == 1                                     # the running shift is not counted again
+    run(go())
