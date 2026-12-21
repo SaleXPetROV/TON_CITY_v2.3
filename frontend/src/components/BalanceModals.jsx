@@ -301,7 +301,8 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="bg-void border-white/10 text-white max-w-md" data-testid="deposit-modal">
+      {/* tg-dialog-fit: fits between Telegram's top buttons and the bottom nav; the header stays, the body scrolls */}
+      <DialogContent className="tg-dialog-fit bg-void border-white/10 text-white max-w-md flex flex-col overflow-hidden" data-testid="deposit-modal">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-xl">
             <ArrowDownToLine className="w-5 h-5 text-green-500" />
@@ -310,6 +311,7 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
           <GramIsTonNote language={language} testid="deposit-gram-is-ton" />
         </DialogHeader>
 
+        <div className="min-h-0 overflow-y-auto -mx-6 px-6 -mb-6 pb-6" data-testid="deposit-modal-body">
         <Tabs value={activeDepositTab} onValueChange={setActiveDepositTab} className="mt-4">
           <TabsList className="w-full bg-white/5 border border-white/10">
             <TabsTrigger value="ton" className="flex-1 data-[state=active]:bg-green-500/20 data-[state=active]:text-green-400">
@@ -488,6 +490,7 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
             </Button>
           </TabsContent>
         </Tabs>
+        </div>
       </DialogContent>
     </Dialog>
   );
@@ -892,7 +895,8 @@ export function WithdrawModal({ isOpen, onClose, onSuccess, currentBalance = 0, 
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="bg-void border-white/10 text-white max-w-lg" data-testid="withdraw-modal">
+      {/* tg-dialog-fit: fits between Telegram's top buttons and the bottom nav; the header stays, the body scrolls */}
+      <DialogContent className="tg-dialog-fit bg-void border-white/10 text-white max-w-lg flex flex-col overflow-hidden" data-testid="withdraw-modal">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-xl">
             <ArrowUpFromLine className="w-5 h-5 text-orange-500" />
@@ -906,6 +910,7 @@ export function WithdrawModal({ isOpen, onClose, onSuccess, currentBalance = 0, 
           {!withdrawalBlocked?.blocked && <GramIsTonNote language={language} testid="withdraw-gram-is-ton" />}
         </DialogHeader>
 
+        <div className="min-h-0 overflow-y-auto -mx-6 px-6 -mb-6 pb-6" data-testid="withdraw-modal-body">
         {withdrawalBlocked?.blocked ? (
           /* Show ONLY withdrawal blocked message when blocked */
           <div className="p-6 bg-red-500/10 rounded-xl border border-red-500/30 text-center space-y-4 my-4">
@@ -1159,6 +1164,7 @@ export function WithdrawModal({ isOpen, onClose, onSuccess, currentBalance = 0, 
             )}
           </div>
         )}
+        </div>
       </DialogContent>
       
       {/* 2FA Verification Dialog */}
@@ -1170,7 +1176,7 @@ export function WithdrawModal({ isOpen, onClose, onSuccess, currentBalance = 0, 
           setPendingWithdrawal(null);
         }
       }}>
-        <DialogContent className="bg-void border-white/10 text-white max-w-md">
+        <DialogContent className="tg-dialog-fit bg-void border-white/10 text-white max-w-md overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-xl">
               <Lock className="w-5 h-5 text-purple-400" />

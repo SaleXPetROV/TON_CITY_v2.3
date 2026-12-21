@@ -83,10 +83,26 @@ def business_capacity(business: Dict[str, Any], buff: Optional[Dict[str, Any]] =
     return cap
 
 
+def city_pass_storage_mult(user_doc: Dict[str, Any]) -> float:
+    """The City Pass Premium warehouse multiplier (city_pass.py sets user.city_pass_storage {until, mult})."""
+    cps = (user_doc or {}).get("city_pass_storage") or {}
+    try:
+        mult = float(cps.get("mult") or 1.0)
+    except (TypeError, ValueError):
+        return 1.0
+    if mult <= 1.0 or not cps.get("until"):
+        return 1.0
+    from datetime import datetime, timezone
+    from core.dtutils import to_aware
+    until = to_aware(cps["until"])
+    return mult if until and until > datetime.now(timezone.utc) else 1.0
+
+
 def total_capacity(businesses: Iterable[Dict[str, Any]], buff_map: Optional[Dict[str, Dict]] = None,
                    user_doc: Optional[Dict[str, Any]] = None) -> int:
     """Capacity of a player's whole warehouse (50 if they own no business).
-    `user_doc` adds the player's alliance level bonus (warehouse +5 %)."""
+    `user_doc` adds the player's alliance level bonus (warehouse +5 %) and the City Pass Premium warehouse
+    (×2 by default, until the end of the season the premium was taken in: user.city_pass_storage)."""
     bizs = list(businesses or [])
     buff_map = buff_map or {}
     cap = sum(business_capacity(b, buff_map.get(b.get("id"))) for b in bizs)
@@ -100,7 +116,8 @@ def total_capacity(businesses: Iterable[Dict[str, Any]], buff_map: Optional[Dict
     # A player always has at least the personal 50-slot warehouse — also when
     # their businesses report no storage (legacy docs). This is what the UI
     # has always shown; the other copies of this rule disagreed (0 / never full).
-    return cap if cap > 0 else PERSONAL_WAREHOUSE_CAPACITY
+    cap = cap if cap > 0 else PERSONAL_WAREHOUSE_CAPACITY
+    return int(cap * city_pass_storage_mult(user_doc)) if user_doc else cap
 
 
 def state(used: int, capacity: int) -> Dict[str, Any]:

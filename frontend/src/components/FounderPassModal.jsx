@@ -110,10 +110,13 @@ export default function FounderPassModal({ open, onClose }) {
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
-      <DialogContent className="bg-[#0d1526] border-amber-500/30 rounded-2xl p-5 sm:max-w-md max-h-[88vh] overflow-y-auto gap-0" data-testid="founder-pass-modal">
-        <DialogTitle className="flex items-center gap-2 text-amber-400 text-lg font-bold">
+      {/* The window fits between Telegram's top buttons and the bottom nav (tg-dialog-fit); the title + close button
+          stay put and only the body below scrolls. */}
+      <DialogContent className="tg-dialog-fit [--fit-cap:88vh] bg-[#0d1526] border-amber-500/30 rounded-2xl p-5 sm:max-w-md max-h-[88vh] overflow-hidden flex flex-col gap-0" data-testid="founder-pass-modal">
+        <DialogTitle className="flex items-center gap-2 text-amber-400 text-lg font-bold pr-6 shrink-0">
           <Gem className="w-5 h-5" /> {t('fp_pool_title')}
         </DialogTitle>
+        <div className="min-h-0 overflow-y-auto -mx-5 px-5 -mb-5 pb-5" data-testid="founder-pass-body">
         <p className="text-xs text-text-muted mt-1 mb-4">{t('fp_pool_desc')}</p>
 
         {data === null && <div className="text-xs text-text-muted py-6 text-center">…</div>}
@@ -223,6 +226,7 @@ export default function FounderPassModal({ open, onClose }) {
             </button>
           </>
         )}
+        </div>
       </DialogContent>
       <SupportModal open={supportOpen} onOpenChange={setSupportOpen} language={lang} />
       <LandPurchaseTopUpModal

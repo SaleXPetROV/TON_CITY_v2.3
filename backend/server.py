@@ -1660,7 +1660,7 @@ async def get_user_active_buff(user_id: str) -> dict:
     return {}
 
 
-async def get_user_active_buffs_all(user_id: str) -> list:
+async def get_user_active_buffs_all(user_id: str, _db=None) -> list:
     """Return list of all active buffs across user's businesses (deduped by id).
 
     Includes BOTH sources:
@@ -1671,12 +1671,13 @@ async def get_user_active_buffs_all(user_id: str) -> list:
     """
     if not user_id:
         return []
-    owner_keys = await resolve_owner_keys(db, user_id)
-    user_bizs = await db.businesses.find(owner_businesses_query(owner_keys), {"_id": 0}).to_list(50)
+    _d = _db if _db is not None else db        # the economic tick passes its own handle
+    owner_keys = await resolve_owner_keys(_d, user_id)
+    user_bizs = await _d.businesses.find(owner_businesses_query(owner_keys), {"_id": 0}).to_list(50)
     biz_ids = [b.get("id") for b in user_bizs if b.get("id")]
     contracts_by_biz = {}
     if biz_ids:
-        async for c in db.contracts.find(
+        async for c in _d.contracts.find(
             {"vassal_business_id": {"$in": biz_ids}, "status": "active"}, {"_id": 0}
         ):
             contracts_by_biz[c["vassal_business_id"]] = c
@@ -1685,14 +1686,14 @@ async def get_user_active_buffs_all(user_id: str) -> list:
         contract = contracts_by_biz.get(biz.get("id"))
         patron_doc = None
         if biz.get("patron_id"):
-            patron_doc = await db.businesses.find_one({"id": biz["patron_id"]}, {"_id": 0})
+            patron_doc = await _d.businesses.find_one({"id": biz["patron_id"]}, {"_id": 0})
         buff = resolve_business_buff(biz, contract, patron_doc)
         if buff and buff.get("id") and buff["id"] not in seen:
             seen.add(buff["id"])
             out.append({**buff, "source": "patron"})
 
     # Include user-activated T3 resource buffs
-    user_doc = await db.users.find_one(
+    user_doc = await _d.users.find_one(
         {"$or": [{"id": user_id}, {"wallet_address": user_id}, {"email": user_id}]},
         {"_id": 0, "active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "skin_on": 1, "alliance_effects": 1, "alliance_tag": 1},
     )
@@ -1706,7 +1707,7 @@ async def get_user_active_buffs_all(user_id: str) -> list:
         _wearing = set()
         _on_ids = _sp.account_skin_business_ids(user_doc)
         if _on_ids:
-            async for b in db.businesses.find({**owner_businesses_query(owner_keys), "id": {"$in": _on_ids}},
+            async for b in _d.businesses.find({**owner_businesses_query(owner_keys), "id": {"$in": _on_ids}},
                                               {"_id": 0, "id": 1, "skin_group": 1}):
                 _wearing.add((b.get("id"), b.get("skin_group")))
         for rb in _resource_buffs(user_doc, wearing=_wearing):
@@ -1741,10 +1742,10 @@ async def get_user_active_buffs_all(user_id: str) -> list:
         import founder_pass as _fp
         _uid_fp = user_id
         if user_doc is not None:
-            _u_id = await db.users.find_one({"$or": [{"id": user_id}, {"wallet_address": user_id}, {"email": user_id}]},
+            _u_id = await _d.users.find_one({"$or": [{"id": user_id}, {"wallet_address": user_id}, {"email": user_id}]},
                                             {"_id": 0, "id": 1})
             _uid_fp = (_u_id or {}).get("id") or user_id
-        for _b in _fp.perk_buffs(await _fp.user_perks(db, _uid_fp)):
+        for _b in _fp.perk_buffs(await _fp.user_perks(_d, _uid_fp)):
             if _b["id"] not in seen:
                 seen.add(_b["id"])
                 out.append(_b)
@@ -4441,6 +4442,10 @@ async def create_supply_contract(data: ResourceContractCreate, current_user: Use
     business = await db.businesses.find_one({"id": data.business_id}, {"_id": 0})
     if not business or business.get("owner") not in ui["ids"]:
         raise HTTPException(status_code=403, detail="Бизнес не найден или не ваш")
+    if business.get("is_zero_business") or business.get("level") == 0:
+        # A free lease can't hand its whole output to another account at any price it likes:
+        # its goods leave only through the market, at the level-0 system price.
+        raise HTTPException(status_code=403, detail="Бесплатный бизнес не может заключать контракты поставки")
     
     biz_cfg = resolve_business_config(business.get("business_type", ""))
     produces = biz_cfg.get("produces", "")
@@ -4470,6 +4475,7 @@ async def create_supply_contract(data: ResourceContractCreate, current_user: Use
         "created_at": datetime.now(timezone.utc).isoformat(),
         "accepted_at": None,
         "expires_at": None,
+        "sale_tax": True,      # every delivery pays the sale tax of the resource's tier (core.production_supply)
     }
     
     await db.supply_contracts.insert_one(contract.copy())
@@ -6584,9 +6590,20 @@ async def _buy_land(db, data, current_user):
     # Owner's rule, as for resources: the seller gets what the buyer paid with — real → real, bonus → bonus,
     # a mixed payment in the same proportion after tax (a level-0 business is never sold by its owner: its forced
     # lot pays the City, see above).
-    split = settle(_upd_buyer, seller_receives)
+    # Bare land (no business on it): the general rule 1 — a seller with no business or a level-0 one is paid on the
+    # bonus balance, the buyer's real goes to the City treasury (bonus_settlement_real), as for resources.
+    land_bonus_only = False
+    if not listing.get("business") and not listing.get("is_seized"):
+        import zero_business as _zb
+        land_bonus_only = await _zb.seller_paid_in_bonus(db, {x for x in (
+            listing.get("seller_id"), listing.get("seller_user_id"), listing.get("seller_wallet")) if x})
+    split = settle(_upd_buyer, seller_receives, bonus_only=land_bonus_only)
     seller_receives, seller_tax = split.proceeds, split.fee
-    
+    if split.converted_real:
+        from core.settlement import book_converted_real
+        await book_converted_real(db, f"land:{data.listing_id}", buyer_id, split, reference=data.listing_id,
+                                  note=f"land {listing.get('plot_id') or ''}")
+
     # Обновляем баланс продавца (по seller_id или seller_user_id).
     # For a SEIZED business the marketplace seller is "GRAM CITY"; the sale
     # proceeds actually belong to the FORMER owner. For a credit-default seizure
@@ -6645,7 +6662,9 @@ async def _buy_land(db, data, current_user):
                     {"$inc": settle(_upd_buyer, proceeds).increments()},
                 )
     else:
-        if not seller_id or not await credit_proceeds(db, {"$or": [{"id": seller_id}, {"wallet_address": seller_id}]}, split):
+        # the price of the player's own land / business is not earned with a free lease: never taken back with it
+        if not seller_id or not await credit_proceeds(db, {"$or": [{"id": seller_id}, {"wallet_address": seller_id}]},
+                                                      split, lease_bonus=False):
             raise HTTPException(409, "seller_missing")
 
     if not is_seized_listing and split.real_fee:
@@ -6981,16 +7000,9 @@ class CalculateSaleTaxRequest(BaseModel):
     business_id: Optional[str] = None
 
 async def get_business_sale_tax_rate(tax_settings: dict, tier: int) -> float:
-    """Возвращает ставку налога по тиру бизнеса из настроек админа"""
-    if not tax_settings:
-        return 0.10
-    if tier == 1:
-        return tax_settings.get("small_business_tax", 15) / 100
-    elif tier == 2:
-        return tax_settings.get("medium_business_tax", 23) / 100
-    elif tier == 3:
-        return tax_settings.get("large_business_tax", 30) / 100
-    return tax_settings.get("land_business_sale_tax", 10) / 100
+    """Возвращает ставку налога по тиру бизнеса из настроек админа (core.tax — одно правило для всех каналов)"""
+    from core.tax import sale_tax_rate
+    return sale_tax_rate(tax_settings, tier)
 
 
 REFERRAL_RATE = 0.05  # 5% of the trade total is diverted to the seller's referrer
@@ -7740,11 +7752,6 @@ async def start_business_shift(business_id: str, current_user: User = Depends(ge
         biz_level = business.get("level", 1)
         consumption = get_consumption_breakdown(biz_type, biz_level) or {}
         user_resources = (user or {}).get("resources", {}) or {}
-        if biz_level == 0 or business.get("is_zero_business"):
-            from core.zero_trial import practice_inputs
-            user_resources = practice_inputs(business, user_id)
-            if not user_resources:
-                raise HTTPException(409, detail={"code": "zero_trial_empty"})
         missing = []
         for resource, daily_amount in consumption.items():
             needed_for_tick = (float(daily_amount) / 24.0)
@@ -7761,9 +7768,10 @@ async def start_business_shift(business_id: str, current_user: User = Depends(ge
 
     now = datetime.now(timezone.utc)
     ends_at = now + timedelta(hours=SHIFT_DURATION_HOURS)
+    # shifts_started — the free-lease report counts shifts; pressing «start» during a running shift is not a new one
     await db.businesses.update_one(
         {"id": business_id},
-        {"$set": {
+        {**({} if _shift_is_active(business, now) else {"$inc": {"shifts_started": 1}}), "$set": {
             "shift_started_at": now.isoformat(),
             "shift_ends_at": ends_at.isoformat(),
             # Reset the production / wear clocks so a business that has been idle

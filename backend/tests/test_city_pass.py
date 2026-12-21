@@ -402,3 +402,119 @@ def test_next_season_ids():
     assert cp._next_season("S1") == ("S2", 2)
     assert cp._next_season("S9") == ("S10", 10)
     assert cp._next_season("Winter") == ("Winter-2", 2)
+
+
+# ───────── premium perks: warehouse ×2, ordinary resources as premium rewards ─────────
+async def _with_business(db, cap=100):
+    await db.businesses.insert_one({"id": "b1", "owner": "u1", "business_type": "helios", "level": 1,
+                                    "storage": {"capacity": cap}})
+
+
+def test_premium_doubles_the_warehouse_until_the_season_ends():
+    from core import warehouse
+
+    async def go():
+        db = await _db()
+        await _with_business(db)
+        u = await db.users.find_one({"id": "u1"})
+        assert (await warehouse.user_warehouse(db, u))["capacity"] == 100
+        await cp.buy_premium(db, "u1")
+        u = await db.users.find_one({"id": "u1"})
+        assert u["city_pass_storage"]["mult"] == 2.0
+        assert (await warehouse.user_warehouse(db, u))["capacity"] == 200
+        assert (await cp.view(db, "u1"))["premium_storage_mult"] == 2.0
+        # the perk ends with the season: an old «until» counts as ×1
+        u["city_pass_storage"]["until"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
+        assert warehouse.total_capacity([{"storage": {"capacity": 100}}], None, u) == 100
+    run(go())
+
+
+def test_premium_warehouse_is_taken_off_when_the_premium_is_gone():
+    async def go():
+        db = await _db()
+        await cp.buy_premium(db, "u1")
+        cfg = await cp.get_config(db)
+        await db.city_pass_progress.update_one({"user_id": "u1"}, {"$set": {"premium": False}})
+        await cp._progress(db, "u1", cfg)
+        assert "city_pass_storage" not in await db.users.find_one({"id": "u1"})
+    run(go())
+
+
+def test_storage_multiplier_is_validated():
+    async def go():
+        db = await _db()
+        assert (await cp.save_config(db, {"premium_storage_mult": 3}))["premium_storage_mult"] == 3.0
+        for bad in (0.5, 11, "x"):
+            with pytest.raises(Exception):
+                await cp.save_config(db, {"premium_storage_mult": bad})
+    run(go())
+
+
+def test_resource_rewards_premium_only_and_need_room_on_the_warehouse():
+    async def go():
+        db = await _db()
+        await _with_business(db, cap=100)
+        cfg = await cp.get_config(db)
+        with pytest.raises(Exception):                         # not on the free track
+            await cp.save_config(db, {"rewards_free": {**cfg["rewards_free"], "1": [{"type": "resource", "resource": "energy", "count": 5}]}})
+        for bad in ({"resource": "nope"}, {"resource": "neuro_core_tutorial"}, {"resource": "energy", "count": 10 ** 9}):
+            with pytest.raises(Exception):
+                await cp.save_config(db, {"rewards_premium": {**cfg["rewards_premium"], "1": [{"type": "resource", "count": 1, **bad}]}})
+        await cp.save_config(db, {"rewards_premium": {**cfg["rewards_premium"],
+                                                      "1": [{"type": "resource", "resource": "energy", "count": 150}],
+                                                      "5": [{"type": "resource", "resource": "energy", "count": 500}]}})
+        await _set_xp(db, 160 * 5)
+        await cp.buy_premium(db, "u1")                         # warehouse 100 → 200
+        r = await cp.claim(db, "u1", 1, "premium")
+        assert r["granted"][0]["added"] == 150
+        assert (await db.users.find_one({"id": "u1"}))["resources"]["energy"] == 150
+        with pytest.raises(Exception) as e:                    # 500 more do not fit into the 50 left
+            await cp.claim(db, "u1", 5, "premium")
+        assert getattr(e.value, "status_code", None) == 409
+        p = await db.city_pass_progress.find_one({"user_id": "u1"})
+        assert 5 not in (p.get("claimed_premium") or [])      # stays claimable once there is room
+        assert (await db.users.find_one({"id": "u1"}))["resources"]["energy"] == 150
+    run(go())
+
+
+def test_premium_doubles_the_personal_warehouse_too_and_lasts_the_claim_days():
+    from core import warehouse
+
+    async def go():
+        db = await _db()
+        await cp.buy_premium(db, "u1")
+        u = await db.users.find_one({"id": "u1"})
+        assert (await warehouse.user_warehouse(db, u))["capacity"] == 2 * warehouse.PERSONAL_WAREHOUSE_CAPACITY
+        _, _, claim_until = cp.season_bounds(await cp.get_config(db))
+        assert u["city_pass_storage"]["until"] == claim_until.isoformat()   # time to sell the stock above ×1
+    run(go())
+
+
+def test_two_resource_claims_at_once_never_overfill_the_warehouse():
+    async def go():
+        db = await _db()
+        await _with_business(db, cap=100)                       # ×2 with premium = 200
+        cfg = await cp.get_config(db)
+        await cp.save_config(db, {"rewards_premium": {**cfg["rewards_premium"],
+                                                      "1": [{"type": "resource", "resource": "energy", "count": 150}],
+                                                      "5": [{"type": "resource", "resource": "energy", "count": 150}]}})
+        await _set_xp(db, 160 * 5)
+        await cp.buy_premium(db, "u1")
+        res = await asyncio.gather(cp.claim(db, "u1", 1, "premium"), cp.claim(db, "u1", 5, "premium"),
+                                   return_exceptions=True)
+        assert sum(not isinstance(x, Exception) for x in res) == 1
+        assert (await db.users.find_one({"id": "u1"}))["resources"]["energy"] == 150
+        assert "res_claim_lock" not in await db.city_pass_progress.find_one({"user_id": "u1"})
+    run(go())
+
+
+def test_failed_premium_purchase_leaves_no_bigger_warehouse():
+    async def go():
+        db = await _db(balance=0.5)
+        cfg = await cp.get_config(db)
+        await db.users.update_one({"id": "u1"}, {"$set": {"city_pass_storage": {
+            "until": "2999-01-01T00:00:00+00:00", "mult": 2.0, "season_id": cfg["season_id"]}}})
+        with pytest.raises(Exception):
+            await cp.buy_premium(db, "u1")
+        assert "city_pass_storage" not in await db.users.find_one({"id": "u1"})
+    run(go())

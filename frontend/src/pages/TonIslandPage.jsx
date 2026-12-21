@@ -2444,7 +2444,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
 
       {/* Build Modal */}
       <Dialog open={showBuildModal} onOpenChange={(open) => { if (!open) setShowBuildModal(false); }} modal={true}>
-        <DialogContent className="bg-void border-green-500/30 max-w-lg max-h-[85vh] flex flex-col overflow-hidden" data-testid="build-modal" onPointerDownOutside={(e) => e.preventDefault()} onInteractOutside={(e) => e.preventDefault()}>
+        <DialogContent className="tg-dialog-fit [--fit-cap:85vh] bg-void border-green-500/30 max-w-lg max-h-[85vh] flex flex-col overflow-hidden" data-testid="build-modal" onPointerDownOutside={(e) => e.preventDefault()} onInteractOutside={(e) => e.preventDefault()}>
           <DialogHeader className="flex-shrink-0">
             <DialogTitle className="text-white flex items-center gap-2">
               <Building2 className="w-5 h-5 text-green-400" />

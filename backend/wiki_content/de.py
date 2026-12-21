@@ -82,11 +82,13 @@ Im Menü ☰: Handbuch, Verlauf, Belohnungen, Marktplatz, Einstellungen, Hilfe, 
         s="Ein Gratis-Unternehmen von der Stadt für {{lease_days}} Tage — so funktioniert es.",
         b="""Jeder Neuling bekommt von der Stadt ein Unternehmen gratis: Karte → «Im Verkauf» → «Kostenlos übernehmen».
 - Es gehört dir **{{lease_days}} Tage**. Um es zu behalten, bring es auf Stufe 1. Der Preis ist der Kartenpreis dieses Unternehmens, nur vom Hauptkonto.
+- Es arbeitet wie ein normales Unternehmen der Stufe 1: Es produziert in dein Lager. Die Stadt gibt ein Startpaket Rohstoffe für einen Tag; danach kaufst du sie selbst.
+- Um 22:00 Uhr Moskauer Zeit an den ersten beiden Miettagen und am Ende der Miete kommt ein Bericht: Schichten, Produktion, Verkäufe und wie viel davon auf deinem **echten** Guthaben wäre, wenn das Unternehmen dir gehörte.
 - Den Warenpreis legst du selbst fest, wie alle Spieler. Die Stadt kauft zu ihrem **Ankaufspreis** – für alle Spieler gleich. Das Geld aus Verkäufen geht aufs Bonuskonto.
-- Solange es Stufe 0 hat, kann ein anderer Spieler es zum Kartenpreis ×{{zero_mult}} kaufen. Dann gehört es ihm, und du kannst ein neues nehmen.
-- Ohne Upgrade bis zum Ende geht das Unternehmen an die Stadt zurück und das Grundstück wird frei. Wir warnen 24, 12 und 2 Stunden vorher.
+- Solange es Stufe 0 hat, kann ein anderer Spieler es zum Kartenpreis ×{{zero_mult}} kaufen. Dann gehört es ihm.
+- Ohne Upgrade bis zum Ende geht das Unternehmen an die Stadt zurück und das Grundstück wird frei. Mit der Miete werden deine Angebote vom Markt genommen, Kaufaufträge storniert (das Geld kommt zurück) und die Ressourcen im Lager abgeschrieben. Wir warnen 24, 12 und 2 Stunden vorher.
 - Verlierst du das Unternehmen — es geht an die Stadt zurück, wird eingezogen oder von einem anderen Spieler gekauft —, wird der in der Mietzeit durch Verkäufe verdiente und noch nicht ausgegebene Bonus mit eingezogen. Boni aus Quests, Geschenken und Empfehlungen bleiben.
-> Ein Gratis-Unternehmen kannst du nur nehmen, wenn du noch nie eines der Stufe 1 hattest.""",
+> Ein Gratis-Unternehmen gibt es **nur einmal** pro Konto und nur, wenn du noch nie eines der Stufe 1 hattest.""",
         show=["Tippe auf «Im Verkauf» — die Liste der Gratis-Unternehmen der Stadt öffnet sich."],
     ),
     "plots": dict(
@@ -356,6 +358,7 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
         s="Lieferung zwischen Unternehmen — und der Effekt des Förderers.",
         b="""Ein Kooperationsvertrag ist eine tägliche Lieferung einer Ressource von einem Unternehmen an ein anderes, bis zu 90 Tage.
 - Der Lieferant legt Ressource, Tagesmenge, Preis und Dauer fest.
+- Jede Lieferung zahlt die Verkaufssteuer der Ressourcenstufe (Steuer-Effekte gelten). Ein Lieferant ohne Unternehmen oder mit einem kostenlosen wird auf dem Bonusguthaben bezahlt.
 - Ist der Lieferant ein Unternehmen der Stufe 3, wirkt sein Effekt auf das empfangende Unternehmen, solange der Vertrag läuft.
 - Er kann jederzeit gekündigt werden; Geliefertes bleibt beim Empfänger.
 - Ein Vertrag versorgt nur die Unternehmen mit Rohstoffen, deren ganzen Tagesbedarf seine Menge deckt. Im Vertrag lässt sich festlegen, welche Unternehmen er beliefert: Sie werden zuerst versorgt.""",
@@ -470,6 +473,7 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
 - EP gibt es für Tages- und Wochenziele, Schichten, Reparaturen, Verkäufe an Spieler und die Login-Serie.
 - **Gratis-Pfad** — eine Belohnung auf jeder Stufe: Booster, Ressourcen der Stufe 3, Schilde.
 - **Premium** — zusätzliche Belohnungen auf den Stufen 1, 5, 10…; wird vom Hauptkonto gekauft.
+- Premium macht Ihr **Lager ×{{pass_storage}}** für die Saison und die Tage danach, solange Belohnungen abgeholt werden können. Unter den Premium-Belohnungen gibt es auch normale Ressourcen: Sie kommen direkt ins Lager, dafür braucht es freien Platz.
 - Hol Belohnungen mit der Taste «Abholen» ab.""",
         show=["Deine Stufe und die Saison-EP."],
     ),

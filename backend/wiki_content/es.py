@@ -82,11 +82,13 @@ En el menú ☰ están la Wiki, Historial, Recompensas, Marketplace, Ajustes, Ay
         s="Un negocio gratis de la Ciudad durante {{lease_days}} días: cómo funciona.",
         b="""La Ciudad da a cada novato un negocio gratis: Mapa → «En venta» → «Ocupar gratis».
 - Es tuyo durante **{{lease_days}} días**. Para quedártelo, súbelo a nivel 1. El precio es el de ese negocio en el mapa, solo desde la cuenta principal.
+- Funciona como un negocio normal de nivel 1: produce en tu almacén. La Ciudad da un kit inicial de insumos para un día; después los compras tú.
+- A las 22:00 hora de Moscú los dos primeros días y al final del alquiler recibes un informe: turnos, producción, ventas y cuánto habría ido a tu saldo **real** si el negocio fuera tuyo.
 - El precio de la mercancía lo pones tú, como todos. La Ciudad compra a su **precio de recompra**, el mismo para todos. El dinero de las ventas va a la cuenta bonus.
-- Mientras sea de nivel 0, otro jugador puede comprarlo al precio del mapa ×{{zero_mult}}. Entonces será suyo y tú podrás tomar otro.
-- Si no lo mejoras a tiempo, el negocio vuelve a la Ciudad y la parcela queda libre. Avisamos 24, 12 y 2 horas antes.
+- Mientras sea de nivel 0, otro jugador puede comprarlo al precio del mapa ×{{zero_mult}}. Entonces será suyo.
+- Si no lo mejoras a tiempo, el negocio vuelve a la Ciudad y la parcela queda libre. Con el alquiler se retiran tus lotes del mercado, se cancelan tus pedidos de compra (el dinero vuelve) y se dan de baja los recursos del almacén. Avisamos 24, 12 y 2 horas antes.
 - Si el negocio deja de ser tuyo —vuelve a la Ciudad, se embarga o lo compra otro jugador—, con él se retira la bonificación ganada con ventas durante el alquiler que aún no gastaste. Las bonificaciones de misiones, regalos y referidos se quedan.
-> Solo puedes tomar un negocio gratis si nunca tuviste uno de nivel 1.""",
+> El negocio gratis se da **una sola vez** por cuenta, y solo si nunca tuviste uno de nivel 1.""",
         show=["Toca «En venta»: se abre la lista de negocios que la Ciudad da gratis."],
     ),
     "plots": dict(
@@ -356,6 +358,7 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
         s="Suministro entre negocios y el efecto del patrocinador.",
         b="""Un contrato de cooperación es un suministro diario de un recurso de un negocio a otro durante hasta 90 días.
 - El proveedor fija el recurso, la cantidad diaria, el precio y el plazo.
+- Cada entrega paga el impuesto de venta del nivel del recurso (los efectos sobre impuestos cuentan). Un proveedor sin negocio o con uno gratuito cobra en el saldo de bonificación.
 - Si el proveedor es un negocio de nivel 3, su efecto actúa sobre el negocio receptor mientras dure el contrato.
 - Se puede cancelar en cualquier momento; lo entregado se queda con el receptor.
 - Un contrato abastece de materia prima solo a los negocios cuya necesidad diaria completa cubre su volumen. Puedes indicar a qué negocios va el contrato: ellos reciben la materia prima primero.""",
@@ -470,6 +473,7 @@ Sin el código o la Passkey, el retiro no se hace.
 - La XP llega de objetivos diarios y semanales, turnos, reparaciones, ventas a jugadores y la racha de entradas.
 - **Vía gratuita**: una recompensa en cada nivel: potenciadores, recursos de nivel 3, escudos.
 - **Premium**: recompensas extra en los niveles 1, 5, 10…; se compra con la cuenta principal.
+- Premium hace tu **almacén ×{{pass_storage}}** durante la temporada y los días posteriores en que se pueden recoger recompensas. Entre las recompensas premium puede haber recursos normales: van directo al almacén, necesitas espacio libre.
 - Recoge las recompensas con el botón «Reclamar».""",
         show=["Tu nivel y la XP de la temporada."],
     ),

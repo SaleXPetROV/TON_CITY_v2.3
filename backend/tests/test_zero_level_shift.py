@@ -50,11 +50,14 @@ def test_level0_idle_without_shift(monkeypatch):
     asyncio.run(go())
 
 
-def test_legacy_level0_without_a_grant_cannot_create_tradable_goods(monkeypatch):
+def test_level0_on_a_shift_produces_into_the_warehouse_like_level1(monkeypatch):
+    """Owner's rule (20 Dec 2026): a free business works like a level-1 one — its output goes to the warehouse
+    (what the player sells is paid in bonus and taken back at the end of the lease)."""
     async def go():
         db = await _world(monkeypatch, shift=True)
         await bt.economic_tick()
-        b = await db.businesses.find_one({"id": "b0"})
-        assert b["is_active"] is False and await _energy(db) == 0
-        assert b["work_status_reason"] == "zero_trial_empty"
+        assert await _energy(db) > 0
+        u = await db.users.find_one({"id": "p1"})
+        assert u["resources"]["biomass"] < 60                      # its inputs come from the player's stock
+        assert (await db.businesses.find_one({"id": "b0"}))["produced_total"]["energy"] > 0
     asyncio.run(go())

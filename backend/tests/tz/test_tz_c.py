@@ -20,6 +20,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 
 from tzkit import rs, assert_no_negatives
+import business_config as bc  # noqa: E402
 
 BACKEND = Path(__file__).resolve().parents[2]
 REPO = BACKEND.parent
@@ -538,23 +539,21 @@ def test_c7_t3_level0_capture_refused_and_t1_grant_once_under_20_claims():
         assert sum(isinstance(r, dict) for r in res) == 1
         u = await db.users.find_one({"id": "z"})
         assert u["bonus_balance"] == 0 and u["balance_ton"] == 0     # ни bonus, ни real
-        assert u["resources"] == {"biomass": 3}                       # входы не на личном складе
+        # решение владельца 20.12.2026 (вместо учебной партии ТЗ C7): стартовый набор на сутки — на склад, один раз
+        kit = bc.get_consumption_breakdown("helios", 1)
+        assert u["resources"] == {"biomass": 3 + kit["biomass"]}
         assert await db.businesses.count_documents({"owner": "z"}) == 1
         biz = await db.businesses.find_one({"owner": "z"})
-        assert biz["zero_trial"]["business_id"] == biz["id"] and biz["zero_trial"]["remaining_inputs"]
+        assert biz["zero_trial"]["business_id"] == biz["id"] and biz["zero_trial"]["initial_inputs"] == kit
         # автолистинг на выкуп сохранён: создаётся в той же транзакции захвата, цена = карта × 1.2
         listing = await db.land_listings.find_one({"business_id": biz["id"]})
         assert listing and listing["is_zero_business"] and listing["status"] == "active"
         assert listing["price"] == pytest.approx(5.0 * 1.2)
-        # входы нельзя выставить на рынок / передать: на личном складе их нет
-        from core import market_commit
-        with pytest.raises(HTTPException):
-            await market_commit.list_stock(db, lot("Z1", seller="z", amount=10, resource="biomass"), 10)
     rs(run)
 
 
 @pytest.mark.tz("C7")
-def test_c7_expiry_keeps_own_stock_and_recapture_does_not_repeat_grant():
+def test_c7_expiry_takes_the_lease_stock_and_recapture_does_not_repeat_grant():
     async def run(db):
         from core import zero_trial
         import zero_lease
@@ -566,7 +565,7 @@ def test_c7_expiry_keeps_own_stock_and_recapture_does_not_repeat_grant():
         await db.users.update_one({"id": "z"}, {"$set": {"resources.energy": 9}})   # личный склад меняется
         assert await zero_lease._expire_zero_business(db, biz)
         u = await db.users.find_one({"id": "z"})
-        assert u["resources"] == {"biomass": 3, "energy": 9}
+        assert not u.get("resources")          # решение владельца: со складом и лотами уходят с концом аренды
         assert u["bonus_balance"] == 0 and u["balance_ton"] == 0
         for xy in range(5):                                            # «пауза» и повторный захват
             with pytest.raises(HTTPException):
@@ -607,7 +606,7 @@ def test_c7_device_signal_alone_does_not_block_new_player():
 
 
 @pytest.mark.tz("C7")
-def test_c7_level0_tick_never_adds_real_goods(monkeypatch):
+def test_c7_level0_tick_produces_like_level1(monkeypatch):
     async def run(db):
         bt = await _tick_env(db, monkeypatch)
         from core import zero_trial
@@ -622,7 +621,9 @@ def test_c7_level0_tick_never_adds_real_goods(monkeypatch):
         for i in range(5):
             await bt.economic_tick(now=NOW + i * MINUTE)
         u = await db.users.find_one({"id": "z"})
-        assert u["resources"] == {"biomass": 40}                       # ни выпуска, ни списания личного склада
+        # решение владельца 20.12.2026: бизнес 0 уровня производит на склад, как 1 уровень, из сырья игрока
+        assert u["resources"].get("energy", 0) > 0
+        assert u["resources"]["biomass"] < 40 + bc.get_consumption_breakdown("helios", 1)["biomass"]
         assert u["bonus_balance"] == 0 and u["balance_ton"] == 0
     rs(run)
 

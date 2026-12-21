@@ -13,11 +13,15 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { RefreshCw, Ticket, Plus, X } from 'lucide-react';
+import { getResourcesByTier, getResourceName } from '@/lib/resourceConfig';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const API = `${BACKEND_URL}/api/admin/pass`;
 const TYPES = { auto_shift: 'Автозапуск смен', warehouse_guard: 'Защита склада', repair_all: 'Ремонт всех', streak_shield: 'Щит серии', t3: 'Предмет тира 3' };
 const T3 = ['neuro_core', 'gold_bill', 'license_token', 'luck_chip', 'war_protocol', 'bio_module', 'gateway_code'];
+// premium track only: an ordinary resource of any tier, straight to the player's warehouse (needs room there)
+const RES_TYPE = { resource: 'Ресурс на склад' };
+const RES_BY_TIER = getResourcesByTier();
 // daily / weekly goals give the XP written on the quest card (set in «Задания»), not a value here
 const XP_RU = { shift_start: 'Запуск смены', repair: 'Ремонт', sale_per_0_01_ton: 'Продажа, за 0,01 GRAM', streak_day: 'День серии', league_top: 'Топ-5 недели в лиге' };
 
@@ -31,15 +35,25 @@ function Kpi({ label, value, sub }) {
   );
 }
 
-function RewardEditor({ list, onChange }) {
+function RewardEditor({ list, onChange, premium = false }) {
   const set = (i, patch) => onChange(list.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const types = premium ? { ...TYPES, ...RES_TYPE } : TYPES;
   return (
     <div className="space-y-1">
       {list.map((r, i) => (
         <div key={i} className="flex flex-wrap items-center gap-1">
-          <select value={r.type} onChange={(e) => set(i, { type: e.target.value })} className="h-7 rounded bg-black/40 border border-white/10 text-[11px] text-white px-1">
-            {Object.entries(TYPES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          <select value={r.type} onChange={(e) => set(i, { type: e.target.value, ...(e.target.value === 'resource' ? { resource: r.resource || 'energy' } : {}) })} className="h-7 rounded bg-black/40 border border-white/10 text-[11px] text-white px-1">
+            {Object.entries(types).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
+          {r.type === 'resource' && (
+            <select value={r.resource || 'energy'} onChange={(e) => set(i, { resource: e.target.value })} className="h-7 rounded bg-black/40 border border-white/10 text-[11px] text-white px-1" data-testid="pass-reward-resource">
+              {RES_BY_TIER.map(({ tier, items }) => (
+                <optgroup key={tier} label={`Эшелон ${tier}`}>
+                  {items.map((x) => <option key={x.id} value={x.id}>{getResourceName(x.id, 'ru')}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          )}
           {(r.type === 'auto_shift' || r.type === 'warehouse_guard') && (
             <Input type="number" min="1" value={r.hours ?? 24} onChange={(e) => set(i, { hours: Number(e.target.value) })} className="h-7 w-16 bg-black/40 border-white/10 text-[11px]" title="часов" />
           )}
@@ -77,6 +91,7 @@ export default function CityPassPanel({ token }) {
         .forEach((k) => { patch[k] = f[k]; });
       patch.premium_price_ton = f.premium_price_ton === '' || f.premium_price_ton == null ? null : Number(f.premium_price_ton);
       patch.tier_weights = (f.tier_weights || [1.3, 1.6, 1.9]).map(Number);
+      patch.premium_storage_mult = Number(f.premium_storage_mult ?? 2);
       const r = await axios.put(`${API}/config`, patch, headers);
       setF(JSON.parse(JSON.stringify(r.data))); toast.success('City Pass сохранён'); load();
     } catch (e) { toast.error(e?.response?.data?.detail || 'Ошибка сохранения'); }
@@ -146,7 +161,8 @@ export default function CityPassPanel({ token }) {
         <CardHeader className="pb-2"><CardTitle className="text-sm">Сезон</CardTitle></CardHeader>
         <CardContent className="grid sm:grid-cols-4 gap-3 text-xs">
           {[['season_name', 'Название', 'text'], ['days', 'Дней', 'number'], ['levels', 'Уровней', 'number'], ['daily_xp_cap', 'Расчётный XP в день (только для стоимости уровней — не лимит)', 'number'],
-            ['xp_ratio', 'Доля XP на весь пас (0.8 = 80%)', 'number'], ['claim_grace_days', 'Дней забрать после конца', 'number'], ['premium_price_ton', `Цена премиума, GRAM (игрок видит ${f.premium_price_ton ? Math.round(Number(f.premium_price_ton) * 1000).toLocaleString('ru-RU') : '—'} $CITY; пусто = не продаётся)`, 'number']].map(([k, l, type]) => (
+            ['xp_ratio', 'Доля XP на весь пас (0.8 = 80%)', 'number'], ['claim_grace_days', 'Дней забрать после конца', 'number'], ['premium_price_ton', `Цена премиума, GRAM (игрок видит ${f.premium_price_ton ? Math.round(Number(f.premium_price_ton) * 1000).toLocaleString('ru-RU') : '—'} $CITY; пусто = не продаётся)`, 'number'],
+            ['premium_storage_mult', 'Склад у премиума, × (до конца сезона; 1 = без увеличения)', 'number']].map(([k, l, type]) => (
             <label key={k} className={`space-y-1 ${k === 'season_name' ? 'sm:col-span-2' : ''}`}>
               <span className="text-text-muted">{l}</span>
               <Input type={type} step="any" value={f[k] ?? ''} onChange={setNum(k)} className="bg-black/40 border-white/10 h-9" />
@@ -181,7 +197,7 @@ export default function CityPassPanel({ token }) {
       </Card>
 
       <Card className="glass-panel border-white/10">
-        <CardHeader className="pb-2"><CardTitle className="text-sm">Награды по уровням (только предметы, без бонусного баланса)</CardTitle></CardHeader>
+        <CardHeader className="pb-2"><CardTitle className="text-sm">Награды по уровням (предметы, без бонусного баланса; в премиуме можно и ресурсы на склад)</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
           <table className="w-full text-xs" data-testid="pass-rewards-editor">
             <thead><tr className="text-text-muted text-left"><th className="py-1 w-10">Ур.</th><th className="py-1">Бесплатно</th><th className="py-1">Премиум (доп.)</th></tr></thead>
@@ -190,7 +206,7 @@ export default function CityPassPanel({ token }) {
                 <tr key={lvl} className="border-t border-white/5 align-top">
                   <td className="py-1.5 font-bold text-white">{lvl}</td>
                   <td className="py-1.5 pr-2"><RewardEditor list={f.rewards_free[lvl] || []} onChange={(l) => setF((s) => ({ ...s, rewards_free: { ...s.rewards_free, [lvl]: l } }))} /></td>
-                  <td className="py-1.5"><RewardEditor list={f.rewards_premium[lvl] || []} onChange={(l) => setF((s) => ({ ...s, rewards_premium: { ...s.rewards_premium, [lvl]: l } }))} /></td>
+                  <td className="py-1.5"><RewardEditor premium list={f.rewards_premium[lvl] || []} onChange={(l) => setF((s) => ({ ...s, rewards_premium: { ...s.rewards_premium, [lvl]: l } }))} /></td>
                 </tr>
               ))}
             </tbody>

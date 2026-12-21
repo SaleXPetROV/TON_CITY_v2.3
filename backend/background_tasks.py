@@ -591,7 +591,7 @@ async def process_credits():
 
 SPOILAGE_BATCH = 500
 # only the fields the spoilage needs (core.warehouse: owner keys, alliance storage bonus) — not whole user documents
-SPOILAGE_PROJECTION = {"_id": 0, "id": 1, "username": 1, "resources": 1, "alliance_effects": 1,
+SPOILAGE_PROJECTION = {"_id": 0, "id": 1, "username": 1, "resources": 1, "alliance_effects": 1, "city_pass_storage": 1,
                        "wallet_address": 1, "email": 1}
 
 

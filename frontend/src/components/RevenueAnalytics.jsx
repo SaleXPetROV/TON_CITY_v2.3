@@ -68,6 +68,36 @@ function FragmentRows({ g, list, total, dir, onPick }) {
   );
 }
 
+/** Real money of buyers of goods from free (level-0) businesses: the seller got bonus, the real went to the City
+ *  treasury (ledger kind bonus_settlement_real). The fund is spent first on tier-3 businesses. */
+function ZeroFund({ f }) {
+  const daily = [...(f.daily || [])].reverse();
+  const max = Math.max(1e-9, ...daily.map((d) => d.real_ton));
+  return (
+    <div className="rounded-2xl border border-amber-400/30 bg-amber-400/[0.04] p-3" data-testid="rev-zero-fund">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 mb-2">
+        <div className="text-sm font-bold text-amber-200">Казна с продаж бесплатных бизнесов — фонд для бизнесов III эшелона</div>
+        <div className="text-xs text-white/80">за период: <b className="text-white">{ton(f.period_real_ton)}</b> <span className="text-text-muted">({city(f.period_real_ton)})</span></div>
+        <div className="text-xs text-white/80">всего: <b className="text-white">{ton(f.all_time_real_ton)}</b> <span className="text-text-muted">· операций {f.all_time_count}</span></div>
+      </div>
+      <div className="text-[11px] text-text-muted mb-2">
+        Продавец с бизнесом 0 уровня (или без бизнеса) получает выручку за вычетом налога на бонусный счёт. Реальные деньги, которыми заплатил покупатель, зачисляются в казну Города — здесь сумма за каждый день (МСК).
+      </div>
+      {daily.length === 0 ? <div className="text-xs text-text-muted">За период таких продаж не было</div> : (
+        <div className="space-y-1 max-h-56 overflow-auto">
+          {daily.map((d) => (
+            <div key={d.day} className="grid grid-cols-[90px_1fr_190px] items-center gap-2 text-[11px]">
+              <span className="text-white/70">{d.day}</span>
+              <div className="h-2 rounded bg-amber-400/80" style={{ width: `${(d.real_ton / max) * 100}%` }} />
+              <span className="text-right text-amber-200">+{ton(d.real_ton)} <span className="text-text-muted">· {d.count}</span></span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function RevenueAnalytics({ token }) {
   const [period, setPeriod] = useState('30d');
   const [range, setRange] = useState({ from: '', to: '' });
@@ -128,6 +158,8 @@ export default function RevenueAnalytics({ token }) {
             <Kpi icon={TrendingDown} label="Выплачено игрокам" value={t.expense_ton} tone="bg-rose-500/5 border-rose-500/25" />
             <Kpi icon={Scale} label="Чистый доход (реальные деньги)" value={t.net_real_ton} sub={`= ${ton(t.income_real_ton)} − ${ton(t.expense_ton)}`} tone="bg-cyber-cyan/5 border-cyber-cyan/30" />
           </div>
+
+          {data.zero_fund && <ZeroFund f={data.zero_fund} />}
 
           <div className="grid xl:grid-cols-2 gap-3">
             <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-3" data-testid="rev-income">

@@ -88,6 +88,8 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "tier_weights": [1.3, 1.6, 1.9],  # XP cost of levels in tiers 1-10 / 11-20 / 21-30 (-> 130 / 160 / 190)
     "claim_grace_days": 3,
     "premium_price_ton": None,       # set by the admin; premium is not sold until a price is set
+    # Premium perk: the warehouse is this many times bigger until the end of the season (core.warehouse)
+    "premium_storage_mult": 2.0,
     "xp": {"daily_goal": 30, "weekly_goal": 100, "shift_start": 10, "repair": 10,
            "sale_per_0_01_ton": 1, "streak_day": 20, "league_top": 100},
     "caps": {"daily_goal": 3, "weekly_goal": 3, "shift_start": 3, "repair": 2,
@@ -251,6 +253,10 @@ async def save_config(db, patch: Dict[str, Any]) -> Dict[str, Any]:
                 v = float(v)
                 if v <= 0:
                     raise HTTPException(status_code=400, detail="Цена премиума должна быть больше 0 GRAM")
+        elif k == "premium_storage_mult":
+            v = float(v)
+            if not 1.0 <= v <= 10.0:
+                raise HTTPException(status_code=400, detail="Множитель склада премиума: от 1 до 10")
         elif k == "tier_weights":
             if not isinstance(v, list) or len(v) != 3:
                 raise HTTPException(status_code=400, detail="tier_weights: три числа для уровней 1–10, 11–20, 21–30")
@@ -263,6 +269,8 @@ async def save_config(db, patch: Dict[str, Any]) -> Dict[str, Any]:
             if not isinstance(v, dict):
                 raise HTTPException(status_code=400, detail=f"{k} must be an object level -> rewards")
             v = {str(int(lvl)): [boosters.validate_reward(x) for x in (lst or [])] for lvl, lst in v.items()}
+            if k == "rewards_free" and any(x["type"] == "resource" for lst in v.values() for x in lst):
+                raise HTTPException(status_code=400, detail="Ресурсы как награда — только в премиум-дорожке")
         elif k in ("enabled", "auto_next_season"):
             v = bool(v)
         upd[k] = v
@@ -295,7 +303,30 @@ async def _progress(db, uid: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
             p = {**p, "premium": False, "premium_source": None}
     except Exception as e:
         logger.debug(f"city pass founder premium: {e}")
+    try:
+        await _sync_storage(db, uid, cfg, bool(p.get("premium")))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"city pass premium warehouse: {e}")
     return p
+
+
+async def _sync_storage(db, uid: str, cfg: Dict[str, Any], premium: bool) -> None:
+    """Premium perk «склад ×2»: user.city_pass_storage {until, mult} — read by core.warehouse.total_capacity
+    (production, spoilage, market, rewards: one rule). It lasts the season and its claim days after it
+    (claim_grace_days), so the stock above the normal size can be sold before the warehouse shrinks and the
+    nightly spoilage takes it. Taken off when the premium of this season is gone (a Founder Pass premium that
+    ended, a purchase that failed). Writes only when something changes."""
+    _, end, claim_until = season_bounds(cfg)
+    if _now() >= end:
+        return
+    end_iso, sid = claim_until.isoformat(), cfg["season_id"]
+    if premium:
+        mult = float(cfg.get("premium_storage_mult") or 2.0)
+        await db.users.update_one(
+            {"id": uid, "$or": [{"city_pass_storage.until": {"$ne": end_iso}}, {"city_pass_storage.mult": {"$ne": mult}}]},
+            {"$set": {"city_pass_storage": {"until": end_iso, "mult": mult, "season_id": sid}}})
+    else:
+        await db.users.update_one({"id": uid, "city_pass_storage.season_id": sid}, {"$unset": {"city_pass_storage": ""}})
 
 
 async def _progress_raw(db, uid: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -456,16 +487,34 @@ async def claim(db, uid: str, level: int, track: str, season: Optional[str] = No
     p = await _progress(db, uid, cfg)
     if _level(cfg, p.get("xp", 0)) < level:
         raise HTTPException(status_code=400, detail="Уровень ещё не пройден")
-    field = "claimed_free" if track == "free" else "claimed_premium"
-    flt = {"user_id": uid, "season_id": cfg["season_id"], field: {"$ne": level}}
-    if track == "premium":
-        flt["premium"] = True
-    res = await db.city_pass_progress.update_one(flt, {"$addToSet": {field: level}})
-    if res.modified_count == 0:
-        if track == "premium" and not p.get("premium"):
-            raise HTTPException(status_code=403, detail="Нужен премиум City Pass")
-        raise HTTPException(status_code=409, detail="Награда уже получена")
-    granted = [await boosters.grant(db, uid, r, source=f"city_pass:{level}:{track}") for r in rewards]
+    sid = cfg["season_id"]
+    # Ordinary resources need room on the warehouse. The room check and the grant run under one lock per player,
+    # so two claims at once can never both pass the check and overfill the warehouse (a stale lock expires).
+    locked = any((r or {}).get("type") == "resource" for r in rewards)
+    if locked:
+        now = _now()
+        got = await db.city_pass_progress.update_one(
+            {"user_id": uid, "season_id": sid, "$or": [{"res_claim_lock": {"$exists": False}},
+                                                       {"res_claim_lock": {"$lt": (now - timedelta(minutes=1)).isoformat()}}]},
+            {"$set": {"res_claim_lock": now.isoformat()}})
+        if not got.modified_count:
+            raise HTTPException(status_code=409, detail="Награда уже забирается — попробуйте ещё раз через минуту")
+    try:
+        if locked and track == "premium" and p.get("premium") and level not in (p.get("claimed_premium") or []):
+            await boosters.resource_rewards_fit(db, uid, rewards)
+        field = "claimed_free" if track == "free" else "claimed_premium"
+        flt = {"user_id": uid, "season_id": sid, field: {"$ne": level}}
+        if track == "premium":
+            flt["premium"] = True
+        res = await db.city_pass_progress.update_one(flt, {"$addToSet": {field: level}})
+        if res.modified_count == 0:
+            if track == "premium" and not p.get("premium"):
+                raise HTTPException(status_code=403, detail="Нужен премиум City Pass")
+            raise HTTPException(status_code=409, detail="Награда уже получена")
+        granted = [await boosters.grant(db, uid, r, source=f"city_pass:{level}:{track}") for r in rewards]
+    finally:
+        if locked:
+            await db.city_pass_progress.update_one({"user_id": uid, "season_id": sid}, {"$unset": {"res_claim_lock": ""}})
     await db.city_pass_claims.insert_one({"user_id": uid, "season_id": cfg["season_id"], "level": level,
                                           "track": track, "rewards": granted, "at": _now().isoformat()})
     # boosters that did not fit (inventory full) came back as offers: «100 $CITY instead?» (boosters.py)
@@ -513,6 +562,9 @@ async def buy_premium(db, uid: str) -> Dict[str, Any]:
         if not paid["ok"]:
             await db.city_pass_progress.update_one({"user_id": uid, "season_id": cfg["season_id"]},
                                                    {"$set": {"premium": False}, "$unset": {"premium_at": ""}})
+            # a _progress that ran while premium was set may have written the ×2 warehouse
+            await db.users.update_one({"id": uid, "city_pass_storage.season_id": cfg["season_id"]},
+                                      {"$unset": {"city_pass_storage": ""}})
             raise HTTPException(status_code=400, detail=f"Недостаточно средств на реальном балансе: нужно {round(price * 1000, 2):g} $CITY")
     await db.transactions.insert_one({
         "id": str(uuid.uuid4()), "tx_type": "city_pass_premium", "type": "city_pass_premium", "user_id": uid,
@@ -587,6 +639,7 @@ async def view(db, uid: str) -> Dict[str, Any]:
         "premium": bool(p.get("premium")),
         "premium_price_ton": float(cfg["premium_price_ton"]) if cfg.get("premium_price_ton") else None,
         "premium_price_city": round(float(cfg["premium_price_ton"]) * 1000, 2) if cfg.get("premium_price_ton") else None,
+        "premium_storage_mult": float(cfg.get("premium_storage_mult") or 1.0),
         "rows": rows, "claimable": claimable, "previous": previous,
     }
 

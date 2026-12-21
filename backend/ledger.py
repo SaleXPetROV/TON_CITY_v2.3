@@ -206,6 +206,7 @@ async def summary(db, period: str = "30d", date_from: str = "", date_to: str = "
     t_out = sum(x["ton"] for x in out)
     first = await db.platform_ledger.find({}, {"_id": 0, "created_at": 1}).sort("created_at", 1).limit(1).to_list(1)
     return {
+        "zero_fund": await zero_fund(db, rows),
         "period": period, "income": inc, "expense": out,
         "totals": {"income_ton": round(t_in, 6), "income_real_ton": round(t_in_real, 6),
                    "income_bonus_ton": round(t_in - t_in_real, 6), "expense_ton": round(t_out, 6),
@@ -213,6 +214,31 @@ async def summary(db, period: str = "30d", date_from: str = "", date_to: str = "
         "daily": [{"day": k, **{kk: round(vv, 6) for kk, vv in v.items()}} for k, v in sorted(days.items())],
         "kinds": {k: {"dir": v[0], "label": v[1], "group": v[2]} for k, v in KINDS.items()},
         "since": first[0]["created_at"] if first else None,
+    }
+
+
+ZERO_FUND_KIND = "bonus_settlement_real"
+
+
+async def zero_fund(db, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Owner's rule: a seller with a free (level-0) business or none is paid in bonus, and the REAL money the buyer
+    paid for his goods goes to the City treasury (`bonus_settlement_real`). The admin sees how much came in this way
+    every day (МСК) of the period and in all — the fund that is spent first on tier-3 businesses."""
+    days: Dict[str, Dict[str, float]] = {}
+    for r in rows:
+        if r.get("kind") != ZERO_FUND_KIND:
+            continue
+        d = days.setdefault(r.get("day") or "", {"real_ton": 0.0, "count": 0})
+        d["real_ton"] += float(r.get("real_ton") or 0)
+        d["count"] += 1
+    total = await db.platform_ledger.aggregate([
+        {"$match": {"kind": ZERO_FUND_KIND}},
+        {"$group": {"_id": None, "real_ton": {"$sum": "$real_ton"}, "count": {"$sum": 1}}}]).to_list(1)
+    return {
+        "daily": [{"day": k, "real_ton": round(v["real_ton"], 6), "count": v["count"]} for k, v in sorted(days.items())],
+        "period_real_ton": round(sum(v["real_ton"] for v in days.values()), 6),
+        "all_time_real_ton": round(float(total[0]["real_ton"]) if total else 0.0, 6),
+        "all_time_count": int(total[0]["count"]) if total else 0,
     }
 
 

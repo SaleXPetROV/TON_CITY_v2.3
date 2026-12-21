@@ -66,10 +66,11 @@ def escrow_part(escrow, bonus, cost):
     return {"bonus": float(share), "real": float(need - share)}
 
 
-async def credit_proceeds(db, match, split, *, session=None):
+async def credit_proceeds(db, match, split, *, session=None, lease_bonus=True):
     """Credit a seller. Legacy documents can store explicit null; never overwrite an existing numeric amount.
     Bonus credited while the seller holds a free (level-0) business is counted on it (lease_bonus_earned) and
-    taken back when the lease ends."""
+    taken back when the lease ends — `lease_bonus=False` for money that was not earned with the business
+    (the sale of the player's own land or business)."""
     increments = split.increments()
     proj = {k: 1 for k in increments}
     if split.bonus:
@@ -81,7 +82,7 @@ async def credit_proceeds(db, match, split, *, session=None):
         if field in user and user[field] is None:
             await db.users.update_one({"_id": user["_id"], field: None}, {"$set": {field: 0}}, session=session)
     result = await db.users.update_one({"_id": user["_id"]}, {"$inc": increments}, session=session)
-    if result.matched_count and split.bonus:
+    if result.matched_count and split.bonus and lease_bonus:
         import zero_business
         await zero_business.note_lease_bonus(db, zero_business.user_identifiers(user), split.bonus, session=session)
     return bool(result.matched_count)

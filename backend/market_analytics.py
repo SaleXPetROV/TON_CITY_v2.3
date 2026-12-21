@@ -120,7 +120,9 @@ async def record_supply(db, *, contract_id: str, resource: str, units: float, to
 
 
 async def ensure_indexes(db) -> None:
-    for keys in ([("ts", -1)], [("resource", 1), ("ts", -1)], [("id", 1)]):
+    # (seller_id / buyer_id, resource, ts): a player's own trades — the free-lease reports (lease_report.collect)
+    for keys in ([("ts", -1)], [("resource", 1), ("ts", -1)], [("id", 1)],
+                 [("seller_id", 1), ("resource", 1), ("ts", -1)], [("buyer_id", 1), ("resource", 1), ("ts", -1)]):
         try:
             await db.market_trades.create_index(keys)
         except Exception as e:

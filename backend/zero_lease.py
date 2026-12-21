@@ -3,6 +3,7 @@
 Lifecycle additions on top of ``zero_business.py``:
   * A claimed level-0 business carries ``expires_at`` = claim_time + 3 days.
   * 12h before expiry the owner gets a localized "lease expiring" notice.
+  * 22:00 МСК on lease days 1-2: a lease vs. ownership card; at the end: the lease report (lease_report.py).
   * At expiry the business is removed, its plot becomes free again, the auto
     marketplace lot is delisted and all the owner's active resource orders tied
     to it are cancelled (resources returned). The bonus the owner earned while
@@ -22,6 +23,7 @@ ZERO_LEASE_DAYS = 3
 ZERO_LEASE_WARN_THRESHOLDS = [24, 12, 2]   # the guide: 24 h, 12 h and 2 h before the lease ends
 ZERO_LEASE_WARN_HOURS = 12  # для обратной совместимости (текст/старые вызовы)
 MARKET_LOT_MAX_HOURS = 48
+_KITS_MIGRATED = False
 
 
 def _now():
@@ -123,6 +125,13 @@ async def process_zero_lease(db) -> dict:
     # 0) Восстановить в работу бизнесы 0-го уровня, которые были ошибочно изъяты
     #    (например, старым джобом неактивности), но аренда ещё действует.
     restored = await restore_wrongly_seized_zero_leases(db)
+    global _KITS_MIGRATED
+    if not _KITS_MIGRATED:              # a one-off move of old practice kits: once per process
+        try:
+            await migrate_practice_kits(db)
+            _KITS_MIGRATED = True
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"process_zero_lease kit migration failed: {e}")
 
     cursor = db.businesses.find({
         "level": 0,
@@ -141,6 +150,15 @@ async def process_zero_lease(db) -> dict:
             except Exception as e:
                 logger.error(f"process_zero_lease expire failed for {biz.get('id')}: {e}")
             continue
+        # 22:00 МСК on lease days 1 and 2: the lease vs. ownership card (lease_report.py)
+        try:
+            import lease_report
+            if lease_report.evening_day(biz, now):
+                owner_doc = await _find_owner_user(db, biz)
+                if owner_doc:
+                    await lease_report.send_evening(db, biz, owner_doc, now)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"process_zero_lease evening report failed for {biz.get('id')}: {e}")
         # Напоминания на порогах 24ч / 12ч / 3ч. Каждый порог отправляется один раз;
         # уже отправленные пороги храним в массиве zero_lease_warns.
         try:
@@ -283,12 +301,126 @@ async def take_lease_bonus(db, business: dict, user) -> float:
     return await wallet.transact(db, lambda session: _take_lease_bonus(db, business, user, session))
 
 
+async def release_bonus_orders(db, user) -> int:
+    """Before the lease bonus is taken back: bonus frozen in the player's buy orders goes back to the bonus balance,
+    so it can't hide from the clawback in a bid that never fills. Each order gives back its own money once."""
+    if not user or not user.get("id"):
+        return 0
+    n = 0
+    try:
+        import spot_market
+        async for o in db.market_orders.find({"user_id": user["id"], "side": "buy", "status": "active",
+                                              "escrow_bonus_ton": {"$gt": 0}}, {"_id": 0, "id": 1}):
+            await spot_market._close_buy(o["id"], "cancelled")
+            n += 1
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"lease end: bonus buy orders of {user['id']}: {e}")
+    return n
+
+
 async def lease_lost(db, business: dict, owner_key, user) -> float:
     """Every way a free business leaves its owner other than expiry: close the trial bonus and take back the bonus
     earned on the business — one call per exit path, so none of them can forget a half."""
     import zero_business as zb
     await zb.clawback_lease_bonus(db, owner_key, business)
-    return await take_lease_bonus(db, business, user)
+    await release_bonus_orders(db, user)
+    taken = await take_lease_bonus(db, business, user)
+    as_of = _now()
+    data = await _collect_report(db, business, user, as_of)          # read before the goods leave
+    cleared = await end_lease_trading(db, user)
+    await _send_final_report(db, business, user, taken, as_of, data, cleared)   # the lease is over this way too
+    return taken
+
+
+async def end_lease_trading(db, user) -> dict:
+    """Owner's rule (20 Dec 2026): when the free lease ends, the player's positions leave the trade and the goods
+    leave the warehouse — resource lots are withdrawn without returning their goods, buy orders are cancelled with
+    their frozen money given back, supply contracts the player sells are closed, and every tradeable resource is
+    taken off the warehouse (gift boosters `*_tutorial` stay). Not when the player already owns another business:
+    its goods cannot be told apart from the lease's."""
+    import zero_business as zb
+    if not user or not user.get("id"):
+        return {}
+    ids = [v for v in (user.get("id"), user.get("wallet_address"), user.get("email")) if v]
+    if await zb.count_real_businesses(db, ids):
+        return {}
+    from business_config import RESOURCE_TYPES
+    now = _now().isoformat()
+    lots = await db.market_listings.update_many(
+        {"seller_id": {"$in": ids}, "status": "active", "tutorial": {"$ne": True}},
+        {"$set": {"status": "cancelled", "cancelled_at": now, "cancelled_reason": "zero_lease_ended"}})
+    orders = 0
+    try:
+        import spot_market
+        async for o in db.market_orders.find({"user_id": user["id"], "side": "buy", "status": "active"},
+                                             {"_id": 0, "id": 1}):
+            await spot_market._close_buy(o["id"], "cancelled")          # gives the frozen money back
+            orders += 1
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"lease end: buy orders of {user['id']}: {e}")
+    contracts = await db.supply_contracts.update_many(
+        {"seller_id": {"$in": ids}, "status": {"$in": ["open", "active"]}},
+        {"$set": {"status": "cancelled", "cancelled_by": "system", "cancelled_at": now,
+                  "cancelled_reason": "zero_lease_ended"}})
+    fresh = await db.users.find_one({"id": user["id"]}, {"_id": 0, "resources": 1}) or {}
+    gone = {k: v for k, v in (fresh.get("resources") or {}).items()
+            if k in RESOURCE_TYPES and not k.endswith("_tutorial") and isinstance(v, (int, float)) and v > 0}
+    if gone:
+        await db.users.update_one({"id": user["id"]}, {"$unset": {f"resources.{k}": "" for k in gone}})
+        await db.transactions.insert_one({
+            "id": f"zero_lease_stock:{user['id']}:{now}", "user_id": user["id"], "type": "zero_lease_stock_removed",
+            "tx_type": "zero_lease_stock_removed", "amount": 0, "status": "completed", "details": {"resources": gone},
+            "description": "Аренда бесплатного бизнеса закончилась: ресурсы списаны со склада, лоты сняты с торговли",
+            "created_at": now})
+    return {"lots": lots.modified_count, "orders": orders, "contracts": contracts.modified_count,
+            "resources": gone}
+
+
+async def _collect_report(db, business: dict, user, as_of):
+    if not user or not user.get("id"):
+        return None
+    try:
+        import lease_report
+        return await lease_report.collect(db, business, user, as_of)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"lease report numbers for {business.get('id')} failed: {e}")
+        return None
+
+
+async def _send_final_report(db, business: dict, user, taken_ton: float, as_of, data=None, cleared=None) -> bool:
+    """The end-of-lease report (lease_report.py), from the business as it was before it left the player."""
+    if not user or not user.get("id"):
+        return False
+    try:
+        import lease_report
+        from core.notif_i18n import user_lang
+        data = data or await lease_report.collect(db, business, user, as_of)
+        await lease_report.send(db, user, lease_report.final_doc(business, data, user_lang(user), taken_ton,
+                                                                 cleared=cleared))
+        return True
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"lease report for {business.get('id')} failed: {e}")
+        return False
+
+
+async def migrate_practice_kits(db) -> int:
+    """Leases taken under the old practice rule kept their starter kit on the business
+    (`zero_trial.remaining_inputs`, used only by the removed practice branch): move what is left to the player's
+    warehouse once. The field is taken off first, so a kit can never be given twice."""
+    moved = 0
+    async for b in db.businesses.find({"level": 0, "is_zero_business": True,
+                                       "zero_trial.remaining_inputs": {"$exists": True}},
+                                      {"_id": 0, "id": 1, "owner": 1, "zero_trial": 1}):
+        left = {k: float(v) for k, v in ((b.get("zero_trial") or {}).get("remaining_inputs") or {}).items()
+                if isinstance(v, (int, float)) and v > 0}
+        got = await db.businesses.update_one(
+            {"id": b["id"], "zero_trial.remaining_inputs": {"$exists": True}},
+            {"$unset": {"zero_trial.remaining_inputs": "", "zero_trial.practice_output": ""}})
+        if got.modified_count and left and b.get("owner"):
+            await db.users.update_one({"$or": [{"id": b["owner"]}, {"wallet_address": b["owner"]}]},
+                                      {"$inc": {f"resources.{k}": v for k, v in left.items()}})
+            moved += 1
+    return moved
 
 
 async def _expire_zero_business(db, biz: dict) -> bool:
@@ -326,17 +458,25 @@ async def _expire_zero_business(db, biz: dict) -> bool:
             if plot_id and not current.get("zero_owned_plot"):
                 pull["plots_owned"] = plot_id
             await db.users.update_one({"id": user["id"]}, {"$pull": pull}, session=session)
-        # A trial has no public output. Market orders belong to personal stock.
         return True
 
+    as_of = _parse_iso(biz.get("expires_at")) or _now()
+    report = await _collect_report(db, biz, user, as_of)          # read before the goods leave the warehouse
+    await release_bonus_orders(db, user)
     if not await wallet.transact(db, expire):
         return False
+    cleared = None
+    try:
+        cleared = await end_lease_trading(db, user)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"_expire_zero_business trading cleanup failed for {business_id}: {e}")
 
-    # 5) Notify the former owner (localized, on-screen + Telegram + mini-app link).
+    # 5) The former owner gets the end-of-lease report (lease_report.py: what they did, what owning the business
+    #    would have brought, the bonus taken back); the short notice only if the report could not be built.
     try:
         from core.notify import notify_user
         from core.notif_i18n import user_lang
-        if user:
+        if user and not await _send_final_report(db, biz, user, taken["ton"], as_of, report, cleared):
             lang = user_lang(user)
             await notify_user(
                 db, user, title=None, message=None,

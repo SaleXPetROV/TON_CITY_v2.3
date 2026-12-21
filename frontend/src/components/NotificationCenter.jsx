@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import LeaseReport from '@/components/LeaseReport';
 import { subscribeUserSocket } from '@/lib/userSocket';
 import { sanitizeHtml as sanitizeHtmlLib } from '@/lib/sanitizeHtml';
 import { createPortal } from 'react-dom';
@@ -482,6 +483,17 @@ function NotificationCard({ notif, expanded, onToggleExpand, onMarkRead, onDelet
     }
   }
 
+  // Free-lease report (backend/lease_report.py): its own buttons — buy a business, choose another, the map
+  const leaseReport = kind === 'zero_lease_report' && Array.isArray(payload.blocks);
+  if (leaseReport) {
+    (payload.actions || []).forEach((a, i) => {
+      if (a && typeof a.path === 'string' && a.path.startsWith('/')) {
+        buttons.push({ label: a.label, testid: `notif-lease-report-${i}-${notif.id}`, intent: a.intent || 'secondary',
+          action: 'open_path', meta: { path: a.path } });
+      }
+    });
+  }
+
   const msg = renderedMsg;
 
   // Announcement + transaction messages can carry HTML (<b>, <i>, <a>, <br>,
@@ -583,8 +595,8 @@ function NotificationCard({ notif, expanded, onToggleExpand, onMarkRead, onDelet
           />
         )}
 
-        {/* Message — collapsed: max-2 lines; expanded: full */}
-        {msg && (
+        {/* Message — collapsed: max-2 lines; expanded: full (a lease report draws its tables instead) */}
+        {expanded && leaseReport ? <LeaseReport doc={payload} /> : msg && (
           renderAsHtml ? (
             <div
               className={`text-zinc-300 text-[12px] mt-1 leading-relaxed break-words announcement-html ${expanded ? '' : 'line-clamp-2'}`}
@@ -641,6 +653,7 @@ function NotificationCard({ notif, expanded, onToggleExpand, onMarkRead, onDelet
                 className={
                   b.intent === 'success' ? 'text-[11px] px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white' :
                   b.intent === 'danger'  ? 'text-[11px] px-3 py-1 rounded-lg bg-red-600/80 hover:bg-red-500 text-white' :
+                  b.intent === 'secondary' ? 'text-[11px] px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white' :
                   'text-[11px] px-3 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white'
                 }
               >

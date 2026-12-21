@@ -82,8 +82,9 @@ def test_lease_end_takes_back_only_the_bonus_earned_on_the_free_business(monkeyp
         assert len(entries) == 1 and entries[0]["ton"] == pytest.approx(1.5) and entries[0]["real_ton"] == 0
         tx = await db.transactions.find_one({"tx_type": "zero_lease_bonus_clawback"})
         assert tx["amount_ton"] == pytest.approx(-1.5) and tx["user_id"] == "u"
-        assert notify.await_args.kwargs["i18n_key"] == "zero_lease_expired_bonus"
-        assert notify.await_args.kwargs["i18n_vars"]["city"] == "1 500"
+        report = notify.await_args.kwargs["payload"]           # the end-of-lease report (lease_report.py)
+        assert report["kind"] == "zero_lease_report" and report["phase"] == "final"
+        assert any("1 500" in (blk.get("note") or "") for blk in report["blocks"])
     rs(go)
 
 
@@ -112,7 +113,8 @@ def test_lease_end_without_earned_bonus_keeps_the_bonus_balance(monkeypatch):
         assert await lease._expire_zero_business(db, await db.businesses.find_one({"id": "z0"}))
         assert (await db.users.find_one({"id": "u"}))["bonus_balance"] == 3.0
         assert not await db.transactions.count_documents({"tx_type": "zero_lease_bonus_clawback"})
-        assert notify.await_args.kwargs["i18n_key"] == "zero_lease_expired"
+        report = notify.await_args.kwargs["payload"]
+        assert report["phase"] == "final" and not any("note" in blk for blk in report["blocks"])
     rs(go)
 
 
@@ -220,4 +222,49 @@ def test_warehouse_value_basis_follows_the_business_level_not_the_payout_asset(m
         await db.businesses.insert_many([{"id": "b1", "owner": "p1", "level": 2}, _zero("z0", "p0")])
         assert (await server.get_my_warehouse_value(SimpleNamespace(id="p1")))["basis"] == "city_market"
         assert (await server.get_my_warehouse_value(SimpleNamespace(id="p0")))["basis"] == "level0"
+    rs(go)
+
+
+@pytest.mark.parametrize("seller_level,seller_real,seller_bonus,to_treasury", [
+    (None, 0.0, 0.9, 0.9),     # no business: bonus; the buyer's real goes to the City treasury
+    (0, 0.0, 0.9, 0.9),        # a free (level-0) business elsewhere: the same
+    (1, 0.9, 0.0, 0.0),        # level 1+: paid in the buyer's asset (real)
+])
+def test_bare_land_sale_follows_the_seller_rule(monkeypatch, seller_level, seller_real, seller_bonus, to_treasury):
+    import server
+    import core.sale_notify
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    monkeypatch.setattr(server.quest_engine, "fire_sale", Mock())
+    monkeypatch.setattr(core.sale_notify, "notify_sale", AsyncMock())
+    monkeypatch.setattr(server, "_notify_after_commit", AsyncMock(), raising=False)
+
+    async def go(db):
+        monkeypatch.setattr(server, "db", db)
+        await db.operation_receipts.create_index([("actor", 1), ("created_at", -1)])
+        await db.users.insert_many([
+            {"id": "buyer", "balance_ton": 5.0, "bonus_balance": 0.0},
+            {"id": "seller", "balance_ton": 0.0, "bonus_balance": 0.0}])
+        if seller_level is not None:
+            await db.businesses.insert_one({"id": "other", "owner": "seller", "level": seller_level,
+                                            "business_type": "helios", "is_zero_business": seller_level == 0,
+                                            "plot_id": "p2"})
+        await db.plots.insert_one({"id": "p1", "owner": "seller", "on_sale": True, "listing_id": "LL",
+                                   "x": 1, "y": 1, "island_id": "ton_island"})
+        await db.land_listings.insert_one({
+            "id": "LL", "plot_id": "p1", "status": "active", "price": 1.0, "seller_id": "seller", "x": 1, "y": 1,
+            "tax_amount": 0.1, "seller_receives": 0.9, "created_at": datetime.now(timezone.utc).isoformat()})
+        await server.buy_land_from_market(server.BuyLandRequest(listing_id="LL"),
+                                          SimpleNamespace(id="buyer", wallet_address=None))
+        seller = await db.users.find_one({"id": "seller"})
+        assert seller["balance_ton"] == pytest.approx(seller_real)
+        assert seller["bonus_balance"] == pytest.approx(seller_bonus)
+        fund = await db.platform_ledger.find_one({"kind": "bonus_settlement_real"})
+        assert (fund["real_ton"] if fund else 0.0) == pytest.approx(to_treasury)
+        if to_treasury:
+            import ledger
+            z = (await ledger.summary(db))["zero_fund"]
+            assert z["period_real_ton"] == pytest.approx(to_treasury) and z["all_time_count"] == 1
+            assert [d["real_ton"] for d in z["daily"]] == [pytest.approx(to_treasury)]
+        await assert_no_negatives(db)
     rs(go)

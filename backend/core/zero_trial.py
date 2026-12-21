@@ -1,4 +1,4 @@
-"""One private non-monetary practice batch, usable only by its T1 business."""
+"""A free (level-0) T1 business on a 3-day lease: once per account, with a one-day starter kit of inputs."""
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -7,8 +7,6 @@ from pymongo.errors import DuplicateKeyError
 
 import business_config as bc
 from core import wallet
-from core.business_rules import shift_is_active
-from core.dtutils import to_aware
 from ton_island import CITY_BUSINESSES
 import zero_business as zb
 from zero_lease import compute_expires_at
@@ -119,48 +117,3 @@ async def claim(db, user_id, plot, business_type, price, register_listing, *, ow
         return await wallet.transact(db, reserve)
     except DuplicateKeyError as exc:
         raise _conflict() from exc
-
-
-def practice_inputs(business, user_id, now=None):
-    """Check all owner and business bindings before exposing private inputs."""
-    batch = business.get("zero_trial") or {}
-    expiry = to_aware(business.get("expires_at"))
-    if (not user_id or business.get("level") != 0 or not business.get("is_zero_business")
-            or business.get("owner") != user_id or batch.get("user_id") != user_id
-            or batch.get("business_id") != business.get("id") or not business.get("id")
-            or batch.get("business_type") != business.get("business_type")
-            or batch.get("grant_id") != wallet.key("zero-trial", user_id)
-            or not zb.is_trial_type(business.get("business_type"))
-            or not expiry or expiry <= (now or datetime.now(timezone.utc))):
-        return {}
-    return {key: value for key, value in (batch.get("remaining_inputs") or {}).items()
-            if key in bc.RESOURCE_TYPES and 0 < value <= (batch.get("initial_inputs") or {}).get(key, 0)}
-
-
-def plan_practice(business, user_id, fields, cfg, now):
-    """No personal inventory, actual production, buffs, revenues, costs or contracts."""
-    from core import production as p, warehouse
-    if not shift_is_active(business, now):
-        return "shift_ended"
-    if (business.get("durability", 100) or 0) <= 0:
-        return "durability_zero"
-    inputs = practice_inputs(business, user_id, now)
-    if not inputs:
-        return "zero_trial_empty"
-    recipe = p.recipe_for({"business_type": business["business_type"], "level": 1}, cfg)
-    if not recipe or recipe.get("tier") != 1 or set(recipe["inputs"]) != set(inputs):
-        return "zero_trial_empty"
-    batch = dict(business["zero_trial"])
-    elapsed = p.micros_elapsed(business, now)
-    if not elapsed:
-        return None
-    cycle = p.plan_cycle(batch, inputs, recipe, elapsed, p.ONE, p.ONE, warehouse.business_capacity(business))
-    if cycle.produced:
-        for resource, units in cycle.consumed.items():
-            p.move(inputs, resource, -units)
-        practice = dict(batch.get("practice_output") or {})
-        p.move(practice, recipe["produces"], cycle.produced)
-        batch.update(remaining_inputs=inputs, practice_output=practice,
-                     production_carry=cycle.carry, consumption_carry=cycle.input_carry)
-        fields.update(zero_trial=batch, last_collection=now.isoformat())
-    return cycle.reason

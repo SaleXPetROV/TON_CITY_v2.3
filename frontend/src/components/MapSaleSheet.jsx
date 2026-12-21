@@ -27,8 +27,9 @@ export default function MapSaleSheet({ open, onClose, items, onPick, t, lang, vi
 
   return (
     <Dialog open={open} onOpenChange={(v) => { if (!v) onClose(); }}>
-      <DialogContent className="bg-[#0d1526] border-emerald-500/30 rounded-2xl p-0 sm:max-w-lg max-h-[86vh] overflow-hidden flex flex-col gap-0" data-testid="map-sale-sheet">
-        <div className="p-4 pb-3 border-b border-white/10">
+      {/* tg-dialog-fit: the list fits between Telegram's top buttons and the bottom nav (was 86vh centred → hidden under both) */}
+      <DialogContent className="tg-dialog-fit [--fit-cap:86vh] bg-[#0d1526] border-emerald-500/30 rounded-2xl p-0 sm:max-w-lg max-h-[86vh] overflow-hidden flex flex-col gap-0" data-testid="map-sale-sheet">
+        <div className="p-4 pb-3 pr-10 border-b border-white/10 shrink-0">
           <DialogTitle className="flex items-center gap-2 text-white text-lg font-black"><Store className="w-5 h-5 text-emerald-400" />{t('ms_title')}</DialogTitle>
           <p className="text-[11px] text-white/55 mt-1">{t('ms_hint')}</p>
           {kinds.length > 1 && (

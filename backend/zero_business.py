@@ -106,7 +106,9 @@ async def note_lease_bonus(db, user_ids, amount, *, session=None) -> bool:
     ids = [i for i in (user_ids or []) if i]
     if not ids or not amount or amount <= 0:
         return False
-    res = await db.businesses.update_one(_live_lease(ids), {"$inc": {"lease_bonus_earned": float(amount)}},
+    # lease_income_total — all the lease brought in (never lowered by spending; the lease reports show it)
+    res = await db.businesses.update_one(_live_lease(ids), {"$inc": {"lease_bonus_earned": float(amount),
+                                                                     "lease_income_total": float(amount)}},
                                          session=session)
     if res.modified_count:     # bonus debits look at this flag before touching businesses (cap_lease_bonus)
         await db.users.update_one({"$or": [{"id": {"$in": ids}}, {"wallet_address": {"$in": ids}}]},
@@ -186,7 +188,9 @@ async def create_zero_listing(db, business, seller_user_id, seller_username, uui
 
 
 async def grant_zero_consumption(db, user_id, business_type, business_id=None, *, session=None):
-    """Attach the starter batch once, only to the account's reserved business."""
+    """The starter kit of a free lease: one day of the business's inputs, put on the player's warehouse once
+    (owner's rule: a level-0 business works like a level-1 one — it produces into the warehouse; what the player
+    sells is paid in bonus, taken back when the lease ends). `zero_trial` on the business marks the grant."""
     from business_config import get_consumption_breakdown, RESOURCE_TYPES
     from core import wallet
     if not business_id or not user_id or not is_trial_type(business_type):
@@ -207,9 +211,13 @@ async def grant_zero_consumption(db, user_id, business_type, business_id=None, *
         "is_zero_business": True, "level": 0, "zero_trial": {"$exists": False},
     }, {"$set": {"zero_trial": {
         "grant_id": grant_id, "business_id": business_id, "user_id": user_id, "business_type": business_type,
-        "initial_inputs": inputs, "remaining_inputs": dict(inputs), "practice_output": {},
+        "initial_inputs": inputs,
     }}}, session=session)
-    return inputs if result.modified_count else {}
+    if not result.modified_count:
+        return {}
+    await db.users.update_one({"id": user_id}, {"$inc": {f"resources.{res}": amount for res, amount in inputs.items()}},
+                              session=session)
+    return inputs
 
 
 async def clawback_lease_bonus(db, owner_key, business, *, session=None, reason="returned") -> float:

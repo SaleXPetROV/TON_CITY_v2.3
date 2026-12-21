@@ -57,6 +57,10 @@ export function rewardLabel(r, t, lang) {
       return { ...base, art: (size) => <ResIcon id={r.resource} boost size={size} />,
         name: boosterName(r.resource, lang) || res?.name || r.resource, desc: getT3BonusDescription(r.resource, lang) || t('passRwT3Note') };
     }
+    case 'resource': {
+      const res = getResource(r.resource, lang);
+      return { ...base, art: (size) => <ResIcon id={r.resource} size={size} />, name: res?.name || r.resource, desc: t('passRwResourceDesc') };
+    }
     default: return { ...base, art: () => <span className="text-3xl">🎁</span>, name: r.type, desc: '' };
   }
 }
@@ -302,6 +306,11 @@ export default function CityPassPage({ user, refreshBalance }) {
                     <div className="flex-1 min-w-0">
                       <div className="text-sm font-bold text-white">{d.premium ? t('passPremiumActive') : t('passPremiumTitle')}</div>
                       <div className="text-[11px] text-text-muted">{t('passPremiumDesc')}</div>
+                      {d.premium_storage_mult > 1 && (
+                        <div className="text-[11px] font-semibold text-yellow-200 mt-0.5" data-testid="pass-premium-storage">
+                          📦 {fill(t('passPremiumStorage'), { m: d.premium_storage_mult % 1 ? d.premium_storage_mult : d.premium_storage_mult.toFixed(0) })}
+                        </div>
+                      )}
                     </div>
                     {!d.premium && d.premium_price_ton && (
                       <Button className="bg-yellow-400 hover:bg-yellow-300 text-black font-bold" disabled={busy} onClick={buy} data-testid="pass-buy-premium">

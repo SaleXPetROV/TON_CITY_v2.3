@@ -385,7 +385,9 @@ def test_h4_hundred_buyers_one_land_listing_one_owner_one_debit(monkeypatch):
         debited = [b for b in buyers if (await user(db, b))["balance_ton"] != 5.0]
         assert debited == [winner]
         assert (await user(db, winner))["balance_ton"] == pytest.approx(4.0)
-        assert (await user(db, "seller"))["balance_ton"] == pytest.approx(0.9)
+        # owner's rule: a seller of bare land with no business is paid on the bonus balance, once
+        seller = await user(db, "seller")
+        assert seller["balance_ton"] == 0.0 and seller.get("bonus_balance") == pytest.approx(0.9)
         assert await db.transactions.count_documents({"type": "land_purchase"}) == 1
         await assert_no_negatives(db)
 

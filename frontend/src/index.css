@@ -1073,6 +1073,20 @@ input, textarea, select {
   }
 }
 
+/* ── Centred Radix dialog (components/ui/dialog.jsx) that must fit between Telegram's top buttons
+   («Закрыть / ˅ / ⋮», --tg-safe-top) and the floating bottom nav (--bottom-nav-h, already includes the iOS
+   home indicator), with a 0.75rem gap on both sides. The dialog stays centred (translateY(-50%)), only its
+   centre moves to the middle of the free band and its height is capped by that band. Opt-in per dialog:
+   `tg-dialog-fit [--fit-cap:88vh]` (--fit-cap = the dialog's own max height, kept when both vars are 0).
+   Mobile only: on lg+ the bottom nav is hidden and the dialog keeps its own sizing. */
+@media (max-width: 1023px) {
+  .tg-dialog-fit {
+    top: calc(50% + (var(--tg-safe-top, 0px) - var(--bottom-nav-h, 0px)) / 2) !important;
+    max-height: min(var(--fit-cap, 100vh), calc(100vh - var(--tg-safe-top, 0px) - var(--bottom-nav-h, 0px) - 1.5rem)) !important;
+    max-height: min(var(--fit-cap, 100dvh), calc(100dvh - var(--tg-safe-top, 0px) - var(--bottom-nav-h, 0px) - 1.5rem)) !important;
+  }
+}
+
 
 /* ── Экран «Бизнес»: адаптивная картинка бизнеса ──────────────────────────
    Высота картинки ограничена одновременно высотой её флекс-контейнера

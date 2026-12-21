@@ -82,11 +82,13 @@ The ☰ menu holds the Wiki, History, Game rewards, Marketplace, Settings, Help,
         s="A free business from the City for {{lease_days}} days — how it works.",
         b="""The City gives a newcomer one business for free: Map → «For sale» → «Claim for free».
 - It is yours for **{{lease_days}} days**. To keep it for good, upgrade it to level 1. The price is that business's map price, from the main account only.
+- It works like an ordinary level-1 business: it produces into your warehouse. The City gives a one-day starter kit of inputs; after that you buy them yourself.
+- At 22:00 Moscow time on the first two lease days and at the end of the lease you get a report: shifts, output, sales and how much of it would have been on your **real** balance if the business were yours.
 - You set the goods price yourself, like every player. The City buys at its **buy price** — the same for every player. Sales money goes to the bonus account.
-- While the business is level 0, another player can buy it at the map price ×{{zero_mult}}. It then becomes theirs, and you can take a new one.
-- If you do not upgrade before the term ends, the business goes back to the City and the plot is freed. We warn you 24, 12 and 2 hours before.
+- While the business is level 0, another player can buy it at the map price ×{{zero_mult}}. It then becomes theirs.
+- If you do not upgrade before the term ends, the business goes back to the City and the plot is freed. With the lease, your lots are taken off the market, buy orders are cancelled (the money comes back) and the resources on the warehouse are written off. We warn you 24, 12 and 2 hours before.
 - When the business leaves you — goes back to the City, is seized or is bought by another player — the bonus you earned by selling during the lease and have not spent is taken back with it. Bonuses from quests, gifts and referrals stay.
-> You can take a free business only if you never had a level-1 business.""",
+> A free business is given **once** per account, and only if you never had a level-1 business.""",
         show=["Tap «For sale» — the list of businesses the City gives for free opens."],
     ),
     "plots": dict(
@@ -356,6 +358,7 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
         s="Supply between businesses — and the patron's buff.",
         b="""A cooperation contract is a daily supply of a resource from one business to another for up to 90 days.
 - The supplier sets the resource, the amount per day, the price and the term.
+- Every delivery pays the sale tax of the resource's tier (tax buffs apply). A supplier with no business or a free one is paid on the bonus balance.
 - If the supplier is a tier-3 business, its buff works on the receiving business while the contract lasts.
 - It can be cancelled at any time; what was delivered stays with the receiver.
 - A contract feeds raw materials only to the businesses whose whole daily need its amount covers. You can name the businesses a contract serves: they get the raw materials first.""",
@@ -470,6 +473,7 @@ Without the code or Passkey a withdrawal does not go through.
 - XP comes from daily and weekly goals, shifts, repairs, sales to players and the login streak.
 - **Free track** — a reward on every level: boosters, tier-3 resources, shields.
 - **Premium** — extra rewards on levels 1, 5, 10…; bought from the main account.
+- Premium makes your **warehouse ×{{pass_storage}}** for the season and the days after it while rewards can be claimed. Premium rewards may include ordinary resources: they go straight to the warehouse, so you need free space.
 - Take rewards with the «Claim» button.""",
         show=["Your level and season XP."],
     ),

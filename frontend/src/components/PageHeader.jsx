@@ -18,10 +18,15 @@ export default function PageHeader({ icon, title, rightContent, actionButtons, c
             <span className="truncate">{title}</span>
           </h1>
         </div>
-        {/* Action buttons always in right corner */}
-        {(actionButtons || help) && <div className="flex items-center gap-1.5 flex-shrink-0">{actionButtons}{help && <WikiHelp screen={help} className="sm" />}</div>}
-        {/* the page close (✕) is always the right-most control */}
-        {closeButton && <div className="flex items-center flex-shrink-0 ml-1.5">{closeButton}</div>}
+        {/* Action buttons, the «Справочник» (?) and the page close (✕) — one group in the right corner, ✕ right-most.
+            (Two separate groups were spread apart by justify-between: the ? ended up in the middle of the row.) */}
+        {(actionButtons || help || closeButton) && (
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {actionButtons}
+            {help && <WikiHelp screen={help} className="sm" />}
+            {closeButton}
+          </div>
+        )}
         {/* Full rightContent only on desktop */}
         {rightContent && !actionButtons && !help && <div className="hidden sm:flex items-center gap-2 flex-shrink-0">{rightContent}</div>}
       </div>

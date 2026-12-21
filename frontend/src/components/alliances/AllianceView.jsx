@@ -37,14 +37,19 @@ function useErr(t) {
 
 function Modal({ title, onClose, children, testid }) {
   return (
-    <div className="fixed inset-0 z-[90] bg-black/70 flex items-end sm:items-center justify-center p-4" onClick={onClose} data-testid={testid}>
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1020] p-4 space-y-3 mb-[var(--bottom-nav-h,0px)] sm:mb-0 max-h-[calc(100dvh-var(--bottom-nav-h,90px)-40px)] overflow-y-auto"
+    // Mobile: the overlay's padding keeps the window between Telegram's top buttons (--tg-safe-top) and the bottom nav
+    // (--bottom-nav-h, incl. the iOS home indicator); the title + close stay put, only the body scrolls.
+    // lg+ (no bottom nav): the previous sizing.
+    <div className="fixed inset-0 z-[90] bg-black/70 flex items-end sm:items-center justify-center px-4 pt-[calc(var(--tg-safe-top,0px)+0.75rem)] pb-[calc(var(--bottom-nav-h,0px)+0.75rem)] lg:p-4" onClick={onClose} data-testid={testid}>
+      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0b1020] p-4 flex flex-col gap-3 max-h-full lg:max-h-[calc(100dvh-var(--bottom-nav-h,90px)-40px)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 shrink-0">
           <div className="text-white font-bold">{title}</div>
           <button type="button" onClick={onClose} className="text-white/60" aria-label="close"><X className="w-5 h-5" /></button>
         </div>
-        {children}
+        <div className="min-h-0 overflow-y-auto -mx-4 px-4 -mb-4 pb-4 space-y-3" data-testid={testid ? `${testid}-body` : undefined}>
+          {children}
+        </div>
       </div>
     </div>
   );

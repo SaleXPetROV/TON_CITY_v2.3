@@ -20,7 +20,7 @@ BATCH = 32
 IDENTITY_FIELDS = ("id", "wallet_address", "email")
 USER_FIELDS = {k: 1 for k in (
     *IDENTITY_FIELDS, "resources", "inventory_version", "last_production_period", "active_resource_buffs",
-    "available_skins", "skin_perks", "skin_on", "alliance_effects", "smart_state", "smart_daily",
+    "available_skins", "skin_perks", "skin_on", "alliance_effects", "city_pass_storage", "smart_state", "smart_daily",
     "language", "auto_shift_until", "decay_protected_until", "xp_x2_until", "timezone", "telegram_chat_id",
     "telegram_notifications", "notification_preferences", "balance_ton", "tutorial_active", "tutorial_status",
 )}
@@ -29,7 +29,8 @@ BUSINESS_FIELDS = {k: 1 for k in (
     "is_zero_business", "is_seized", "last_wear_update", "last_tick", "last_collection", "skin_group",
     "shift_ends_at", "shift_started_at", "shift_end_notified", "shift_auto_started", "auto_wait_reason",
     "smart_notified", "zero_durability_since", "patron_id", "contract_id", "contract_buff", "district_id",
-    "expires_at", "zero_trial", "low_res_alerts", "production_carry", "consumption_carry", "produced_total", "production_period",
+    "expires_at", "low_res_alerts", "production_carry", "consumption_carry", "produced_total", "production_period",
+    "shifts_started",
 )}
 ELIGIBLE = {
     "paused_reason": {"$ne": "bankruptcy"}, "is_trial": {"$ne": True},
@@ -172,19 +173,11 @@ def prepare_shifts(user, group, covered, used, capacity, cfg, now, events):
     ended, changes = [], defaultdict(dict)
     import deliveries
     fed = deliveries.allocate_feed(
-        list(covered or []), [b for b in group if not (b.get("level") == 0 or b.get("is_zero_business"))],
+        list(covered or []), list(group),
         lambda b: (p.recipe_for(b, cfg) or {}).get("inputs") or {})
     for b in group:
         bid = b["id"]
         fields = changes[bid]
-        if b.get("level") == 0 or b.get("is_zero_business"):
-            # City Pass can still restart a shift. Only plan_practice can spend a trial batch.
-            if auto and not shift_is_active(b, now) and (b.get("durability", 100) or 0) > 0:
-                fields.update(shift_started_at=now.isoformat(),
-                              shift_ends_at=(now + timedelta(hours=SHIFT_DURATION_HOURS)).isoformat(),
-                              shift_auto_started=True)
-                b.update(fields)
-            continue
         recipe = p.recipe_for(b, cfg)
         need = recipe["inputs"] if recipe else {}
         supplied = bool(need) and bid in fed
@@ -202,7 +195,7 @@ def prepare_shifts(user, group, covered, used, capacity, cfg, now, events):
             elif not shift_is_active(b, now):
                 fields.update(shift_started_at=now.isoformat(),
                               shift_ends_at=(now + timedelta(hours=SHIFT_DURATION_HOURS)).isoformat(),
-                              shift_auto_started=True)
+                              shift_auto_started=True, shifts_started=int(b.get("shifts_started") or 0) + 1)
             if reason != b.get("auto_wait_reason"):
                 fields["auto_wait_reason"] = reason
             b.update(fields)
@@ -286,10 +279,6 @@ def plan_business(b, user, fields, contract_buff, capacity, listed, run, cfg, st
     period = run["_id"]
     fields.update(last_tick=now.isoformat(), last_wear_update=now.isoformat(),
                   production_period=period, economy_config_version=cfg["version"])
-    if b.get("level") == 0 or b.get("is_zero_business"):
-        from core.zero_trial import plan_practice
-        _work(fields, plan_practice(b, user["id"], fields, cfg, now))
-        return None
     recipe = p.recipe_for(b, cfg)
     if not shift_is_active(b, now) or not recipe:
         _work(fields, (b.get("auto_wait_reason") or "shift_ended") if recipe else "unknown_recipe")

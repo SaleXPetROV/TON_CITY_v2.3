@@ -18,7 +18,9 @@ Granted directly (no item):
 
 A reward is a dict: {"type": "auto_shift", "hours": 24, "count": 1},
 {"type": "warehouse_guard", "hours": 24}, {"type": "repair_all"},
-{"type": "streak_shield"}, {"type": "t3", "resource": "neuro_core"}.
+{"type": "streak_shield"}, {"type": "t3", "resource": "neuro_core"},
+{"type": "resource", "resource": "chips", "count": 20} — an ordinary (sellable) resource on the warehouse; the admin
+puts it only on the City Pass PREMIUM track (city_pass.save_config), it needs room on the warehouse.
 """
 from __future__ import annotations
 
@@ -30,7 +32,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 logger = logging.getLogger(__name__)
 
-REWARD_TYPES = ("auto_shift", "warehouse_guard", "xp_x2", "repair_all", "streak_shield", "t3")
+REWARD_TYPES = ("auto_shift", "warehouse_guard", "xp_x2", "repair_all", "streak_shield", "t3", "resource")
+RESOURCE_REWARD_MAX = 100_000            # units of one resource in one reward
 
 # ── capacity: a player holds at most BOOSTER_CAP boosters (items + gifted tier-3 units; the player's OWN tier-3
 #    resources from the warehouse do not count). A booster that does not fit becomes an OFFER: take $CITY on the
@@ -84,6 +87,13 @@ def validate_reward(r: Dict[str, Any]) -> Dict[str, Any]:
     if t not in REWARD_TYPES:
         raise HTTPException(status_code=400, detail=f"unknown reward type {t}")
     out: Dict[str, Any] = {"type": t, "count": max(1, int(r.get("count", 1) or 1))}
+    if t == "resource":
+        res = r.get("resource")
+        if res not in RESOURCE_TYPES or str(res).endswith("_tutorial"):
+            raise HTTPException(status_code=400, detail=f"unknown resource {res}")
+        if out["count"] > RESOURCE_REWARD_MAX:
+            raise HTTPException(status_code=400, detail=f"count must be 1..{RESOURCE_REWARD_MAX}")
+        out["resource"] = res
     if t in ("auto_shift", "warehouse_guard", "xp_x2"):
         h = int(r.get("hours", 24) or 24)
         if h < 1 or h > 24 * 30:
@@ -349,8 +359,28 @@ async def grant(db, uid: str, reward: Dict[str, Any], source: str = "") -> Dict[
         return {**r, "shields_now": got}
     if r["type"] == "t3":
         return {**r, **(await store_t3(db, uid, r["resource"], n, source))}
+    if r["type"] == "resource":
+        # an ordinary resource: straight to the warehouse (the caller checked the room — resource_rewards_fit)
+        await db.users.update_one({"id": uid}, {"$inc": {f"resources.{r['resource']}": n}})
+        return {**r, "added": n}
     key = item_key(r)
     return {**r, "item": key, **(await store_item(db, uid, key, n, source))}
+
+
+async def resource_rewards_fit(db, uid: str, rewards: List[Dict[str, Any]]) -> None:
+    """409 when the ordinary-resource rewards of one claim do not fit on the player's warehouse (nothing is given)."""
+    need: Dict[str, float] = {}
+    for r in rewards or []:
+        if (r or {}).get("type") == "resource":
+            need[r["resource"]] = need.get(r["resource"], 0) + int(r.get("count", 1) or 1)
+    if not need:
+        return
+    from core import warehouse
+    user = await db.users.find_one({"id": uid}, {"_id": 0})
+    fit = await warehouse.fits(db, user or {}, need)
+    if not fit.get("ok"):
+        raise HTTPException(status_code=409, detail=f"Недостаточно места на складе: нужно {int(fit.get('need', 0))}, "
+                                                    f"свободно {int(fit.get('free', 0))}. Освободите склад и заберите награду.")
 
 
 async def _check_item(db, uid: str, key: str) -> None:

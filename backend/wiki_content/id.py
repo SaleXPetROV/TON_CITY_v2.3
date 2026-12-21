@@ -82,11 +82,13 @@ Menu ☰ berisi Wiki, Riwayat, Hadiah, Marketplace, Pengaturan, Bantuan, Aturan,
         s="Bisnis gratis dari Kota selama {{lease_days}} hari — cara kerjanya.",
         b="""Kota memberi setiap pemula satu bisnis gratis: Peta → «Dijual» → «Ambil gratis».
 - Bisnis itu milik Anda selama **{{lease_days}} hari**. Agar menjadi milik selamanya, naikkan ke level 1. Harganya adalah harga bisnis itu di peta, hanya dari akun utama.
+- Bisnis ini bekerja seperti bisnis level 1 biasa: berproduksi ke gudang Anda. Kota memberi paket bahan awal untuk satu hari; setelah itu Anda membelinya sendiri.
+- Pukul 22:00 waktu Moskow pada dua hari pertama sewa dan di akhir sewa Anda menerima laporan: shift, produksi, penjualan, dan berapa yang akan masuk ke saldo **nyata** jika bisnis itu milik Anda.
 - Harga barang Anda tentukan sendiri, seperti semua pemain. Kota membeli dengan **harga belinya** — sama untuk semua pemain. Uang penjualan masuk ke akun bonus.
-- Selama level 0, pemain lain bisa membelinya dengan harga peta ×{{zero_mult}}. Lalu bisnis itu menjadi miliknya, dan Anda bisa mengambil yang baru.
-- Jika tidak ditingkatkan sampai batas waktu, bisnis kembali ke Kota dan lahannya kosong. Kami mengingatkan 24, 12, dan 2 jam sebelumnya.
+- Selama level 0, pemain lain bisa membelinya dengan harga peta ×{{zero_mult}}. Lalu bisnis itu menjadi miliknya.
+- Jika tidak ditingkatkan sampai batas waktu, bisnis kembali ke Kota dan lahannya kosong. Bersama sewa, lot Anda ditarik dari pasar, order beli dibatalkan (uangnya kembali), dan sumber daya di gudang dihapus. Kami mengingatkan 24, 12, dan 2 jam sebelumnya.
 - Jika bisnis lepas dari Anda — kembali ke Kota, disita, atau dibeli pemain lain — bonus yang Anda peroleh dari penjualan selama sewa dan belum dipakai ikut ditarik. Bonus dari misi, hadiah, dan referal tetap ada.
-> Bisnis gratis hanya bisa diambil jika Anda belum pernah punya bisnis level 1.""",
+> Bisnis gratis hanya diberikan **sekali** per akun, dan hanya jika Anda belum pernah punya bisnis level 1.""",
         show=["Ketuk «Dijual» — daftar bisnis gratis dari Kota terbuka."],
     ),
     "plots": dict(
@@ -356,6 +358,7 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
         s="Pasokan antarbisnis — dan buff pelindung.",
         b="""Kontrak kerja sama adalah pasokan harian sumber daya dari satu bisnis ke bisnis lain hingga 90 hari.
 - Pemasok menentukan sumber daya, jumlah per hari, harga, dan masa.
+- Setiap pengiriman dikenai pajak penjualan sesuai tingkat sumber daya (buff pajak berlaku). Pemasok tanpa bisnis atau dengan bisnis gratis dibayar ke saldo bonus.
 - Jika pemasok adalah bisnis tingkat 3, buff-nya berlaku pada bisnis penerima selama kontrak berjalan.
 - Bisa dibatalkan kapan saja; yang sudah terkirim tetap milik penerima.
 - Kontrak hanya memasok bahan baku ke bisnis yang seluruh kebutuhan hariannya tertutup oleh volumenya. Anda bisa menyebut bisnis mana yang dilayani kontrak: bisnis itu mendapat bahan baku lebih dulu.""",
@@ -470,6 +473,7 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
 - XP didapat dari target harian dan mingguan, shift, perbaikan, penjualan ke pemain, dan rangkaian login.
 - **Jalur gratis** — hadiah di setiap level: penguat, sumber daya tingkat 3, perisai.
 - **Premium** — hadiah tambahan di level 1, 5, 10…; dibeli dari akun utama.
+- Premium membuat **gudang ×{{pass_storage}}** selama musim dan hari-hari sesudahnya selama hadiah masih bisa diambil. Hadiah premium bisa berupa sumber daya biasa: langsung masuk gudang, jadi perlu ruang kosong.
 - Ambil hadiah dengan tombol «Klaim».""",
         show=["Level dan XP musim Anda."],
     ),

@@ -111,7 +111,7 @@ async def test_guide_batch_cannot_pay_for_l0(lab):
     assert not (await player(db)).get("guide", {}).get("trial_batch_at")
 
 
-async def test_legacy_zero_never_consumes_or_produces_public_stock(lab, monkeypatch):
+async def test_level0_produces_like_level1_from_the_players_stock(lab, monkeypatch):
     db, _ = lab
     import background_tasks as bt
     monkeypatch.setattr(bt, "_get_shared_db", lambda: db)
@@ -122,9 +122,10 @@ async def test_legacy_zero_never_consumes_or_produces_public_stock(lab, monkeypa
                                     "last_tick": (now - timedelta(minutes=1)).isoformat(),
                                     "shift_ends_at": (now + timedelta(hours=5)).isoformat()})
     result = await bt.economic_tick(now=now)
-    assert not result["total_production"] and not result["total_consumption"]
-    assert (await player(db))["resources"] == STOCK
-    assert not await db.resource_transactions.count_documents({})
+    # owner's rule: a level-0 business produces into the warehouse like a level-1 one, from the player's inputs
+    assert result["total_production"].get("energy", 0) > 0 and result["total_consumption"].get("biomass", 0) > 0
+    stock = (await player(db))["resources"]
+    assert stock["energy"] > STOCK["energy"] and stock["biomass"] < STOCK["biomass"]
 
 @pytest.mark.parametrize("owned", [True, False])
 async def test_trial_once_private_batch_and_expiry(lab, monkeypatch, owned):
@@ -139,7 +140,10 @@ async def test_trial_once_private_batch_and_expiry(lab, monkeypatch, owned):
     assert res.status_code == 200, res.text
     assert (await api.post(path, json=data)).status_code >= 400
     b = await db.businesses.find_one({"owner": UID})
-    assert b["zero_trial"]["remaining_inputs"] == bc.get_consumption_breakdown("helios", 1)
+    kit = bc.get_consumption_breakdown("helios", 1)              # the one-day starter kit, on the warehouse
+    assert b["zero_trial"]["initial_inputs"] == kit
+    granted = {k: STOCK.get(k, 0) + kit.get(k, 0) for k in set(STOCK) | set(kit)}
+    assert (await player(db))["resources"] == granted
     assert (await db.transactions.find_one({}))["type"] == "zero_trial"
     assert await db.land_listings.count_documents({"status": "active"}) == 1
     assert (await player(db))["balance_ton"] == 800
@@ -149,9 +153,9 @@ async def test_trial_once_private_batch_and_expiry(lab, monkeypatch, owned):
         "shift_ends_at": (now + timedelta(hours=5)).isoformat(), "last_tick": now.isoformat()}})
     await bt.economic_tick(now=now + timedelta(minutes=2))
     b = await db.businesses.find_one({"id": b["id"]})
-    assert b["zero_trial"]["practice_output"]["energy"] > 0
-    assert b["zero_trial"]["remaining_inputs"]["biomass"] < b["zero_trial"]["initial_inputs"]["biomass"]
-    assert (await player(db))["resources"] == STOCK
+    stock = (await player(db))["resources"]
+    assert stock["energy"] > granted["energy"] and stock["biomass"] < granted["biomass"]
+    assert b["produced_total"]["energy"] > 0
     await db.market_listings.insert_one({"seller_id": UID, "resource_type": "energy", "status": "active", "amount": 9})
     past = (now - timedelta(hours=1)).isoformat()
     await db.businesses.update_one({"id": b["id"]}, {"$set": {"expires_at": past}})
@@ -160,8 +164,9 @@ async def test_trial_once_private_batch_and_expiry(lab, monkeypatch, owned):
     await lease._expire_zero_business(db, b)
     assert not await db.businesses.count_documents({})
     assert not await db.land_listings.count_documents({})
-    assert await db.market_listings.count_documents({"status": "active"}) == 1
-    assert (await player(db))["resources"] == STOCK
+    # owner's rule (20 Dec 2026): the lease takes the player's lots off the market and the goods off the warehouse
+    assert await db.market_listings.count_documents({"status": "active"}) == 0
+    assert not (await player(db))["resources"]
     assert (await player(db))["bonus_balance"] == 3
     assert (await db.plots.find_one({"id": "mine"}))["is_empty"]
     assert (await api.post("/api/island/buy/4/1?purchase_mode=trial")).status_code == 409
@@ -173,7 +178,8 @@ async def test_concurrent_trial_one_grant(lab):
     assert sum(r.status_code == 200 for r in responses) == 1
     for collection in ("businesses", "transactions", "land_listings"):
         assert await db[collection].count_documents({}) == 1
-    assert (await player(db))["resources"] == STOCK
+    kit = bc.get_consumption_breakdown((await db.businesses.find_one({}))["business_type"], 1)
+    assert (await player(db))["resources"] == {k: STOCK.get(k, 0) + kit.get(k, 0) for k in set(STOCK) | set(kit)}
 
 async def test_trial_is_not_a_qualified_referral(lab):
     db, api = lab

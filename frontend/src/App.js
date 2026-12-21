@@ -457,6 +457,10 @@ const ENTRY_PAGES = new Set(['/', '/ton-island', '/island', '/maps', '/map', '/g
 const START_PAGES = {
   'go-purchases': '/trading?tab=operations&sub=purchases',
   'go-supplies': '/trading?tab=operations&sub=supplies',
+  // free-lease reports (backend/lease_report.py)
+  'go-sale': '/ton-island?sale=1',
+  'go-map': '/ton-island',
+  'go-businesses': '/my-businesses',
 };
 function startPagePath() {
   try {

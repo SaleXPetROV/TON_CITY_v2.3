@@ -175,7 +175,7 @@ def test_recover_after_supply_before_snapshot(monkeypatch, real):
         await db.businesses.insert_one(business("b"))
         await db.supply_contracts.insert_one({
             "id": "sc", "status": "active", "seller_id": "u", "buyer_id": "buyer", "amount_per_day": 1440,
-            "price_per_10": 100, "resource_type": "energy"})
+            "price_per_10": 100, "resource_type": "energy", "sale_tax": True})
         finish = tick._complete
         async def crash(*args):
             raise RuntimeError("injected crash")
@@ -187,13 +187,94 @@ def test_recover_after_supply_before_snapshot(monkeypatch, real):
         assert await db.economic_snapshots.count_documents({}) == 0
         result = await bt.economic_tick(now=NOW)
         assert result["owners_processed"] == 1 and result["total_production"]["energy"] == .076388
-        assert await db.wallet_ledger.count_documents({}) == 2
+        assert await db.wallet_ledger.count_documents({}) == 4         # buyer→seller and the sale tax, once each
         assert await db.resource_transactions.count_documents({}) == 2
         assert await db.economic_snapshots.count_documents({}) == 1
         buyer, seller = await db.users.find_one({"id": "buyer"}), await db.users.find_one({"id": "u"})
         assert buyer["balance_ton"] == .99 and buyer["resources"]["energy"] == 1
-        assert seller["balance_ton"] == .01 and seller["resources"]["energy"] == 1.076388
+        # the tax of every other sale (10 % with no tax settings) — the seller gets 0.009 of 0.01
+        assert seller["balance_ton"] == .009 and seller["resources"]["energy"] == 1.076388
         assert (await db.supply_contracts.find_one({}))["total_delivered"] == 1
+        assert await db.platform_ledger.count_documents({"kind": "market_tax"}) == 1
+    setup(monkeypatch, go, real=real)
+
+
+def test_supply_contract_agreed_before_the_tax_keeps_its_terms(monkeypatch):
+    async def go(db):
+        await db.users.insert_many([
+            {"id": "u", "resources": {"biomass": 50, "energy": 2}, "balance_ton": 0},
+            {"id": "buyer", "resources": {}, "balance_ton": 1}])
+        await db.businesses.insert_one(business("b"))
+        await db.supply_contracts.insert_one({          # no `sale_tax`: offered before the tax was introduced
+            "id": "sc", "status": "active", "seller_id": "u", "buyer_id": "buyer", "amount_per_day": 1440,
+            "price_per_10": 100, "resource_type": "energy"})
+        await bt.economic_tick(now=NOW)
+        assert (await db.users.find_one({"id": "u"}))["balance_ton"] == .01
+        assert await db.platform_ledger.count_documents({"kind": "market_tax"}) == 0
+    setup(monkeypatch, go)
+
+
+def test_free_business_contract_agreed_earlier_delivers_nothing_and_stops(monkeypatch):
+    """Security review: a free lease must not hand its output to another account at a price it chose — a contract
+    made before supply was barred for free businesses is cancelled at its next delivery, nothing moves."""
+    async def go(db):
+        await db.users.insert_many([
+            {"id": "u", "resources": {"biomass": 50, "energy": 20}, "balance_ton": 0, "bonus_balance": 0},
+            {"id": "alt", "resources": {}, "balance_ton": 1}])
+        await db.businesses.insert_one(business("z", level=0, is_zero_business=True))
+        await db.supply_contracts.insert_one({
+            "id": "sc", "status": "active", "seller_id": "u", "buyer_id": "alt", "seller_business_id": "z",
+            "amount_per_day": 14400, "price_per_10": 1, "resource_type": "energy", "sale_tax": True})
+        await bt.economic_tick(now=NOW)
+        assert (await db.supply_contracts.find_one({"id": "sc"}))["status"] == "cancelled"
+        alt = await db.users.find_one({"id": "alt"})
+        assert not alt["resources"].get("energy") and alt["balance_ton"] == 1
+    setup(monkeypatch, go)
+
+
+def test_free_business_cannot_offer_a_supply_contract(monkeypatch):
+    import httpx
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    import server
+
+    async def go(db):
+        await db.businesses.insert_many([business("z", level=0, is_zero_business=True), business("b", owner="v")])
+        await db.users.insert_one({"id": "u"})
+        app = FastAPI()
+        app.include_router(server.api_router)
+        app.dependency_overrides[server.get_current_user] = lambda: SimpleNamespace(id="u")
+        monkeypatch.setattr(server, "db", db)
+        monkeypatch.setattr(server, "get_user_identifiers",
+                            AsyncMock(return_value={"user": {"id": "u"}, "ids": ["u"]}))
+        offer = {"resource_type": "energy", "amount_per_day": 100, "price_per_10": 0.0001, "duration_days": 7,
+                 "business_id": "z"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+            r = await api.post("/api/contracts/create-supply", json=offer)
+        assert r.status_code == 403 and not await db.supply_contracts.count_documents({})
+    setup(monkeypatch, go)
+
+
+@pytest.mark.parametrize("real", [False, True], ids=("mock", "replica"))
+def test_supply_to_a_free_business_seller_pays_bonus_and_the_real_goes_to_the_treasury(monkeypatch, real):
+    """Owner's rule on supply contracts too: a seller with a level-0 business gets the net (after tax) on the bonus
+    balance; the buyer's real goes to the City (ledger bonus_settlement_real = the third-tier fund in the admin)."""
+    async def go(db):
+        await db.users.insert_many([
+            {"id": "u", "resources": {"biomass": 50, "energy": 2}, "balance_ton": 0, "bonus_balance": 0},
+            {"id": "buyer", "resources": {}, "balance_ton": 1}])
+        await db.businesses.insert_one(business("b", level=0, is_zero_business=True))
+        await db.supply_contracts.insert_one({
+            "id": "sc", "status": "active", "seller_id": "u", "buyer_id": "buyer", "amount_per_day": 1440,
+            "price_per_10": 100, "resource_type": "energy", "sale_tax": True})
+        await bt.economic_tick(now=NOW)
+        buyer, seller = await db.users.find_one({"id": "buyer"}), await db.users.find_one({"id": "u"})
+        assert buyer["balance_ton"] == .99 and buyer["resources"]["energy"] == 1
+        assert seller["balance_ton"] == 0 and seller["bonus_balance"] == .009
+        fund = await db.platform_ledger.find_one({"kind": "bonus_settlement_real"})
+        assert fund and fund["ton"] == .009 and fund["user_id"] == "buyer"
+        assert (await db.businesses.find_one({"id": "b"})).get("lease_bonus_earned") == .009
     setup(monkeypatch, go, real=real)
 
 

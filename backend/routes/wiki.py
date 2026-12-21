@@ -202,8 +202,11 @@ async def wiki_vars(db, use_cache: bool = True) -> Dict[str, Any]:
         import city_pass as _cp
         cfg = await _cp.get_config(db)
         v["pass_levels"] = int((cfg or {}).get("levels", 30))
+        m = float((cfg or {}).get("premium_storage_mult") or 2.0)
+        v["pass_storage"] = f"{m:g}".replace(".", ",")
     except Exception:
         v["pass_levels"] = 30
+        v["pass_storage"] = "2"
     try:
         d = await db.tasks_config.find_one({"key": "daily_rewards"}, {"_id": 0}) or {}
         rw = [int(x) for x in (d.get("rewards") or [5, 10, 20, 35, 50, 75, 150])]

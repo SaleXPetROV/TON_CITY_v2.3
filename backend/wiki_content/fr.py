@@ -82,11 +82,13 @@ Le menu ☰ contient le Wiki, l’Historique, les Récompenses, le Marketplace, 
         s="Une entreprise gratuite de la Ville pour {{lease_days}} jours : comment ça marche.",
         b="""La Ville offre une entreprise à chaque débutant : Carte → « En vente » → « Occuper gratuitement ».
 - Elle est à vous pour **{{lease_days}} jours**. Pour la garder, passez-la au niveau 1. Le prix est celui de cette entreprise sur la carte, depuis le compte principal uniquement.
+- Elle fonctionne comme une entreprise normale de niveau 1 : elle produit dans votre entrepôt. La Ville donne un kit de matières pour une journée ; ensuite, vous les achetez vous-même.
+- À 22 h (heure de Moscou) les deux premiers jours et à la fin de la location, vous recevez un rapport : postes, production, ventes et ce qui serait allé sur votre solde **réel** si l’entreprise était à vous.
 - Vous fixez vous-même le prix des marchandises, comme tous les joueurs. La Ville achète à son **prix de rachat**, le même pour tous. L’argent des ventes va au compte bonus.
-- Tant qu’elle est au niveau 0, un autre joueur peut l’acheter au prix de la carte ×{{zero_mult}}. Elle devient alors la sienne et vous pouvez en prendre une autre.
-- Sans amélioration avant la fin, l’entreprise revient à la Ville et la parcelle est libérée. Nous prévenons 24, 12 et 2 heures avant.
+- Tant qu’elle est au niveau 0, un autre joueur peut l’acheter au prix de la carte ×{{zero_mult}}. Elle devient alors la sienne.
+- Sans amélioration avant la fin, l’entreprise revient à la Ville et la parcelle est libérée. Avec la location, vos lots sont retirés du marché, vos ordres d’achat annulés (l’argent revient) et les ressources de l’entrepôt radiées. Nous prévenons 24, 12 et 2 heures avant.
 - Quand l’entreprise vous quitte — elle revient à la Ville, est saisie ou achetée par un autre joueur —, le bonus gagné par vos ventes pendant la location et pas encore dépensé est retiré avec elle. Les bonus des quêtes, cadeaux et parrainages restent.
-> Vous ne pouvez prendre une entreprise gratuite que si vous n’avez jamais eu d’entreprise de niveau 1.""",
+> L’entreprise gratuite n’est donnée qu’**une fois** par compte, et seulement si vous n’avez jamais eu d’entreprise de niveau 1.""",
         show=["Touchez « En vente » : la liste des entreprises offertes par la Ville s’ouvre."],
     ),
     "plots": dict(
@@ -356,6 +358,7 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
         s="La livraison entre entreprises et l’effet du mécène.",
         b="""Un contrat de coopération est une livraison quotidienne d’une ressource d’une entreprise à une autre, jusqu’à 90 jours.
 - Le fournisseur fixe la ressource, la quantité par jour, le prix et la durée.
+- Chaque livraison paie la taxe de vente de l’échelon de la ressource (les effets sur la taxe s’appliquent). Un fournisseur sans entreprise ou avec une entreprise gratuite est payé sur le solde bonus.
 - Si le fournisseur est une entreprise d’échelon 3, son effet agit sur l’entreprise destinataire tant que dure le contrat.
 - On peut l’annuler à tout moment ; ce qui a été livré reste au destinataire.
 - Un contrat n’alimente en matières premières que les entreprises dont il couvre entièrement le besoin quotidien. Vous pouvez indiquer les entreprises qu’il sert : elles sont servies en premier.""",
@@ -470,6 +473,7 @@ Sans le code ou la Passkey, le retrait ne passe pas.
 - L’XP vient des objectifs du jour et de la semaine, des quarts, des réparations, des ventes aux joueurs et de la série de connexions.
 - **Voie gratuite** : une récompense à chaque niveau : boosts, ressources d’échelon 3, boucliers.
 - **Premium** : des récompenses en plus aux niveaux 1, 5, 10… ; s’achète avec le compte principal.
+- Le Premium rend votre **entrepôt ×{{pass_storage}}** pour la saison et les jours suivants où l’on peut encore récupérer les récompenses. Les récompenses Premium peuvent contenir des ressources ordinaires : elles vont directement à l’entrepôt, il faut de la place.
 - Récupérez les récompenses avec le bouton « Récupérer ».""",
         show=["Votre niveau et l’XP de la saison."],
     ),
