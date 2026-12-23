@@ -33,7 +33,6 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
-import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -1570,7 +1569,6 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
             const dayShort = DAY_SHORT[lang] || DAY_SHORT.ru;
             // Placeholder-friendly display values (empty state shows 0 / —).
             const _idSuffix = abiz?.id || 'empty';
-            const _dur = abiz ? (abiz.durability ?? 0) : 0;
             const _hasStorage = !!(abiz && abiz.storage_info && abiz.storage_info.capacity > 0);
             const _storageText = _hasStorage ? `${abiz.storage_info.used}/${abiz.storage_info.capacity}` : '— / —';
             const _incomeText = abiz ? `+${_hourly}/${hourShort}` : '0';
@@ -1586,25 +1584,6 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                 className="w-full max-w-[29rem] mx-auto flex flex-col gap-[clamp(4px,1vh,8px)] mb-[clamp(6px,1.5vh,12px)]"
                 data-testid="biz-fixed-panels"
               >
-                {/* Прочность */}
-                <div className="rounded-2xl bg-black/40 border border-cyber-cyan/30 shadow-[0_0_18px_rgba(34,211,238,0.12)] px-4 py-2.5">
-                  <div className="flex justify-between items-center mb-1.5">
-                    <span className="text-white/80 flex items-center gap-2 font-semibold text-sm">
-                      <Wrench className="w-4 h-4 text-cyber-cyan" /> {t('durabilityLabel')}:
-                    </span>
-                    <span className={`font-extrabold text-base ${_dur < 30 ? 'text-red-400' : 'text-white'}`} data-testid={`durability-value-${_idSuffix}`}>
-                      {_dur.toFixed(1)}%
-                    </span>
-                  </div>
-                  <Progress value={_dur} className="h-2.5" />
-                  {abiz && _dur < 30 && (
-                    <div className="flex items-center gap-1 text-red-400 text-xs mt-1.5">
-                      <AlertCircle className="w-3 h-3" />
-                      {t('needsRepair')}
-                    </div>
-                  )}
-                </div>
-
                 {/* Склад — показывается всегда; без бизнеса пишет «— / —» */}
                 <div className="rounded-2xl bg-black/40 border border-cyber-cyan/30 shadow-[0_0_18px_rgba(34,211,238,0.12)] px-4 py-2.5 flex items-center justify-center gap-2" data-testid={`storage-panel-${_idSuffix}`}>
                   <Package className="w-5 h-5 text-amber-400 shrink-0" />
@@ -1701,7 +1680,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                   className="w-16 sm:w-20 shrink-0 min-h-[3.25rem] rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex flex-col items-center justify-center gap-0.5 text-indigo-300 hover:brightness-110 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <span className={`text-[13px] sm:text-sm font-extrabold leading-tight tabular-nums ${(activeBiz.durability ?? 0) < 30 ? 'text-red-400' : 'text-white'}`}
-                    data-testid={`action-repair-durability-${activeBiz.id}`}>
+                    data-testid={`durability-value-${activeBiz.id}`}>
                     {(activeBiz.durability ?? 0).toFixed(1)}%
                   </span>
                   <span className="text-[8px] sm:text-[10px] font-bold uppercase tracking-wide leading-tight">{al('repair')}</span>
