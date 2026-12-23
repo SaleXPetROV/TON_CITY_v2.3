@@ -1683,7 +1683,10 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                     data-testid={`durability-value-${activeBiz.id}`}>
                     {(activeBiz.durability ?? 0).toFixed(1)}%
                   </span>
-                  <span className="text-[8px] sm:text-[10px] font-bold uppercase tracking-wide leading-tight">{al('repair')}</span>
+                  <span className="w-full px-0.5 flex items-center justify-center gap-0.5">
+                    <Wrench className="w-2.5 h-2.5 sm:w-3 sm:h-3 shrink-0" />
+                    <FitText max={window.innerWidth >= 640 ? 10 : 8} min={6} className="font-bold uppercase leading-tight">{al('repair')}</FitText>
+                  </span>
                 </button>
 
                 {/* НАЧАТЬ СМЕНУ (8 ч) — центральная CTA-кнопка */}
