@@ -193,8 +193,8 @@ async def economic_tick(*, now=None, dry_run=False):
                 {"_id": 0}
             ).sort("created_at", 1).to_list(200)
 
-            _public_base = os.environ.get("PUBLIC_APP_URL", "https://gramcity.games").rstrip("/")
-            _app_url = f"{_public_base}/trading"
+            from core.miniapp_links import miniapp_url
+            _app_url = await miniapp_url(db, "trading")
 
             user_notifs: dict = {}
             for n in pending_notifs:

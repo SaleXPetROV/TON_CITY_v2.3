@@ -22,6 +22,8 @@ from pydantic import BaseModel
 import jwt  # PyJWT (python-jose: unpatched CVEs and not in requirements)
 from jwt import PyJWTError as JWTError
 
+from core.miniapp_links import is_page_start
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/auth/telegram", tags=["telegram-auth"])
@@ -341,7 +343,7 @@ async def telegram_miniapp_login(data: MiniAppLogin, request: Request):
     tg_username = tg_user.get("username")
     tg_first_name = tg_user.get("first_name")
     start_param = _extract_start_param(data.init_data)
-    if start_param and str(start_param).startswith("go-"):
+    if is_page_start(start_param):
         start_param = None                      # «go-<page>» opens a page of the app, it is not an invitation
     # a NEW account also takes the inviter remembered by the bot (/start <id>); an existing one only an explicit link
     new_ref = start_param or (await _pending_bot_referral(db, telegram_id) if telegram_id else None)
@@ -499,7 +501,7 @@ async def telegram_miniapp_create(data: MiniAppLogin, request: Request):
     telegram_id = str(tg_user.get("id") or "").strip()
     tg_username = tg_user.get("username")
     start_param = _extract_start_param(data.init_data)
-    if start_param and str(start_param).startswith("go-"):
+    if is_page_start(start_param):
         start_param = None
     if not start_param and telegram_id:
         start_param = await _pending_bot_referral(db, telegram_id)

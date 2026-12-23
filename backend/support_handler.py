@@ -133,7 +133,7 @@ def init_support(database, get_current_user, get_admin_user, telegram_bot_getter
     try:
         from willy import core as _willy
         _willy.init(database, ws_manager=ws_manager, notify_telegram=_notify_telegram, agent_panel_url=agent_panel_url,
-                    agent_panel_markup=agent_panel_markup, public_url=_resolve_public_url)
+                    agent_panel_markup=agent_panel_markup)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Willy GRAM init failed: {e}")
 
@@ -515,14 +515,13 @@ async def _resolve_public_url() -> str:
 
 async def _support_reply_markup_for_user(user_id: str) -> tuple:
     """Build (localized_text, inline_keyboard) for the 'support replied' push:
-    a button that opens the support window on the site, translated to the
-    language the user picked in the bot (?lang=xx)."""
+    a button that opens the support window in the Mini App; the text is in the
+    language the user picked in the bot."""
     from telegram_bot import TelegramBot  # for SUPPORT_L strings
     # bot language from telegram_mappings
     user_doc = await db.users.find_one(
         {"id": user_id},
-        {"_id": 0, "telegram_chat_id": 1, "telegram_id": 1, "language": 1,
-         "email": 1, "username": 1, "wallet_address": 1, "session_id": 1},
+        {"_id": 0, "telegram_chat_id": 1, "telegram_id": 1, "language": 1},
     )
     tg = str((user_doc or {}).get("telegram_chat_id") or (user_doc or {}).get("telegram_id") or "")
     lang = (user_doc or {}).get("language") or "ru"
@@ -536,30 +535,11 @@ async def _support_reply_markup_for_user(user_id: str) -> tuple:
         return d.get(lang) or d.get("en") or ""
 
     text = _sl("reply_notify") or "💬 Support replied to you!"
-    base = await _resolve_public_url()
-    keyboard = None
-    if base:
-        # Open the dedicated support-only mini app (chat only, no site chrome).
-        url = f"{base}/support-only?lang={lang}"
-        # Auto-login the user so the chat window shows their username instantly.
-        try:
-            u = user_doc or {}
-            identifier = u.get("email") or u.get("username") or u.get("wallet_address")
-            if identifier:
-                from auth_handler import create_token
-                token = create_token(
-                    {"sub": identifier}, session_id=u.get("session_id")
-                )
-                url = f"{url}&auth={token}"
-        except Exception:
-            pass
-        # Use `url` (opens in-app browser) instead of `web_app` — inline
-        # `web_app` buttons require the URL to be registered as the bot's
-        # Mini App in BotFather; otherwise Telegram rejects the whole
-        # sendMessage and the notification silently disappears.
-        keyboard = {"inline_keyboard": [[
-            {"text": _sl("open_window") or "🛟 Support", "url": url}
-        ]]}
+    # The support chat inside the Mini App (startapp=go-support → /support-only); Telegram itself signs the player in.
+    from core.miniapp_links import miniapp_url
+    keyboard = {"inline_keyboard": [[
+        {"text": _sl("open_window") or "🛟 Support", "url": await miniapp_url(db, "support")}
+    ]]}
     return text, keyboard
 
 

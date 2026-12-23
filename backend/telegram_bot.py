@@ -358,6 +358,9 @@ class TelegramBot:
         if not bot_token or not chat_id:
             logger.warning("Bot token or chat_id not configured")
             return False
+        # a player never gets a link to the website: our own pages open in the Mini App
+        from core.miniapp_links import player_message
+        text, reply_markup = await player_message(self.db, chat_id, text, reply_markup)
 
         payload = {
             "chat_id": chat_id,
@@ -653,6 +656,9 @@ class TelegramBot:
         bot_token = await self.get_bot_token()
         if not bot_token or not chat_id or not photo_url:
             return False
+        # a player never gets a link to the website: our own pages open in the Mini App
+        from core.miniapp_links import player_message
+        caption, reply_markup = await player_message(self.db, chat_id, caption, reply_markup)
         key = self._photo_key(photo_url)
         fid = self._photo_ids.get(key)
         if fid:
@@ -1139,7 +1145,7 @@ class TelegramBot:
                         _lang = await _resolve_lang(self.db, str(chat_id))
                         _err_msg = _tmsg("login_confirm_failed", _lang)
                     except Exception:
-                        _err_msg = "❌ Couldn't confirm login. Please try again from the site."
+                        _err_msg = "❌ Couldn't confirm login. Please try again from the game."
                     await self.send_message(chat_id, _err_msg)
                     return {"ok": True}
             # A referral start (t.me/<bot>?start=<inviter id> / ref_<id>) is NOT an account-link token: it used to
@@ -1180,6 +1186,8 @@ class TelegramBot:
             agent_doc = None
         _tick("support_agents.find_one")
 
+        # Players' buttons do not use this address (they open the Mini App, _play_url). It is still resolved here because
+        # step 4 saves support_settings.public_url — the site of the support agents' panel (support_handler).
         # Build base URL — robust resolution that works in dev, in /app
         # containers, AND on the production VPS at /var/www/gramcity. We try
         # in this order so the first non-empty source wins:
@@ -1269,47 +1277,7 @@ class TelegramBot:
             except Exception as _e:
                 logger.warning(f"Could not derive public URL from webhook: {_e}")
 
-        hidden_path = "sys-ops-panel-x9k2m7q"
-        try:
-            _s = await self.db.support_settings.find_one({"_id": "main"})
-            if _s and _s.get("hidden_path"):
-                hidden_path = _s["hidden_path"]
-        except Exception:
-            pass
-        agent_url = f"{backend_url}/{hidden_path}" if backend_url else f"/{hidden_path}"
-        user_support_url = f"{backend_url}/?support=open" if backend_url else "/?support=open"
         _tick("backend_url resolution")
-
-        # Telegram REJECTS the whole sendMessage call when any inline-keyboard
-        # button has a `web_app` (Mini App) URL that isn't a valid https:// URL.
-        # That was why /start could silently fail in production: backend_url was
-        # unresolved → user_support_url became the relative "/?support=open" →
-        # Telegram returned 400 and the bot appeared silent. From here on we use
-        # this helper to decide whether a URL is safe to embed as a Mini App
-        # button; when it isn't, callers fall back to a plain `url` button or
-        # drop the button entirely.
-        def _is_https_url(u: str) -> bool:
-            return isinstance(u, str) and u.startswith("https://")
-
-        # Helper: build magic-link with auto-login JWT for the user that owns this TG chat_id
-        async def _build_magic_url(base_url: str, target_chat_id: str) -> str:
-            try:
-                user_doc = await self.db.users.find_one(
-                    {"$or": [{"telegram_chat_id": str(target_chat_id)}, {"telegram_id": str(target_chat_id)}]},
-                    {"_id": 0, "email": 1, "username": 1, "wallet_address": 1, "session_id": 1},
-                )
-                if not user_doc:
-                    return base_url
-                identifier = user_doc.get("email") or user_doc.get("username") or user_doc.get("wallet_address")
-                if not identifier:
-                    return base_url
-                from auth_handler import create_token
-                token = create_token({"sub": identifier}, session_id=user_doc.get("session_id"))
-                sep = "&" if "?" in base_url else "?"
-                return f"{base_url}{sep}auth={token}"
-            except Exception as _e:
-                logger.debug(f"magic-link build failed: {_e}")
-                return base_url
 
         # If this telegram user is a registered agent — one-time login link to the agent panel ON THE SITE.
         # The agent's link is NOT the players' link: the players' «URL открытия приложения» (often a t.me bot link)
@@ -1340,13 +1308,6 @@ class TelegramBot:
                 await self.send_message(chat_id, msg + f"\n\n<a href=\"{signed_url}\">🔗 {signed_url}</a>")
             return {"ok": True}
 
-        # Also build magic-link for the support button (user side) when account is linked.
-        # NOTE: we only do this work when the user has already picked a language and
-        # actually needs the magic-link URL. On the very first /start (no language yet)
-        # we skip this — it was hitting the DB and dragging first-time onboarding.
-        if tg_user and tg_user.get("language"):
-            user_support_url = await _build_magic_url(user_support_url, chat_id)
-        
         if not tg_user or not tg_user.get("language"):
             # Show language selection — all 9 languages supported on the website.
             msg = ("🏙️ <b>GRAM City</b>\n\n"
@@ -1427,15 +1388,8 @@ class TelegramBot:
             msg = _bt("welcome_linked", lang, name=user.get('username', first_name),
                       ton=f"{balance:.2f}", city=f"{balance * 1000:,.0f}", ref=ref_block)
 
-            # Only use web_app buttons for valid https URLs (Telegram
-            # requirement). Otherwise fall back to a plain url button that
-            # opens the site in the browser.
-            # Two entry points, per user feedback:
-            #   1) «Открыть игру» — Telegram Mini App (web_app) — плавно
-            #      открывает игру внутри Telegram.
-            #   2) «Открыть на сайте» — обычный `url` — откроет игру во
-            #      внешнем браузере, если Mini App не работает.
-            open_url = backend_url if _is_https_url(backend_url) else "https://gramcity.games"
+            # The game opens as a Telegram Mini App (core/miniapp_links.py), never the website in a browser.
+            open_url = await self._play_url()
             play_labels = {
                 "ru": "🎮 Открыть игру", "en": "🎮 Open Game",
                 "es": "🎮 Abrir juego", "zh": "🎮 打开游戏",
@@ -1443,8 +1397,6 @@ class TelegramBot:
                 "ja": "🎮 ゲームを開く", "ko": "🎮 게임 열기",
             }
             play_lbl = play_labels.get(lang, play_labels["en"])
-            # Plain URL link (no Telegram Mini App / web_app button). The
-            # duplicate "Открыть на сайте" button was removed per user request.
             open_btn = {"text": play_lbl, "url": open_url}
 
             # 1.2: Support is now available ONLY inside «Помощь» (Help) as a
@@ -1481,129 +1433,25 @@ class TelegramBot:
                 ]
             }
         else:
-            site_url = backend_url or "https://gramcity.games"
-            # 8-language welcome for a brand-new (not-yet-linked) user.
-            # Two simple onboarding steps + a single primary CTA button to the
-            # site. Extra "Help"/"How to link" is kept as secondary buttons so
-            # the first-open experience stays uncluttered.
-            welcome_texts = {
-                "ru": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"Привет, <b>{first_name or 'друг'}</b>! Я — твой персональный помощник в игре.\n\n"
-                    "Чтобы начать строить свою империю и получать уведомления "
-                    "о прибыли, бизнесе и важных событиях, сделай два простых шага:\n\n"
-                    "1️⃣ <b>Зарегистрируйся на сайте</b>\n"
-                    "2️⃣ <b>Привяжи Telegram:</b> Личный кабинет → «Настройки» → «Telegram»\n\n"
-                    "Как только ты это сделаешь, я буду присылать тебе отчёты о "
-                    "доходах и важные игровые оповещения прямо сюда! 🚀"
-                ),
-                "en": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"Hi, <b>{first_name or 'friend'}</b>! I'm your personal in-game assistant.\n\n"
-                    "To start building your empire and receive notifications about "
-                    "profit, business and important events, take two simple steps:\n\n"
-                    "1️⃣ <b>Sign up on the website</b>\n"
-                    "2️⃣ <b>Link Telegram:</b> Dashboard → Settings → Telegram\n\n"
-                    "Once you do this, I'll send you income reports and important "
-                    "game notifications right here! 🚀"
-                ),
-                "es": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"Hola, <b>{first_name or 'amigo'}</b>. Soy tu asistente personal en el juego.\n\n"
-                    "Para empezar a construir tu imperio y recibir notificaciones "
-                    "sobre beneficios, negocios y eventos importantes, sigue dos "
-                    "pasos simples:\n\n"
-                    "1️⃣ <b>Regístrate en el sitio web</b>\n"
-                    "2️⃣ <b>Vincula Telegram:</b> Panel → Ajustes → Telegram\n\n"
-                    "En cuanto lo hagas, te enviaré informes de ingresos y "
-                    "avisos importantes del juego aquí mismo. 🚀"
-                ),
-                "zh": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"你好，<b>{first_name or '朋友'}</b>！我是你的游戏私人助理。\n\n"
-                    "开始建立你的帝国并接收利润、企业和重要事件的通知，只需两个简单步骤：\n\n"
-                    "1️⃣ <b>在网站上注册</b>\n"
-                    "2️⃣ <b>绑定 Telegram：</b> 个人中心 → 设置 → Telegram\n\n"
-                    "完成后，我就会把收入报告和重要游戏通知直接发到这里！🚀"
-                ),
-                "fr": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"Salut, <b>{first_name or 'ami'}</b> ! Je suis ton assistant personnel dans le jeu.\n\n"
-                    "Pour commencer à bâtir ton empire et recevoir les notifications "
-                    "sur les revenus, les entreprises et les événements importants, "
-                    "suis deux étapes simples :\n\n"
-                    "1️⃣ <b>Inscris-toi sur le site</b>\n"
-                    "2️⃣ <b>Lie Telegram :</b> Tableau de bord → Paramètres → Telegram\n\n"
-                    "Une fois cela fait, je t'enverrai les rapports de revenus et "
-                    "les alertes de jeu importantes ici même ! 🚀"
-                ),
-                "de": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"Hallo, <b>{first_name or 'Freund'}</b>! Ich bin dein persönlicher Assistent im Spiel.\n\n"
-                    "Um dein Imperium aufzubauen und Benachrichtigungen über Gewinne, "
-                    "Geschäfte und wichtige Ereignisse zu erhalten, mach zwei einfache Schritte:\n\n"
-                    "1️⃣ <b>Registriere dich auf der Website</b>\n"
-                    "2️⃣ <b>Verknüpfe Telegram:</b> Konto → Einstellungen → Telegram\n\n"
-                    "Sobald das erledigt ist, schicke ich dir Einkommensberichte und "
-                    "wichtige Spielbenachrichtigungen direkt hierher! 🚀"
-                ),
-                "ja": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"こんにちは、<b>{first_name or 'フレンド'}</b>！私はゲーム内の専属アシスタントです。\n\n"
-                    "帝国の建設を始め、収益・ビジネス・重要イベントの通知を受け取るには、"
-                    "簡単な2ステップを行ってください：\n\n"
-                    "1️⃣ <b>サイトで登録する</b>\n"
-                    "2️⃣ <b>Telegram を連携：</b> マイページ → 設定 → Telegram\n\n"
-                    "これが完了すると、収益レポートや重要な通知をここに直接お送りします！🚀"
-                ),
-                "ko": (
-                    "🌆 <b>GRAM CITY</b>\n\n"
-                    f"안녕하세요, <b>{first_name or '친구'}</b>! 저는 게임 속 개인 도우미입니다.\n\n"
-                    "제국 건설을 시작하고 수익·비즈니스·주요 이벤트 알림을 받으려면 "
-                    "간단한 두 단계를 진행하세요:\n\n"
-                    "1️⃣ <b>웹사이트에서 회원가입</b>\n"
-                    "2️⃣ <b>Telegram 연결:</b> 내 계정 → 설정 → Telegram\n\n"
-                    "완료되는 즉시 수익 리포트와 주요 게임 알림을 여기로 바로 보내드립니다! 🚀"
-                ),
-            }
+            # A brand-new (not-yet-linked) user: the welcome and one main button — the Mini App.
             from bot_i18n import bt as _bt
-            msg = welcome_texts.get(lang) or _bt("welcome_new", lang, name=first_name or _bt("friend", lang))
-
-            # Localised button labels
-            go_labels = {
-                "ru": "🌐 Перейти на сайт", "en": "🌐 Go to the website",
-                "es": "🌐 Ir al sitio",     "zh": "🌐 前往网站",
-                "fr": "🌐 Aller sur le site", "de": "🌐 Zur Website",
-                "ja": "🌐 サイトへ",          "ko": "🌐 웹사이트로 이동",
-            }
+            msg = _bt("welcome_new", lang, name=first_name or _bt("friend", lang))
             help_labels = {
                 "ru": "🔗 Как привязать", "en": "🔗 How to link",
                 "es": "🔗 Cómo vincular",  "zh": "🔗 如何绑定",
                 "fr": "🔗 Comment lier",   "de": "🔗 Wie verknüpfen",
                 "ja": "🔗 連携方法",       "ko": "🔗 연결 방법",
             }
-            support_labels = {
-                "ru": "🛟 Поддержка", "en": "🛟 Support",
-                "es": "🛟 Soporte",   "zh": "🛟 客服",
-                "fr": "🛟 Support",   "de": "🛟 Support",
-                "ja": "🛟 サポート",  "ko": "🛟 지원",
-            }
-
-            # Support button: only render as Mini App button when we have a
-            # valid https URL. Otherwise skip it — a broken web_app URL causes
-            # Telegram to reject the *entire* sendMessage payload.
             # 1.2: Support lives only inside «Помощь». The first-open screen for
             # a not-yet-linked user keeps just the "how to link" secondary button.
             second_row = [
                 {"text": help_labels.get(lang, help_labels["en"]), "callback_data": "how_to_link"},
             ]
 
-            # Primary CTA: always a plain url button (safe in any environment).
-            primary_url = site_url if _is_https_url(site_url) else "https://gramcity.games"
             keyboard = {
                 "inline_keyboard": [
                     [
-                        {"text": go_labels.get(lang, go_labels["en"]), "url": primary_url}
+                        {"text": _bt("btn_open_game", lang), "url": await self._play_url()}
                     ],
                     second_row,
                 ]
@@ -1700,15 +1548,15 @@ class TelegramBot:
             except Exception:
                 _lang = "en"
             _inv = {
-                "en": "❌ <b>Invalid token</b>\n\nGenerate a new link on the GRAM City site.",
-                "ru": "❌ <b>Недействительный токен</b>\n\nСгенерируйте новую ссылку на сайте GRAM City.",
-                "es": "❌ <b>Token no válido</b>\n\nGenere un nuevo enlace en el sitio de GRAM City.",
-                "zh": "❌ <b>无效令牌</b>\n\n请在 GRAM City 网站上生成新链接。",
-                "fr": "❌ <b>Jeton invalide</b>\n\nGénérez un nouveau lien sur le site GRAM City.",
-                "de": "❌ <b>Ungültiger Token</b>\n\nErstelle einen neuen Link auf der GRAM City-Website.",
-                "ja": "❌ <b>無効なトークン</b>\n\nGRAM City サイトで新しいリンクを生成してください。",
-                "ko": "❌ <b>유효하지 않은 토큰</b>\n\nGRAM City 사이트에서 새 링크를 생성하세요.",
-                "id": "❌ <b>Token tidak valid</b>\n\nBuat tautan baru di situs GRAM City.",
+                "en": "❌ <b>Invalid token</b>\n\nGenerate a new link in the game: Settings → Telegram.",
+                "ru": "❌ <b>Недействительный токен</b>\n\nСгенерируйте новую ссылку в игре: Настройки → Telegram.",
+                "es": "❌ <b>Token no válido</b>\n\nGenere un nuevo enlace en el juego: Ajustes → Telegram.",
+                "zh": "❌ <b>无效令牌</b>\n\n请在游戏中生成新链接：设置 → Telegram。",
+                "fr": "❌ <b>Jeton invalide</b>\n\nGénérez un nouveau lien dans le jeu : Paramètres → Telegram.",
+                "de": "❌ <b>Ungültiger Token</b>\n\nErstelle einen neuen Link im Spiel: Einstellungen → Telegram.",
+                "ja": "❌ <b>無効なトークン</b>\n\nゲーム内で新しいリンクを生成してください：設定 → Telegram。",
+                "ko": "❌ <b>유효하지 않은 토큰</b>\n\n게임에서 새 링크를 생성하세요: 설정 → Telegram.",
+                "id": "❌ <b>Token tidak valid</b>\n\nBuat tautan baru di dalam game: Pengaturan → Telegram.",
             }
             await self.send_message(chat_id, _inv.get(_lang, _inv["en"]))
             return {"ok": True}
@@ -1729,15 +1577,15 @@ class TelegramBot:
             except Exception:
                 _lang = "en"
             _exp = {
-                "en": "❌ <b>Token expired</b>\n\nGenerate a new link on the GRAM City site.",
-                "ru": "❌ <b>Токен истёк</b>\n\nСгенерируйте новую ссылку на сайте GRAM City.",
-                "es": "❌ <b>Token caducado</b>\n\nGenere un nuevo enlace en el sitio de GRAM City.",
-                "zh": "❌ <b>令牌已过期</b>\n\n请在 GRAM City 网站上生成新链接。",
-                "fr": "❌ <b>Jeton expiré</b>\n\nGénérez un nouveau lien sur le site GRAM City.",
-                "de": "❌ <b>Token abgelaufen</b>\n\nErstelle einen neuen Link auf der GRAM City-Website.",
-                "ja": "❌ <b>トークンの有効期限が切れました</b>\n\nGRAM City サイトで新しいリンクを生成してください。",
-                "ko": "❌ <b>토큰 만료됨</b>\n\nGRAM City 사이트에서 새 링크를 생성하세요.",
-                "id": "❌ <b>Token kedaluwarsa</b>\n\nBuat tautan baru di situs GRAM City.",
+                "en": "❌ <b>Token expired</b>\n\nGenerate a new link in the game: Settings → Telegram.",
+                "ru": "❌ <b>Токен истёк</b>\n\nСгенерируйте новую ссылку в игре: Настройки → Telegram.",
+                "es": "❌ <b>Token caducado</b>\n\nGenere un nuevo enlace en el juego: Ajustes → Telegram.",
+                "zh": "❌ <b>令牌已过期</b>\n\n请在游戏中生成新链接：设置 → Telegram。",
+                "fr": "❌ <b>Jeton expiré</b>\n\nGénérez un nouveau lien dans le jeu : Paramètres → Telegram.",
+                "de": "❌ <b>Token abgelaufen</b>\n\nErstelle einen neuen Link im Spiel: Einstellungen → Telegram.",
+                "ja": "❌ <b>トークンの有効期限が切れました</b>\n\nゲーム内で新しいリンクを生成してください：設定 → Telegram。",
+                "ko": "❌ <b>토큰 만료됨</b>\n\n게임에서 새 링크를 생성하세요: 설정 → Telegram.",
+                "id": "❌ <b>Token kedaluwarsa</b>\n\nBuat tautan baru di dalam game: Pengaturan → Telegram.",
             }
             await self.send_message(chat_id, _exp.get(_lang, _exp["en"]))
             return {"ok": True}
@@ -1935,14 +1783,15 @@ class TelegramBot:
                      "fr": "🏢 Entreprises", "de": "🏢 Unternehmen",
                      "ja": "🏢 ビジネス", "ko": "🏢 사업"},
         "not_linked_hint": {
-            "ru": "❌ <b>Аккаунт не привязан</b>\n\nПривяжите Telegram к аккаунту GRAM City через настройки на сайте.",
-            "en": "❌ <b>Account not linked</b>\n\nLink your Telegram to GRAM City in the site settings.",
-            "es": "❌ <b>Cuenta no vinculada</b>\n\nVincula tu Telegram con GRAM City en los ajustes del sitio.",
-            "zh": "❌ <b>账号未绑定</b>\n\n请在网站设置中将 Telegram 与 GRAM City 账号绑定。",
-            "fr": "❌ <b>Compte non lié</b>\n\nLiez votre Telegram à GRAM City dans les paramètres du site.",
-            "de": "❌ <b>Konto nicht verknüpft</b>\n\nVerknüpfe dein Telegram in den Website-Einstellungen mit GRAM City.",
-            "ja": "❌ <b>アカウント未連携</b>\n\nサイトの設定から Telegram を GRAM City に連携してください。",
-            "ko": "❌ <b>계정이 연결되지 않았습니다</b>\n\n사이트 설정에서 Telegram을 GRAM City에 연결하세요.",
+            "ru": "❌ <b>Аккаунт не привязан</b>\n\nОткройте игру кнопкой ниже. Аккаунт создан в браузере? Там: Настройки → Telegram → «Привязать Telegram».",
+            "en": "❌ <b>Account not linked</b>\n\nOpen the game with the button below. Was your account created in a browser? There: Settings → Telegram → «Link Telegram».",
+            "es": "❌ <b>Cuenta no vinculada</b>\n\nAbre el juego con el botón de abajo. ¿Creaste la cuenta en el navegador? Allí: Ajustes → Telegram → «Vincular Telegram».",
+            "zh": "❌ <b>账号未绑定</b>\n\n请点击下方按钮打开游戏。账号是在浏览器中创建的？请在那里打开：设置 → Telegram → «绑定 Telegram»。",
+            "fr": "❌ <b>Compte non lié</b>\n\nOuvrez le jeu avec le bouton ci-dessous. Compte créé dans un navigateur ? Là-bas : Paramètres → Telegram → «Lier Telegram».",
+            "de": "❌ <b>Konto nicht verknüpft</b>\n\nÖffne das Spiel mit der Schaltfläche unten. Konto im Browser erstellt? Dort: Einstellungen → Telegram → «Telegram verknüpfen».",
+            "ja": "❌ <b>アカウント未連携</b>\n\n下のボタンでゲームを開いてください。ブラウザで作成したアカウントの場合：設定 → Telegram → «Telegram を連携»。",
+            "ko": "❌ <b>계정이 연결되지 않았습니다</b>\n\n아래 버튼으로 게임을 여세요. 브라우저에서 만든 계정이라면: 설정 → Telegram → «Telegram 연결».",
+            "id": "❌ <b>Akun belum terhubung</b>\n\nBuka game dengan tombol di bawah. Akun dibuat di browser? Di sana: Pengaturan → Telegram → «Hubungkan Telegram».",
         },
         "btn_businesses": {"ru": "🏢 Бизнесы", "en": "🏢 Businesses",
                      "es": "🏢 Negocios", "zh": "🏢 企业",
@@ -1952,10 +1801,6 @@ class TelegramBot:
                      "es": "🎮 Jugar", "zh": "🎮 开始",
                      "fr": "🎮 Jouer", "de": "🎮 Spielen",
                      "ja": "🎮 プレイ", "ko": "🎮 플레이"},
-        "btn_play_site": {"ru": "🌐 Открыть на сайте", "en": "🌐 Open on site",
-                     "es": "🌐 Abrir en el sitio", "zh": "🌐 在网站打开",
-                     "fr": "🌐 Ouvrir sur le site", "de": "🌐 Auf der Seite öffnen",
-                     "ja": "🌐 サイトで開く", "ko": "🌐 사이트에서 열기"},
         "btn_back": {"ru": "◀️ Назад", "en": "◀️ Back",
                      "es": "◀️ Atrás", "zh": "◀️ 返回",
                      "fr": "◀️ Retour", "de": "◀️ Zurück",
@@ -2061,11 +1906,7 @@ class TelegramBot:
 
         if not user:
             # Not linked — show hint
-            msg = {
-                "ru": "❗ Ваш Telegram не привязан к аккаунту GRAM CITY.\n\nЗайдите на сайт и привяжите Telegram — тогда сможете отслеживать свой ранг.",
-                "en": "❗ Your Telegram is not linked to a GRAM CITY account.\n\nGo to the site and link your Telegram to track your rank.",
-            }.get(lang, "❗ Your Telegram is not linked to a GRAM CITY account.")
-            await self.send_message(chat_id, msg)
+            await self._send_not_linked(chat_id, lang)
             return {"ok": True}
 
         # Fetch stats via the promo_service
@@ -2113,7 +1954,7 @@ class TelegramBot:
         user = await self.find_user_by_telegram(chat_id, username)
 
         if not user:
-            await self.send_message(chat_id, self._stl("not_linked_hint", lang))
+            await self._send_not_linked(chat_id, lang)
             return {"ok": True}
 
         # Count businesses (owner-scoped)
@@ -2144,9 +1985,8 @@ class TelegramBot:
             f"{self._stl('businesses_count', lang)}: <b>{businesses_count}</b>"
         )
 
-        # Buttons: Businesses / Play (plain URL link) / Back.
-        base = await self._resolve_app_url()
-        play_url = base if (base and base.startswith("https://")) else "https://gramcity.games"
+        # Buttons: Businesses / Play (Mini App) / Back.
+        play_url = await self._play_url()
         play_lbl = self._stl("btn_play", lang)
         play_btn = {"text": play_lbl, "url": play_url}
 
@@ -2165,7 +2005,7 @@ class TelegramBot:
         user = await self.find_user_by_telegram(chat_id, username)
 
         if not user:
-            await self.send_message(chat_id, self._stl("not_linked_hint", lang))
+            await self._send_not_linked(chat_id, lang)
             return {"ok": True}
 
         # Get user businesses
@@ -2173,8 +2013,7 @@ class TelegramBot:
             self._owner_query(user), {"_id": 0}
         ).to_list(20)
 
-        base = await self._resolve_app_url()
-        play_url = base if (base and base.startswith("https://")) else "https://gramcity.games"
+        play_url = await self._play_url("businesses")
         play_lbl = self._stl("btn_play", lang)
         play_btn = {"text": play_lbl, "url": play_url}
         # From «Бизнесы» the «Назад» button returns to Account Status.
@@ -2277,14 +2116,14 @@ class TelegramBot:
             "ko": "✍️ 한 개의 메시지로 문의 내용을 작성해 주세요 — 지원팀에 전달됩니다.",
         },
         "sent": {
-            "ru": "✅ Ваше сообщение отправлено в поддержку. Ответ придёт сюда и в раздел поддержки на сайте.",
-            "en": "✅ Your message was sent to support. The reply will arrive here and in the support section on the website.",
-            "es": "✅ Tu mensaje se envió a soporte. La respuesta llegará aquí y en la sección de soporte del sitio.",
-            "zh": "✅ 您的消息已发送给客服。回复将出现在这里以及网站的客服区域。",
-            "fr": "✅ Votre message a été envoyé au support. La réponse arrivera ici et dans la section support du site.",
-            "de": "✅ Deine Nachricht wurde an den Support gesendet. Die Antwort kommt hierher und in den Support-Bereich der Website.",
-            "ja": "✅ メッセージをサポートに送信しました。返信はこことサイトのサポート欄に届きます。",
-            "ko": "✅ 메시지가 지원팀에 전송되었습니다. 답변은 여기와 웹사이트 지원 섹션으로 전달됩니다.",
+            "ru": "✅ Ваше сообщение отправлено в поддержку. Ответ придёт сюда и в раздел поддержки в игре.",
+            "en": "✅ Your message was sent to support. The reply will arrive here and in the support section of the game.",
+            "es": "✅ Tu mensaje se envió a soporte. La respuesta llegará aquí y en la sección de soporte del juego.",
+            "zh": "✅ 您的消息已发送给客服。回复将出现在这里以及游戏内的客服区域。",
+            "fr": "✅ Votre message a été envoyé au support. La réponse arrivera ici et dans la section support du jeu.",
+            "de": "✅ Deine Nachricht wurde an den Support gesendet. Die Antwort kommt hierher und in den Support-Bereich des Spiels.",
+            "ja": "✅ メッセージをサポートに送信しました。返信はこことゲーム内のサポート欄に届きます。",
+            "ko": "✅ 메시지가 지원팀에 전송되었습니다. 답변은 여기와 게임 내 지원 섹션으로 전달됩니다.",
         },
         "not_linked": {
             "ru": "⚠️ Сначала привяжите аккаунт GRAM City: Личный кабинет → «Настройки» → «Telegram». После этого сообщения из бота попадут в поддержку.",
@@ -2552,7 +2391,7 @@ class TelegramBot:
         return (tg_user or {}).get("language", "en") or "en"
 
     async def _resolve_app_url(self) -> str:
-        """Public site origin for building browser deep-links (support window).
+        """Public site origin (only the last-resort web referral link uses it; players get _play_url).
 
         PRIORITY: the admin-configured «URL открытия приложения» (saved from the
         admin Promo panel into game_settings.telegram_settings.app_url) wins —
@@ -2595,25 +2434,15 @@ class TelegramBot:
                 continue
         return ""
 
-    async def _magic_url(self, base_url: str, chat_id: str) -> str:
-        """Append an auto-login JWT so the user opens the browser already signed in."""
-        try:
-            user_doc = await self.db.users.find_one(
-                {"$or": [{"telegram_chat_id": str(chat_id)}, {"telegram_id": str(chat_id)}]},
-                {"_id": 0, "email": 1, "username": 1, "wallet_address": 1, "session_id": 1},
-            )
-            if not user_doc:
-                return base_url
-            identifier = user_doc.get("email") or user_doc.get("username") or user_doc.get("wallet_address")
-            if not identifier:
-                return base_url
-            from auth_handler import create_token
-            token = create_token({"sub": identifier}, session_id=user_doc.get("session_id"))
-            sep = "&" if "?" in base_url else "?"
-            return f"{base_url}{sep}auth={token}"
-        except Exception as _e:
-            logger.debug(f"support magic-link failed: {_e}")
-            return base_url
+    async def _play_url(self, page: str = "") -> str:
+        """The game for a player: the Telegram Mini App, opened on `page` (core/miniapp_links.py PAGES)."""
+        from core.miniapp_links import miniapp_url
+        return await miniapp_url(self.db, page)
+
+    async def _send_not_linked(self, chat_id: str, lang: str) -> None:
+        from bot_i18n import bt as _bt
+        await self.send_message(chat_id, self._stl("not_linked_hint", lang), reply_markup={"inline_keyboard": [
+            [{"text": _bt("btn_open_game", lang), "url": await self._play_url()}]]})
 
     async def cmd_help(self, chat_id: str, is_admin: bool) -> Dict:
         """Show FAQ landing page — list of section buttons, then Support, then Back."""
@@ -2633,17 +2462,9 @@ class TelegramBot:
                 cur = []
         if cur:
             rows.append(cur)
-        # Support button: opens the dedicated "support-only" page as a plain URL
-        # link (no Telegram Mini App / web_app button — those get rejected when
-        # the Mini App URL isn't registered in BotFather). Falls back to the
-        # in-bot callback flow if we can't resolve a public https URL.
+        # Support button: the support chat inside the Mini App (Telegram itself signs the player in).
         support_label = self.SUPPORT_BTN_LABEL.get(lang) or self.SUPPORT_BTN_LABEL["en"]
-        base = await self._resolve_app_url()
-        if base and base.startswith("https://"):
-            support_url = await self._magic_url(f"{base}/support-only?lang={lang}", chat_id)
-            support_btn = {"text": support_label, "url": support_url}
-        else:
-            support_btn = {"text": support_label, "callback_data": "help_support"}
+        support_btn = {"text": support_label, "url": await self._play_url("support")}
         rows.append([support_btn])
         rows.append([{
             "text": self.BACK_BTN_LABEL.get(lang) or self.BACK_BTN_LABEL["en"],
@@ -2665,24 +2486,10 @@ class TelegramBot:
         return {"ok": True}
 
     async def show_support_menu(self, chat_id: str) -> Dict:
-        """Support entry from Help. Opens a dedicated «support-only» mini-app
-        window that contains ONLY the support chat (no sidebar, no way to
-        reach the rest of the site). Auto-authenticates the user via a magic
-        JWT link, so the chat shows their username instantly and agents see
-        their Telegram profile (name saved on link)."""
+        """Support entry from Help: the support chat inside the Mini App (startapp=go-support)."""
         lang = await self._help_lang(chat_id)
-        base = await self._resolve_app_url()
         text = self._sl("status_none", lang)
-        rows = []
-        if base and base.startswith("https://"):
-            # Dedicated support-only route as a plain URL link (opens in browser).
-            # Auto-login token appended by _magic_url.
-            support_url = await self._magic_url(f"{base}/support-only?lang={lang}", chat_id)
-            rows.append([{"text": self._sl("start", lang), "url": support_url}])
-        else:
-            # No public URL resolved — fall back to the in-bot flow so support
-            # is still reachable.
-            rows.append([{"text": self._sl("start", lang), "callback_data": "support_write"}])
+        rows = [[{"text": self._sl("start", lang), "url": await self._play_url("support")}]]
         rows.append([{"text": self._sl("back", lang), "callback_data": "help_back"}])
         # Also offer a direct "🏠 На главную" button, not just the open-chat one.
         rows.append([self._home_button(lang)])
@@ -2788,11 +2595,7 @@ class TelegramBot:
             "id": "💸 <b>Penarikan — hanya di aplikasi</b>\n\nDi sana penarikan dilindungi 2FA atau Passkey. Buka GRAM City → saldo → «Tarik».",
         }
         btn = {"ru": "🏙 Открыть GRAM City", "en": "🏙 Open GRAM City"}.get(lang, "🏙 Open GRAM City")
-        try:
-            base = await self._resolve_app_url()
-        except Exception:
-            base = None
-        url = base if (base and str(base).startswith("https://")) else "https://gramcity.games"
+        url = await self._play_url()
         keyboard = {"inline_keyboard": [[{"text": btn, "url": url}]]}
         await self.safe_send_menu(chat_id, texts.get(lang, texts["en"]), reply_markup=keyboard, context="cmd_withdraw")
         return {"ok": True}
@@ -2802,10 +2605,7 @@ class TelegramBot:
         user = await self.find_user_by_telegram(chat_id, username)
         
         if not user:
-            await self.send_message(
-                chat_id, 
-                "❌ <b>Аккаунт не привязан</b>\n\nПривяжите Telegram к аккаунту GRAM City через настройки на сайте."
-            )
+            await self._send_not_linked(chat_id, await self._help_lang(chat_id))
             return {"ok": True}
         
         # Check if user has linked wallet
@@ -2819,7 +2619,7 @@ class TelegramBot:
 Для пополнения баланса необходимо сначала привязать GRAM кошелёк к вашему аккаунту.
 
 📱 <b>Как привязать:</b>
-1. Зайдите на сайт GRAM City
+1. Откройте игру кнопкой ниже
 2. Откройте <b>Настройки</b>
 3. В разделе <b>GRAM Кошелёк</b> нажмите "Привязать"
 4. Подтвердите в приложении кошелька
@@ -2831,7 +2631,7 @@ class TelegramBot:
 To deposit funds, you first need to link a GRAM wallet to your account.
 
 📱 <b>How to link:</b>
-1. Go to GRAM City website
+1. Open the game with the button below
 2. Open <b>Settings</b>
 3. In <b>GRAM Wallet</b> section click "Link"
 4. Confirm in your wallet app
@@ -2840,7 +2640,7 @@ After linking your wallet, you will be able to deposit funds."""
             
             keyboard = {
                 "inline_keyboard": [
-                    [{"text": "🎮 Открыть настройки" if lang == "ru" else "🎮 Open Settings", "url": ((await self._resolve_app_url()) or "https://gramcity.games").rstrip("/") + "/settings?tab=wallet"}],
+                    [{"text": "🎮 Открыть настройки" if lang == "ru" else "🎮 Open Settings", "url": await self._play_url("wallet")}],
                     [{"text": "◀️ Назад" if lang == "ru" else "◀️ Back", "callback_data": "back_to_menu"}]
                 ]
             }
@@ -2872,7 +2672,7 @@ After linking your wallet, you will be able to deposit funds."""
 • Минимальная сумма: <b>1 GRAM</b>
 • Зачисление автоматическое (1-5 мин)
 
-💡 Или пополните через сайт GRAM City - там удобнее и быстрее!
+💡 Или пополните в игре: баланс → «Пополнить» — так удобнее и быстрее!
 
 💳 Текущий баланс: <b>{user.get('balance_ton', 0):.4f} GRAM</b>"""
         )
@@ -3397,7 +3197,7 @@ After linking your wallet, you will be able to deposit funds."""
 
         keyboard = {
             "inline_keyboard": [
-                [{"text": _bt("btn_open_game", lang), "url": (await self._resolve_app_url()) or "https://gramcity.games"}],
+                [{"text": _bt("btn_open_game", lang), "url": await self._play_url()}],
                 [{"text": _bt("btn_back", lang), "callback_data": "back_to_menu"}]
             ]
         }
@@ -3428,6 +3228,9 @@ After linking your wallet, you will be able to deposit funds."""
         bot_token = await self.get_bot_token()
         if not bot_token:
             return False
+        # a player never gets a link to the website: our own pages open in the Mini App
+        from core.miniapp_links import player_message
+        text, reply_markup = await player_message(self.db, chat_id, text, reply_markup)
         
         try:
             client = await self._get_session()

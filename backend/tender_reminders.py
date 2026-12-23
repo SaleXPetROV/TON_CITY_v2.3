@@ -237,24 +237,9 @@ async def _lang(db, user: Optional[Dict[str, Any]]) -> str:
 
 
 async def open_links(db, sub: str) -> Dict[str, Optional[str]]:
-    """Where the «Open offers» button leads: the Mini App (startapp=go-<sub>) or the website path."""
-    tg = None
-    try:
-        from core.ref_links import miniapp_base
-        base = await miniapp_base(db)
-        if base:
-            tg = f"{base}{'&' if '?' in base else '?'}startapp=go-{sub}"
-    except Exception:
-        tg = None
-    web = None
-    try:
-        from core.notify import resolve_miniapp_url
-        site = await resolve_miniapp_url(db)
-        if site and "t.me/" not in site:
-            web = site + SUB_PATH[sub]
-    except Exception:
-        web = None
-    return {"tg": tg or web, "path": SUB_PATH[sub]}
+    """Where the «Open offers» button leads: the Mini App in Telegram, the path inside the web app."""
+    from core.miniapp_links import miniapp_url
+    return {"tg": await miniapp_url(db, sub), "path": SUB_PATH[sub]}
 
 
 async def _send(db, user: Dict[str, Any], title: str, body: str, type_key: str, sub: str,

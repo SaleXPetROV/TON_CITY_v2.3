@@ -70,33 +70,12 @@ def home_markup(lang: str = "en") -> Dict[str, Any]:
     return {"inline_keyboard": [[{"text": label("home_button", lang), "callback_data": "back_to_menu"}]]}
 
 
-async def resolve_miniapp_url(db) -> Optional[str]:
-    """Mini-app URL configured by the admin (game_settings.telegram_settings.app_url).
-    Falls back to env PUBLIC_APP_URL / APP_URL. Returns None if nothing set."""
-    url = ""
-    try:
-        doc = await db.game_settings.find_one({"type": "telegram_settings"}, {"_id": 0, "app_url": 1})
-        url = str((doc or {}).get("app_url") or "").strip()
-    except Exception:
-        url = ""
-    if not url:
-        import os as _os
-        url = (_os.environ.get("PUBLIC_APP_URL") or _os.environ.get("APP_URL") or "").strip()
-    if not url:
-        return None
-    if not url.startswith("http"):
-        url = "https://" + url
-    return url.rstrip("/")
-
-
 async def augment_markup_with_miniapp(db, markup: Optional[Dict[str, Any]], lang: str = "en") -> Optional[Dict[str, Any]]:
-    """Append a localized "Open the app" URL button (mini-app link from admin)
+    """Append a localized "Open the app" button (the Telegram Mini App, core/miniapp_links.py)
     to any Telegram inline keyboard. Every bot notification gets this link."""
+    from core.miniapp_links import miniapp_url
     from core.notif_i18n import label
-    url = await resolve_miniapp_url(db)
-    if not url:
-        return markup
-    btn = {"text": label("open_app", lang), "url": url}
+    btn = {"text": label("open_app", lang), "url": await miniapp_url(db)}
     if not markup or not isinstance(markup, dict) or not markup.get("inline_keyboard"):
         return {"inline_keyboard": [[btn]]}
     rows = list(markup.get("inline_keyboard") or [])
@@ -284,7 +263,7 @@ async def notify_user(
         return
 
     markup = reply_markup or (home_markup(lang) if add_home_button else None)
-    # Every bot notification carries the admin-configured mini-app link.
+    # Every bot notification carries the Mini App link.
     try:
         markup = await augment_markup_with_miniapp(db, markup, lang)
     except Exception as e:

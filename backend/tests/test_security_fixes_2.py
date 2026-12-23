@@ -169,16 +169,16 @@ def test_bot_withdraw_creates_nothing():
     async def find_user_by_telegram(chat_id, username):
         return {"id": "u1", "language": "ru", "balance_ton": 50.0, "wallet_address": A}
 
-    async def resolve():
-        return "https://gramcity.games"
+    async def play_url(page=""):
+        return "https://t.me/CityBot/play"
 
     async def safe_send_menu(chat_id, text, reply_markup=None, **k):
         sent.append((text, reply_markup))
         return True
-    fake = SimpleNamespace(find_user_by_telegram=find_user_by_telegram, _resolve_app_url=resolve,
+    fake = SimpleNamespace(find_user_by_telegram=find_user_by_telegram, _play_url=play_url,
                            safe_send_menu=safe_send_menu)            # no `db`: touching it would fail the test
     assert run(TelegramBot.cmd_withdraw(fake, "1", "p", "1", ["5"])) == {"ok": True}
-    assert "приложении" in sent[0][0] and sent[0][1]["inline_keyboard"][0][0]["url"].startswith("https://")
+    assert "приложении" in sent[0][0] and sent[0][1]["inline_keyboard"][0][0]["url"] == "https://t.me/CityBot/play"
 
 
 # ── 4: client IP ───────────────────────────────────────────────────────────────

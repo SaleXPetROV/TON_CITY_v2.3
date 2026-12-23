@@ -338,16 +338,11 @@ def plain_text(doc: Dict[str, Any], html: bool = False) -> str:
 
 
 async def _markup(db, doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Telegram buttons: each opens the Mini App inside Telegram on the action's page (App.js START_PAGES)."""
-    try:
-        from core.ref_links import miniapp_base
-        url = await miniapp_base(db)
-    except Exception:  # noqa: BLE001
-        url = None
-    if not url or not doc.get("actions"):
+    """Telegram buttons: each opens the Mini App inside Telegram on the action's page (core/miniapp_links.py PAGES)."""
+    if not doc.get("actions"):
         return None
-    sep = "&" if "?" in url else "?"
-    return {"inline_keyboard": [[{"text": a["label"], "url": f"{url}{sep}startapp={a['start']}"}]
+    from core.miniapp_links import miniapp_url
+    return {"inline_keyboard": [[{"text": a["label"], "url": await miniapp_url(db, start=a["start"])}]
                                 for a in doc["actions"]]}
 
 

@@ -359,6 +359,7 @@ export default function AdminPage({ user }) {
   const [savingChannel, setSavingChannel] = useState(false);
   const [telegramAppUrl, setTelegramAppUrl] = useState('');
   const [telegramMiniAppLink, setTelegramMiniAppLink] = useState('');
+  const [miniAppReady, setMiniAppReady] = useState(true);
   const [savingMiniAppLink, setSavingMiniAppLink] = useState(false);
   const [savingAppUrl, setSavingAppUrl] = useState(false);
   const [settingWebhook, setSettingWebhook] = useState(false);
@@ -1257,6 +1258,7 @@ export default function AdminPage({ user }) {
     try {
       const r = await adminPost(`${API}/admin/settings/telegram-miniapp-link`, { miniapp_link: url });
       setTelegramMiniAppLink(r?.data?.miniapp_link ?? url);
+      setMiniAppReady(r?.data?.miniapp_ready !== false);
       toast.success(r?.data?.example ? `Сохранено. Реф-ссылки: ${r.data.example}` : 'Сохранено');
     } catch (e) {
       toast.error(e.__cancelled ? 'Действие отменено' : (getApiErrorMessage(e) || 'Ошибка сохранения'));
@@ -1372,6 +1374,7 @@ export default function AdminPage({ user }) {
         setTelegramBotUsername(tgRes.data.bot_username);
       }
       if (typeof tgRes.data.miniapp_link === 'string') setTelegramMiniAppLink(tgRes.data.miniapp_link);
+      setMiniAppReady(tgRes.data.miniapp_ready !== false);
       if (typeof tgRes.data.app_url === 'string') {
         setTelegramAppUrl(tgRes.data.app_url);
       }
@@ -2713,12 +2716,12 @@ export default function AdminPage({ user }) {
                         {savingAppUrl ? <RefreshCw className="w-4 h-4 animate-spin" /> : 'Сохранить'}
                       </Button>
                     </div>
-                    <p className="text-xs text-text-muted mt-1">Адрес, на который ведёт кнопка «🎮 Открыть игру» под уведомлениями в боте.</p>
+                    <p className="text-xs text-text-muted mt-1">Адрес сайта игры. Кнопки в сообщениях бота ведут не сюда, а в Mini App (поле ниже); ссылки на этот сайт в тексте объявлений бот сам заменяет на Mini App.</p>
                   </div>
 
                   {/* Mini App link of the referral links (core/ref_links.py) */}
                   <div>
-                    <label className="text-xs text-text-muted mb-1 block">Ссылка на Mini App (для реферальных ссылок)</label>
+                    <label className="text-xs text-text-muted mb-1 block">Ссылка на Mini App (кнопки бота и реферальные ссылки)</label>
                     <div className="flex gap-2">
                       <Input
                         data-testid="telegram-miniapp-link"
@@ -2732,8 +2735,11 @@ export default function AdminPage({ user }) {
                         {savingMiniAppLink ? <RefreshCw className="w-4 h-4 animate-spin" /> : 'Сохранить'}
                       </Button>
                     </div>
+                    {!miniAppReady && (
+                      <p className="text-xs text-red-400 mt-1" data-testid="telegram-miniapp-missing">У бота нет Mini App: кнопки в его сообщениях пока открывают сайт. Укажите ссылку здесь или включите Mini App в BotFather.</p>
+                    )}
                     <p className="text-xs text-text-muted mt-1">
-                      Реферальные ссылки игроков открывают игру как Mini App в Telegram: <b>ссылка?startapp=&lt;id игрока&gt;</b>. Укажите ссылку вида
+                      Все кнопки «Открыть игру» в сообщениях бота и реферальные ссылки игроков открывают игру как Mini App в Telegram: <b>ссылка?startapp=&lt;id игрока&gt;</b>. Укажите ссылку вида
                       https://t.me/&lt;бот&gt;/&lt;приложение&gt; (BotFather → /newapp). Если поле пустое — используется основное Mini App бота
                       https://t.me/&lt;бот&gt;?startapp=… (BotFather → Bot Settings → Configure Mini App должно быть включено).
                     </p>

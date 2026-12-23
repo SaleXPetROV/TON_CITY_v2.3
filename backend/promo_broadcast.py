@@ -20,6 +20,7 @@ TELEGRAM_API_BASE = os.environ.get(
 ).rstrip("/")
 
 
+# in the texts; telegram_notifications turns it into the Mini App link before sending (core/miniapp_links.py)
 PROMO_LINK = "https://gramcity.games"
 
 # Image attached to Telegram broadcasts and in-app notifications for the
@@ -405,12 +406,12 @@ def _finished_text(campaign: Dict[str, Any], lang: str) -> str:
 
 
 def _build_rally_keyboard(is_linked: bool, lang: str = "ru",
-                          bot_home_url: str = "") -> Dict[str, Any]:
+                          bot_home_url: str = "", app_url: str = PROMO_LINK) -> Dict[str, Any]:
     """Build inline keyboard for the rally broadcast.
 
     Linked chat (associated with a GRAM CITY account):
       • "Пригласить друзей"  (URL — telegram share dialog with referral link)
-      • "GRAM CITY"          (URL — deep link to the web app)
+      • "GRAM CITY"          (URL — `app_url`, the Telegram Mini App)
       • "На главную"         (URL — deep link back to the BOT's main menu, i.e.
                               `https://telegram.me/<bot_username>?start=menu`,
                               NOT the website)
@@ -473,11 +474,11 @@ def _build_rally_keyboard(is_linked: bool, lang: str = "ru",
 
     # Share dialog with the referral link
     invite_body = {
-        "ru": f"🔥 Присоединяйся к акции GRAM CITY «Мега-ралли рефералов» и забирай призы!\n\n{PROMO_LINK}",
-        "en": f"🔥 Join the GRAM CITY Referral Mega-Rally and grab the prizes!\n\n{PROMO_LINK}",
-    }.get(lang, f"🔥 Join the GRAM CITY Referral Mega-Rally!\n\n{PROMO_LINK}")
+        "ru": f"🔥 Присоединяйся к акции GRAM CITY «Мега-ралли рефералов» и забирай призы!\n\n{app_url}",
+        "en": f"🔥 Join the GRAM CITY Referral Mega-Rally and grab the prizes!\n\n{app_url}",
+    }.get(lang, f"🔥 Join the GRAM CITY Referral Mega-Rally!\n\n{app_url}")
     invite_url = (
-        f"https://telegram.me/share/url?url={PROMO_LINK}"
+        f"https://telegram.me/share/url?url={_urlencode(app_url)}"
         f"&text={_urlencode(invite_body)}"
     )
 
@@ -485,7 +486,7 @@ def _build_rally_keyboard(is_linked: bool, lang: str = "ru",
         return {
             "inline_keyboard": [
                 [{"text": L["invite"], "url": invite_url}],
-                [{"text": L["gramcity"], "url": PROMO_LINK}],
+                [{"text": L["gramcity"], "url": app_url}],
                 [{"text": L["home"], "callback_data": "back_to_menu"}],
             ]
         }
@@ -663,7 +664,9 @@ async def broadcast_active_rally(db, campaign: Dict[str, Any]) -> int:
 
     # 3) Build the bot deep-link once (for the "На главную" button)
     bot_username = await _resolve_bot_username(db)
-    bot_home_url = f"https://telegram.me/{bot_username}?start=menu" if bot_username else PROMO_LINK
+    from core.miniapp_links import miniapp_url
+    app_url = await miniapp_url(db)
+    bot_home_url = f"https://telegram.me/{bot_username}?start=menu" if bot_username else app_url
 
     # 4) Iterate over ALL bot subscribers (telegram_mappings)
     subs_cur = db.telegram_mappings.find(
@@ -679,7 +682,7 @@ async def broadcast_active_rally(db, campaign: Dict[str, Any]) -> int:
         lang = _get_lang(sub.get("language"))
         text = _rally_text(campaign, lang)
         is_linked = chat_id in linked_chat_ids
-        reply_markup = _build_rally_keyboard(is_linked, lang, bot_home_url)
+        reply_markup = _build_rally_keyboard(is_linked, lang, bot_home_url, app_url)
         try:
             from telegram_notifications import send_telegram_message
             # Single message with image preview above the text (Bot API 7.0+).
@@ -783,7 +786,9 @@ async def broadcast_rally_reminder(db, campaign: Dict[str, Any],
             linked_chat_ids.add(str(cid))
 
     bot_username = await _resolve_bot_username(db)
-    bot_home_url = f"https://telegram.me/{bot_username}?start=menu" if bot_username else PROMO_LINK
+    from core.miniapp_links import miniapp_url
+    app_url = await miniapp_url(db)
+    bot_home_url = f"https://telegram.me/{bot_username}?start=menu" if bot_username else app_url
 
     # 3) Send reminder to every bot subscriber
     subs = await db.telegram_mappings.find(
@@ -797,7 +802,7 @@ async def broadcast_rally_reminder(db, campaign: Dict[str, Any],
         lang = _get_lang(sub.get("language"))
         text = _reminder_text(campaign, top3, lang, is_final_hour=is_final_hour)
         is_linked = chat_id in linked_chat_ids
-        reply_markup = _build_rally_keyboard(is_linked, lang, bot_home_url)
+        reply_markup = _build_rally_keyboard(is_linked, lang, bot_home_url, app_url)
         try:
             if PROMO_BANNER_URL and len(text) <= 1024:
                 ok = await send_telegram_photo(
@@ -995,7 +1000,9 @@ async def broadcast_rally_daily(db, campaign: Dict[str, Any]) -> int:
             linked_chat_ids.add(str(cid))
 
     bot_username = await _resolve_bot_username(db)
-    bot_home_url = f"https://telegram.me/{bot_username}?start=menu" if bot_username else PROMO_LINK
+    from core.miniapp_links import miniapp_url
+    app_url = await miniapp_url(db)
+    bot_home_url = f"https://telegram.me/{bot_username}?start=menu" if bot_username else app_url
 
     subs = await db.telegram_mappings.find(
         {}, {"_id": 0, "chat_id": 1, "language": 1},
@@ -1008,7 +1015,7 @@ async def broadcast_rally_daily(db, campaign: Dict[str, Any]) -> int:
         lang = _get_lang(sub.get("language"))
         text = _reminder_text(campaign, top3, lang, is_final_hour=False, header="none")
         is_linked = chat_id in linked_chat_ids
-        reply_markup = _build_rally_keyboard(is_linked, lang, bot_home_url)
+        reply_markup = _build_rally_keyboard(is_linked, lang, bot_home_url, app_url)
         try:
             if PROMO_BANNER_URL and len(text) <= 1024:
                 ok = await send_telegram_photo(

@@ -90,13 +90,7 @@ UPGRADE_BUTTON = {
 async def _upgrade_button(db, lang: str, cost_ton: float):
     """Inline Telegram button that opens the app on the upgrade offer.
     en/ru by hand; other languages via LibreTranslate (cached), else English."""
-    try:
-        from core.notify import resolve_miniapp_url
-        url = await resolve_miniapp_url(db)
-    except Exception:
-        url = None
-    if not url:
-        return None
+    from core.miniapp_links import miniapp_url
     tpl = UPGRADE_BUTTON.get(lang)
     if not tpl:
         tpl = UPGRADE_BUTTON["en"]
@@ -110,8 +104,7 @@ async def _upgrade_button(db, lang: str, cost_ton: float):
                 tpl = UPGRADE_BUTTON["en"]
         except Exception:
             pass
-    sep = "&" if "?" in url else "?"
-    return {"inline_keyboard": [[{"text": tpl.format(cost=cost_ton), "url": f"{url}{sep}startapp=my_businesses"}]]}
+    return {"inline_keyboard": [[{"text": tpl.format(cost=cost_ton), "url": await miniapp_url(db, "businesses")}]]}
 
 
 async def process_zero_lease(db) -> dict:

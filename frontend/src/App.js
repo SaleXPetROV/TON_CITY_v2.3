@@ -22,6 +22,7 @@ const TonIslandPage = lazy(() => import("@/pages/TonIslandPage"));
 const DashboardPage = lazy(() => import("@/pages/DashboardPage"));
 const AdminPage = lazy(() => import("@/pages/AdminPage"));
 import { ADMIN_PATH } from "@/lib/adminPath";
+import { isPageStart, startPagePath, startParam } from "@/lib/startPages";
 const IncomeTablePage = lazy(() => import("@/pages/IncomeTablePage"));
 const TradingPage = lazy(() => import("@/pages/TradingPageNew"));
 const SorterGamePage = lazy(() => import("@/pages/SorterGamePage"));   // the first mini-game (promotion)
@@ -454,23 +455,6 @@ function RequireAuth({ user, authResolving, children }) {
  *  Telegram start parameter is captured into localStorage before the router mounts, so it is not lost. A direct link
  *  to another page (admin, analytics, a game, …) is kept. */
 const ENTRY_PAGES = new Set(['/', '/ton-island', '/island', '/maps', '/map', '/game', '/dashboard']);
-// Bot buttons open the Mini App on a page: t.me/<bot>/<app>?startapp=go-<name> (Telegram start parameters allow only
-// letters, digits, _ and -, so the page is a short name). Anything else in startapp is a referral code.
-const START_PAGES = {
-  'go-purchases': '/trading?tab=operations&sub=purchases',
-  'go-supplies': '/trading?tab=operations&sub=supplies',
-  // free-lease reports (backend/lease_report.py)
-  'go-sale': '/ton-island?sale=1',
-  'go-map': '/ton-island',
-  'go-businesses': '/my-businesses',
-};
-function startPagePath() {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const sp = window.Telegram?.WebApp?.initDataUnsafe?.start_param || params.get('tgWebAppStartParam') || params.get('startapp');
-    return START_PAGES[String(sp || '').trim()] || null;
-  } catch (_) { return null; }
-}
 function BootToBusinesses({ user }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -569,10 +553,8 @@ function App() {
       // Telegram passes to the app as initDataUnsafe.start_param (also mirrored
       // to the ?tgWebAppStartParam= query on web launches).
       if (!ref || !ref.trim()) {
-        const tgStart = window.Telegram?.WebApp?.initDataUnsafe?.start_param
-          || params.get('tgWebAppStartParam')
-          || params.get('startapp');
-        if (tgStart && String(tgStart).trim() && !String(tgStart).trim().startsWith('go-')) ref = String(tgStart).trim();
+        const tgStart = startParam();
+        if (tgStart && !isPageStart(tgStart)) ref = tgStart;
       }
       if (ref && ref.trim()) {
         ref = ref.trim();

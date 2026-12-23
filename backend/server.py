@@ -14506,8 +14506,11 @@ async def get_telegram_bot_config(admin: User = Depends(get_admin_user)):
     """Get telegram bot configuration"""
     settings = await db.game_settings.find_one({"type": "telegram_settings"}, {"_id": 0})
     admin_settings = await db.admin_settings.find_one({"type": "telegram_bot"}, {"_id": 0})
+    from core.miniapp_links import app_base
     
     return {
+        # False — the bot has no Mini App at all: its buttons open the website until the link below is set
+        "miniapp_ready": bool(await app_base(db)),
         "bot_configured": bool(settings and settings.get("bot_token")),
         "webhook_url": settings.get("webhook_url") if settings else None,
         "admin_telegram_id": admin_settings.get("admin_telegram_id") if admin_settings else None,
@@ -14528,6 +14531,7 @@ class TelegramMiniAppLinkRequest(BaseModel):
 @admin_router.post("/settings/telegram-miniapp-link")
 async def set_telegram_miniapp_link(data: TelegramMiniAppLinkRequest, admin: User = Depends(get_admin_user)):
     """The Telegram Mini App link referral links open (https://t.me/<bot>/<app>). Empty = the bot's Main Mini App."""
+    from core.miniapp_links import app_base, invalidate as invalidate_app
     from core.ref_links import _norm_tme, miniapp_base, invalidate
     raw = (data.miniapp_link or "").strip()
     url = _norm_tme(raw) if raw else ""
@@ -14539,8 +14543,9 @@ async def set_telegram_miniapp_link(data: TelegramMiniAppLinkRequest, admin: Use
         upsert=True,
     )
     invalidate()
+    invalidate_app()
     base = await miniapp_base(db)
-    return {"status": "ok", "miniapp_link": url, "example": f"{base}{'&' if '?' in base else '?'}startapp=<id игрока>" if base else ""}
+    return {"status": "ok", "miniapp_link": url, "miniapp_ready": bool(await app_base(db)), "example": f"{base}{'&' if '?' in base else '?'}startapp=<id игрока>" if base else ""}
 
 
 class TelegramAppUrlRequest(BaseModel):
@@ -17537,7 +17542,7 @@ async def startup_event():
                         except Exception as _we:
                             logger.warning(f"Willy GRAM night failed: {_we}")
                     async def _multi_ip_report():
-                        # the daily file «мульти-аккаунты по IP» to the admins' Telegram, at the time set in the admin
+                        # the daily file «Мульти-аккаунты» to the admins' Telegram, at the time set in the admin
                         try:
                             import ip_watch as _ipw
                             _r = await _ipw.send_scheduled(db)

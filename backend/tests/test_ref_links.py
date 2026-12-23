@@ -27,11 +27,11 @@ def test_ref_links():
                                               {"$set": {"miniapp_link": "https://t.me/TestCityBot/play", "app_url": "https://gramcity.games"}}, upsert=True)
             rl.invalidate()
             assert await rl.referral_link(db, "u-1") == "https://t.me/TestCityBot/play?startapp=u-1"
-            # no Mini App link → the bot's Main Mini App
+            # no Mini App link → the bot itself: `start` always reaches it, `startapp` needs a Main Mini App
             await db.game_settings.update_one({"type": "telegram_settings"}, {"$set": {"miniapp_link": ""}})
             await db.admin_settings.update_one({"type": "telegram_bot"}, {"$set": {"bot_username": "@TestCityBot"}}, upsert=True)
             rl.invalidate()
-            assert await rl.referral_link(db, "u-2") == "https://t.me/TestCityBot?startapp=u-2"
+            assert await rl.referral_link(db, "u-2") == "https://t.me/TestCityBot?start=u-2"
             # «URL открытия приложения» that is already a t.me Mini App link is reused
             await db.game_settings.update_one({"type": "telegram_settings"}, {"$set": {"app_url": "https://t.me/TestCityBot/game"}})
             assert await rl.referral_link(db, "u-3") == "https://t.me/TestCityBot/game?startapp=u-3"

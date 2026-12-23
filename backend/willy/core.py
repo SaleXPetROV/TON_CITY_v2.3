@@ -52,8 +52,8 @@ _hooks: Dict[str, Any] = {}
 
 
 def init(db, **hooks) -> None:
-    """hooks: ws_manager, notify_telegram(user_doc, text, reply_markup=None), agent_panel_url, agent_panel_markup,
-    public_url() — given by support_handler so this module does not import it back."""
+    """hooks: ws_manager, notify_telegram(user_doc, text, reply_markup=None), agent_panel_url, agent_panel_markup
+    — given by support_handler so this module does not import it back."""
     global _db
     _db = db
     _hooks.update(hooks)
@@ -444,16 +444,12 @@ async def _to_telegram(db, user: Dict[str, Any], msg: Dict[str, Any]) -> None:
     for i, o in enumerate(w.get("options") or [], 1):
         lines.append(f"{i}. {_h.escape(o['title'])}")
     kb = []
-    base = ""
-    try:
-        base = await _hooks["public_url"]() if _hooks.get("public_url") else ""
-    except Exception:
-        base = ""
+    from core.miniapp_links import miniapp_url
     if w.get("kind") == "offer":
         kb.append([{"text": _p("human_btn", lang), "callback_data": "support_human"}])
     for b in w.get("buttons") or []:
-        if b.get("kind") == "wiki" and base:
-            kb.append([{"text": f"{b.get('icon', '📖')} {b.get('title', '')}"[:60], "url": f"{base}/wiki/{b['slug']}?lang={lang}"}])
+        if b.get("kind") == "wiki":
+            kb.append([{"text": f"{b.get('icon', '📖')} {b.get('title', '')}"[:60], "url": await miniapp_url(db, f"wiki-{b['slug']}")}])
     if w.get("kind") in ("answer", "clarify"):
         lines += ["", "<i>" + _h.escape(_p("tg_footer", lang)) + "</i>"]
     try:

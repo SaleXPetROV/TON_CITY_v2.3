@@ -28,6 +28,13 @@ def _get_bot_token() -> str:
     return os.environ.get("TELEGRAM_BOT_TOKEN", "") or TELEGRAM_BOT_TOKEN
 
 
+async def _for_player(chat_id: str, text: str, reply_markup: Optional[dict]):
+    """Links to our own site → the Mini App (core/miniapp_links.py)."""
+    from core.database import db
+    from core.miniapp_links import player_message
+    return await player_message(db, chat_id, text, reply_markup)
+
+
 async def send_telegram_message(chat_id: str, text: str, parse_mode: str = "HTML",
                                 reply_markup: Optional[dict] = None,
                                 preview_url: Optional[str] = None) -> bool:
@@ -44,6 +51,7 @@ async def send_telegram_message(chat_id: str, text: str, parse_mode: str = "HTML
     if not bot_token or not chat_id:
         logger.warning("Telegram bot token or chat_id not configured")
         return False
+    text, reply_markup = await _for_player(chat_id, text, reply_markup)
 
     try:
         async with httpx.AsyncClient() as client:
@@ -101,6 +109,7 @@ async def send_telegram_photo(chat_id: str, photo_url: str, caption: str = "",
     if not bot_token or not chat_id:
         logger.warning("Telegram bot token or chat_id not configured")
         return False
+    caption, reply_markup = await _for_player(chat_id, caption, reply_markup)
     try:
         async with httpx.AsyncClient() as client:
             payload = {
