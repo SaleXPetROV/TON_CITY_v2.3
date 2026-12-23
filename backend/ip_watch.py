@@ -8,7 +8,8 @@ the anti-fraud events; only the admin report decrypts it.
   touch(db, user_doc)    — called from get_current_user: records the pair
   groups(db, …)          — IPs used by 2+ accounts in the last N days (ignored IPs left out)
   csv_report(groups)     — the file: group, IP, account id, nickname, blocked, last seen
-  send_scheduled(db)     — the daily file to the admins' Telegram at the time set in the admin (scheduler, every 5 min)
+  send_scheduled(db)     — the daily file to the admins' Telegram at the time set in the admin (scheduler, every 5 min):
+                           the groups of the admin page (multi_accounts.py), not the raw list of shared IPs
 
 Admin (Russian): Мульти-аккаунты → «Общий IP» — groups, block selected, «не мульти» (ignore an IP: office, mobile
 operator), export, and the report settings (time, time zone, period, recipients, «Отправить сейчас»).
@@ -332,12 +333,10 @@ async def recipients(db, s: Dict[str, Any]) -> List[str]:
 
 
 async def send_report(db, s: Optional[Dict[str, Any]] = None, *, reason: str = "по расписанию") -> Dict[str, Any]:
+    """ONE file with the groups of the admin page «Мульти-аккаунты» (multi_accounts.py): the same accounts, risk and
+    numbers. A shared IP alone links nobody there, so it is not reported either."""
+    import multi_accounts as _ma
     s = s or await get_settings(db)
-    data = await groups(db, days=s["days"], min_users=s["min_users"])
-    if s.get("only_new"):
-        seen = (await db.admin_settings.find_one({"type": SETTINGS_TYPE}, {"_id": 0, "reported": 1}) or {}).get("reported") or []
-        seen = set(seen)
-        data["groups"] = [g for g in data["groups"] if g["ip_bidx"] not in seen]
     to = await recipients(db, s)
     if not to:
         return {"ok": False, "reason": "Нет получателей: укажите Telegram ID или привяжите Telegram к аккаунту администратора"}
@@ -348,44 +347,35 @@ async def send_report(db, s: Optional[Dict[str, Any]] = None, *, reason: str = "
         bot = None
     if not bot:
         return {"ok": False, "reason": "Telegram-бот не настроен"}
+    _ma.invalidate(s["days"])
+    live = [g for g in _ma.live_groups(await _ma.build(db, s["days"])) if g["count"] >= s["min_users"]]
+    if s.get("only_new"):
+        doc = await db.admin_settings.find_one({"type": SETTINGS_TYPE}, {"_id": 0, "reported_groups": 1}) or {}
+        seen = [set(x) for x in doc.get("reported_groups") or []]
+        # the accounts, not the group key: a group that only got smaller is not a new one
+        live = [g for g in live if not any({a["id"] for a in g["accounts"]} <= x for x in seen)]
     from zoneinfo import ZoneInfo
     now = datetime.now(ZoneInfo(s["tz"]))
-    accounts = {u["id"] for g in data["groups"] for u in g["users"]}
-    caption = (f"🕵️ <b>Мульти-аккаунты по IP</b> · {now.strftime('%d.%m.%Y %H:%M')} ({reason})\n"
-               f"За {s['days']} дн.: {len(data['groups'])} IP, {len(accounts)} аккаунтов"
-               + (" (только новые)" if s.get("only_new") else "") + ".\nСписок — в файле (id, ник, IP).")
-    fname = f"multi_accounts_{now.strftime('%Y-%m-%d_%H%M')}.csv"
-    content = csv_report(data, s["tz"])
+    t = _ma.totals(live)
+    caption = (f"🕵️ <b>Мульти-аккаунты</b> · {now.strftime('%d.%m.%Y %H:%M')} ({reason})\n"
+               f"За {s['days']} дн.{' (только новые)' if s.get('only_new') else ''}: групп — <b>{t['groups']}</b>, "
+               f"высокий риск — <b>{t['high']}</b>\n"
+               f"Аккаунтов — <b>{t['accounts']}</b>, заблокировано — <b>{t['blocked']}</b>, "
+               f"пригласили сами себя — <b>{t['self_referrals']}</b>\n"
+               "Те же группы, что в админке → «Мульти-аккаунты». Список — в файле.")
+    fname = f"multi_groups_{now.strftime('%Y-%m-%d_%H%M')}.csv"
+    content = _ma.csv_report({"groups": live}, s["tz"])
     sent = 0
     for chat in to:
         try:
             if await bot.send_document(chat, content, filename=fname, caption=caption, content_type="text/csv; charset=utf-8"):
                 sent += 1
         except Exception as e:  # noqa: BLE001
-            logger.warning(f"multi-ip report to {chat}: {e}")
+            logger.warning(f"multi-account report to {chat}: {e}")
     if sent and s.get("only_new"):
         await db.admin_settings.update_one({"type": SETTINGS_TYPE},
-                                           {"$addToSet": {"reported": {"$each": [g["ip_bidx"] for g in data["groups"]]}}})
-    # the same report by device (device_watch.py): a second file
-    dev_groups = 0
-    try:
-        import device_watch as _dw
-        dd = await _dw.groups(db, days=s["days"], min_users=s["min_users"])
-        dev_groups = len(dd["groups"])
-        if dev_groups:
-            dacc = {u["id"] for g in dd["groups"] for u in g["users"]}
-            dcap = (f"📱 <b>Мульти-аккаунты по устройству</b> · {now.strftime('%d.%m.%Y %H:%M')}\n"
-                    f"За {s['days']} дн.: {dev_groups} устройств, {len(dacc)} аккаунтов.")
-            for chat in to:
-                try:
-                    await bot.send_document(chat, _dw.csv_report(dd, s["tz"]), filename=f"multi_devices_{now.strftime('%Y-%m-%d_%H%M')}.csv",
-                                            caption=dcap, content_type="text/csv; charset=utf-8")
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"multi-device report to {chat}: {e}")
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"multi-device report: {e}")
-    out = {"ok": sent > 0, "sent": sent, "recipients": len(to), "groups": len(data["groups"]), "accounts": len(accounts),
-           "device_groups": dev_groups}
+                                           {"$addToSet": {"reported_groups": {"$each": [sorted(a["id"] for a in g["accounts"]) for g in live]}}})
+    out = {"ok": sent > 0, "sent": sent, "recipients": len(to), **t}
     if not sent:
         out["reason"] = "Telegram не принял файл: получатель должен хотя бы раз написать боту /start, проверьте Telegram ID"
     return out

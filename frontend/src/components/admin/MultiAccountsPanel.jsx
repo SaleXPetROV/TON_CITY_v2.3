@@ -52,7 +52,7 @@ function ReportSettings({ initial, h }) {
   return (
     <div data-testid="ma-report-settings">
       <h4 className="text-sm font-bold text-white flex items-center gap-2 mb-1"><Clock className="w-4 h-4 text-cyan-300" /> Отчёт файлом в Telegram</h4>
-      <p className="text-xs text-text-muted mb-3">Каждый день в указанное время бот присылает CSV по общим IP и общим устройствам (Excel, Google Таблицы).</p>
+      <p className="text-xs text-text-muted mb-3">Каждый день в указанное время бот присылает один CSV с теми же группами, что на этой странице (Excel, Google Таблицы).</p>
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex items-center gap-2 text-sm text-white/85"><input type="checkbox" checked={!!cfg.enabled} onChange={(e) => setCfg({ ...cfg, enabled: e.target.checked })} data-testid="ma-report-enabled" /> Присылать каждый день</label>
         <label className="text-xs text-white/60 flex flex-col gap-1">Время<input type="time" className={inp} value={cfg.time} onChange={(e) => setCfg({ ...cfg, time: e.target.value })} /></label>

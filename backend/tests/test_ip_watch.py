@@ -11,6 +11,7 @@ import pytest  # noqa: E402
 from mongomock_motor import AsyncMongoMockClient  # noqa: E402
 
 import ip_watch  # noqa: E402
+import multi_accounts as ma  # noqa: E402
 from core import pii  # noqa: E402
 
 
@@ -123,7 +124,7 @@ class _Bot:
         self.sent = []
 
     async def send_document(self, chat, content, filename="", caption="", content_type=""):
-        self.sent.append((chat, filename, content))
+        self.sent.append((chat, filename, content, caption))
         return True
 
 
@@ -134,6 +135,10 @@ def test_scheduled_sends_once_a_day(monkeypatch):
 
     async def go():
         db = await _db_with_rows()
+        # u1 + u2 also share one device → a group; u3 has only the shared IPs → not in the report, as in the admin
+        seen = datetime.now(timezone.utc)
+        await db.user_devices.insert_many([{"dev": "D1", "kind": "id", "user_id": u, "first_seen": seen, "last_seen": seen}
+                                           for u in ("u1", "u2")])
         from zoneinfo import ZoneInfo
         now = datetime.now(ZoneInfo("Europe/Moscow"))
         # not enabled → nothing
@@ -148,18 +153,35 @@ def test_scheduled_sends_once_a_day(monkeypatch):
         if earlier.date() == now.date():
             await ip_watch.save_settings(db, {"enabled": True, "time": earlier.strftime("%H:%M"), "chat_ids": "123456"})
             r = await ip_watch.send_scheduled(db)
-            assert r and r["ok"] and r["groups"] == 2 and r["accounts"] == 3
-            assert bot.sent[0][0] == "123456" and bot.sent[0][1].endswith(".csv")
-            assert "77.88.55.60" in bot.sent[0][2].decode("utf-8")
+            assert r and r["ok"] and r["groups"] == 1 and r["accounts"] == 2
+            chat, fname, content, caption = bot.sent[0]
+            assert chat == "123456" and fname.startswith("multi_groups_") and fname.endswith(".csv")
+            text = content.decode("utf-8")
+            assert "alpha" in text and "beta" in text and "gamma" not in text
+            # the numbers of the admin page, one file
+            t = ma.totals(ma.live_groups(await ma.build(db, 30)))
+            assert t == {"groups": 1, "high": 1, "accounts": 2, "blocked": 1, "self_referrals": 0}
+            assert "групп — <b>1</b>" in caption and "заблокировано — <b>1</b>" in caption
             assert await ip_watch.send_scheduled(db) is None
             assert len(bot.sent) == 1
             st = await ip_watch.get_settings(db)
             assert st["last_result"]["ok"] and st["last_sent_date"] == now.date().isoformat()
-        # only_new: IPs already reported are skipped next time
+        # only_new: groups already reported are skipped next time
         await ip_watch.save_settings(db, {"only_new": True})
         r1 = await ip_watch.send_report(db, reason="вручную")
         r2 = await ip_watch.send_report(db, reason="вручную")
-        assert r1["groups"] == 2 and r2["groups"] == 0
+        assert r1["groups"] == 1 and r2["groups"] == 0
+        # a reported group that got smaller is not new; one that grew is
+        t = ip_watch.SETTINGS_TYPE
+        await db.admin_settings.update_one({"type": t}, {"$set": {"reported_groups": [["u1", "u2", "u9"]]}})
+        assert (await ip_watch.send_report(db, reason="вручную"))["groups"] == 0
+        await db.admin_settings.update_one({"type": t}, {"$set": {"reported_groups": [["u1", "u9"]]}})
+        assert (await ip_watch.send_report(db, reason="вручную"))["groups"] == 1
+        # «не мульти» leaves the report like it leaves the page
+        await ip_watch.save_settings(db, {"only_new": False})
+        await db.multi_account_reviews.insert_one({"key": ma.group_key(["u1", "u2"]), "user_ids": ["u1", "u2"],
+                                                   "decision": "not_multi"})
+        assert (await ip_watch.send_report(db, reason="вручную"))["groups"] == 0
     run(go())
 
 

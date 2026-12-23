@@ -231,6 +231,19 @@ async def _build(db, days: int) -> Dict[str, Any]:
     return {"days": days, "groups": groups, "by_user": {a["id"]: g for g in groups for a in g["accounts"]}}
 
 
+def live_groups(data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What the admin has to look at: every group but the ones marked «не мульти»."""
+    return [g for g in data["groups"] if g["review"] != "not_multi"]
+
+
+def totals(groups: List[Dict[str, Any]]) -> Dict[str, int]:
+    """The numbers over the list of the admin page — the daily Telegram report shows the same ones."""
+    return {"groups": len(groups), "high": sum(1 for g in groups if g["level"] == "high"),
+            "accounts": len({a["id"] for g in groups for a in g["accounts"]}),
+            "blocked": len({a["id"] for g in groups for a in g["accounts"] if a["blocked"]}),
+            "self_referrals": sum(g["self_referrals"] for g in groups)}
+
+
 def invalidate(days: Optional[int] = None) -> None:
     ttl_cache.invalidate(_CACHE if days is None else f"{_CACHE}{days}:")
 
@@ -314,7 +327,6 @@ def create_multi_accounts_router(db, admin_dependency) -> APIRouter:
                   and (not ql or any(ql in (a["username"] or "").lower() or ql in a["id"].lower()
                                      or ql in (a["telegram_username"] or "").lower() for a in g["accounts"])
                        or any(ql in (e["label"] or "").lower() for e in g["evidence"]))]
-        live = [g for g in data["groups"] if g["review"] != "not_multi"]
         (held, ign_ips, ign_devs, settings, report, passed, failed, events, failed_list) = await asyncio.gather(
             db.transactions.find({"status": "pending", "auto_hold": {"$exists": True}},
                                  {"_id": 0, "id": 1, "user_id": 1, "user_username": 1, "net_amount": 1,
@@ -333,10 +345,7 @@ def create_multi_accounts_router(db, admin_dependency) -> APIRouter:
         return {
             "hidden_marks": hidden,
             "days": days, "groups": groups[:300],
-            "totals": {"groups": len(live), "high": sum(1 for g in live if g["level"] == "high"),
-                       "accounts": len({a["id"] for g in live for a in g["accounts"]}),
-                       "blocked": len({a["id"] for g in live for a in g["accounts"] if a["blocked"]}),
-                       "self_referrals": sum(g["self_referrals"] for g in live),
+            "totals": {**totals(live_groups(data)),
                        "reviewed": sum(1 for g in data["groups"] if g["review"]), "held": len(held)},
             "held": held, "settings": settings, "report": report,
             "turnstile": {"enabled": antifraud.turnstile_enabled(), "passed": passed, "failed": failed,
