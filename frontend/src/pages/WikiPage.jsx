@@ -53,7 +53,7 @@ function SearchBox({ T, initial, onSearch }) {
   );
 }
 
-// the guide since 17 Nov 2026: the 9 steps «как заработать» (src/guide/EarnIntro.jsx) and «Пройти гид заново»
+// the guide since 17 Nov 2026: the 4 steps «Как играть и зарабатывать» (src/guide/EarnIntro.jsx) and «Пройти гид заново»
 function GuideRoute({ T, lang }) {
   const E = useUiText('earn', lang, EARN);
   if (!localStorage.getItem('token')) return null;
@@ -67,12 +67,9 @@ function GuideRoute({ T, lang }) {
   return (
     <div className="wk-route" data-testid="wiki-route">
       <div className="wk-route-h"><span>{T('route').toUpperCase()}</span></div>
-      <div className="wk-route-row">
-        <b>{E.head}</b>
+      <b className="wk-route-t">{E.head}</b>
+      <div className="wk-route-btns">
         <button type="button" className="wk-btn" onClick={() => window.dispatchEvent(new Event('gc:earn-open'))} data-testid="wiki-route-go">{E.help_earn}</button>
-      </div>
-      <div className="wk-route-row" style={{ marginTop: 6 }}>
-        <span />
         <button type="button" className="wk-btn ghost" onClick={again} data-testid="wiki-route-again">{T('routeAgain')}</button>
       </div>
     </div>

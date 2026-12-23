@@ -1,7 +1,7 @@
 /**
  * The guide since 17 Nov 2026 (owner: «уменьши гид до 9 шагов… остальное — что и где находится на каждой странице»):
  *
- *  • EarnIntro — one window of 9 illustrated steps «как заработать», opens by itself the first time (server flag
+ *  • EarnIntro — one window of 4 illustrated steps «Как играть и зарабатывать», opens by itself the first time (server flag
  *    guide.intro_seen_at), again after «Пройти гид заново» or from the «?» of a page (event gc:earn-open)
  *  • page hints — the first time a player opens a page, its main parts are framed one by one with what they are for
  *    (the texts of the old guide steps, guideI18n.js, 9 languages); seen pages: guide.tours_seen; the «?» of a page

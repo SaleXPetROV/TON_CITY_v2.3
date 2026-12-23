@@ -1,13 +1,12 @@
 /**
- * «Как заработать в GRAM City» — the first-entry guide. Owner, 23 Dec 2026: the fewest steps that show how to earn,
+ * «Как играть и зарабатывать в GRAM CITY» — the first-entry guide. Owner, 23 Dec 2026: the fewest steps that show how to earn,
  * so 4: take the free business → run a shift → sell → level 1 (main balance, withdrawable). It opens by itself the
  * first time a player enters the game (and again after «Пройти гид заново», or from the «?» of any page).
- * Nothing is clicked for the player: each step says what to do and offers a button to the right page.
+ * Nothing is clicked for the player and nothing leads away: each step only says what to do; «Далее» / ✕ (owner).
  * Texts: src/i18n/earn.json (the server's LibreTranslate text wins for every language but Russian, backend/ui_i18n.py).
  * Pictures: the game's own business, resource and truck sprites (public/sprites).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { useUiText } from '@/lib/uiI18n';
 import L from '@/i18n/earn.json';
 import './earn.css';
@@ -15,8 +14,6 @@ import './earn.css';
 const SP = '/sprites';
 const f = (s, v) => Object.entries(v || {}).reduce((a, [k, x]) => a.split(`{${k}}`).join(String(x)), String(s || ''));
 
-// step → the page its button opens
-const CTA = { 1: '/ton-island', 2: '/my-businesses', 3: '/trading?tab=spot', 4: '/my-businesses' };
 const N = 4;
 
 /** The picture of a step: the game's own sprites, arranged per step. */
@@ -62,21 +59,19 @@ function Art({ n, T }) {
 
 export default function EarnIntro({ lang, onClose }) {
   const T = useUiText('earn', lang, L);
-  const navigate = useNavigate();
   const [n, setN] = useState(1);
   const touch = useRef(null);
-  const close = useCallback((to) => { onClose(); if (to) navigate(to); }, [onClose, navigate]);
   const go = useCallback((k) => setN((v) => Math.min(N, Math.max(1, v + k))), []);
 
   useEffect(() => {
     const key = (e) => {
       if (e.key === 'ArrowRight') go(1);
       else if (e.key === 'ArrowLeft') go(-1);
-      else if (e.key === 'Escape') close();
+      else if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
-  }, [go, close]);
+  }, [go, onClose]);
   // the pictures of all steps load once, so a step never opens empty
   useEffect(() => {
     ['bio_farm/stage1', 'quartz_mine/stage3', 'chips_factory/stage1', 'chips_factory/stage3']
@@ -86,7 +81,7 @@ export default function EarnIntro({ lang, onClose }) {
   const last = n === N;
   return (
     <div className="ei-root" data-testid="earn-intro">
-      <div className="ei-bg" onClick={() => close()} />
+      <div className="ei-bg" onClick={() => onClose()} />
       <div className="ei-card" role="dialog" aria-modal="true" aria-label={T.head}
         onTouchStart={(e) => { touch.current = e.touches[0].clientX; }}
         onTouchEnd={(e) => {
@@ -97,7 +92,7 @@ export default function EarnIntro({ lang, onClose }) {
         }}>
         <div className="ei-top">
           <span>{T.head}</span>
-          <button type="button" onClick={() => close()} aria-label={T.close} data-testid="earn-close">✕</button>
+          <button type="button" onClick={() => onClose()} aria-label={T.close} data-testid="earn-close">✕</button>
         </div>
         <div className={`ei-stage s${n}`} key={n}>
           <span className="ei-num" aria-hidden="true">{n}</span>
@@ -107,9 +102,6 @@ export default function EarnIntro({ lang, onClose }) {
           <div className="ei-step">{f(T.step, { n, t: N })}</div>
           <h2 className="ei-title" data-testid="earn-title">{T[`t${n}`]}</h2>
           <p className="ei-text">{T[`x${n}`]}</p>
-          {CTA[n] && (
-            <button type="button" className="ei-cta" onClick={() => close(CTA[n])} data-testid={`earn-cta-${n}`}>{T[`c${n}`]}</button>
-          )}
         </div>
         <div className="ei-foot">
           <div className="ei-dots" role="tablist">
@@ -118,10 +110,9 @@ export default function EarnIntro({ lang, onClose }) {
                 className={i + 1 === n ? 'on' : i + 1 < n ? 'done' : ''} onClick={() => setN(i + 1)} />
             ))}
           </div>
-          <div className="ei-btns">
-            {n > 1 ? <button type="button" className="ei-btn ghost" onClick={() => go(-1)} data-testid="earn-back">{T.back}</button>
-              : <button type="button" className="ei-btn ghost" onClick={() => close()} data-testid="earn-skip">{T.skip}</button>}
-            <button type="button" className="ei-btn" onClick={() => (last ? close() : go(1))} data-testid="earn-next">{last ? T.start : T.next}</button>
+          <div className={`ei-btns ${n > 1 ? '' : 'one'}`}>
+            {n > 1 && <button type="button" className="ei-btn ghost" onClick={() => go(-1)} data-testid="earn-back">{T.back}</button>}
+            <button type="button" className="ei-btn" onClick={() => (last ? onClose() : go(1))} data-testid="earn-next">{last ? T.start : T.next}</button>
           </div>
         </div>
       </div>

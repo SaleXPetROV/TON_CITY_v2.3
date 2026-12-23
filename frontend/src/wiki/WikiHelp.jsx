@@ -30,7 +30,7 @@ export default function WikiHelp({ screen, className = '' }) {
 
   const E = useUiText('earn', lang, EARN);
   const go = (to) => { setOpen(false); navigate(to); };
-  // the guide (src/guide/Guide.jsx): this page's hints again / the 9 steps «как заработать»
+  // the guide (src/guide/Guide.jsx): this page's hints again / the 4 steps «Как играть и зарабатывать»
   const guide = (evt) => { setOpen(false); setTimeout(() => window.dispatchEvent(new Event(evt)), 50); };
   const name = T(`screens.${screen}`);
   return (

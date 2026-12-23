@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List
 
-SEED_REV = 12
+SEED_REV = 13
 
 
 def _ru_list(xs: List[str]) -> str:

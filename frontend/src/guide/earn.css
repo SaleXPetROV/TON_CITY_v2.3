@@ -9,7 +9,7 @@
 @media (min-width:640px){.ei-card{border-radius:22px;border-bottom:1px solid rgba(0,240,255,.28)}}
 .ei-top{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 4px 18px;font-size:13px;font-weight:700;letter-spacing:.02em;color:#8fa3b8}
 .ei-top button{width:32px;height:32px;border-radius:10px;color:#cfd8e3;font-size:16px;background:rgba(255,255,255,.06)}
-.ei-top button:focus-visible,.ei-btn:focus-visible,.ei-cta:focus-visible,.ei-dots button:focus-visible{outline:2px solid #00F0FF;outline-offset:2px}
+.ei-top button:focus-visible,.ei-btn:focus-visible,.ei-dots button:focus-visible{outline:2px solid #00F0FF;outline-offset:2px}
 
 /* the picture */
 .ei-stage{position:relative;height:214px;margin:6px 14px 0;border-radius:18px;display:flex;align-items:center;justify-content:center;overflow:hidden;
@@ -94,13 +94,13 @@
 .ei-step{font-size:13px;font-weight:700;color:#00F0FF;letter-spacing:.02em}
 .ei-title{font:700 20px/1.2 'Unbounded',sans-serif;margin:4px 0 8px;color:#fff}
 .ei-text{font-size:16.5px;line-height:1.38;color:#cdd6e3;margin:0;max-width:60ch}
-.ei-cta{margin-top:12px;padding:8px 14px;border-radius:12px;border:1px solid rgba(0,240,255,.45);color:#7ff6ff;font-weight:700;font-size:15px;background:rgba(0,240,255,.08)}
 .ei-foot{padding:14px 20px 16px;display:flex;flex-direction:column;gap:12px}
 .ei-dots{display:flex;justify-content:center;gap:7px}
 .ei-dots button{width:8px;height:8px;border-radius:4px;background:rgba(255,255,255,.18);transition:width .25s,background .25s;padding:0}
 .ei-dots button.done{background:rgba(0,240,255,.45)}
 .ei-dots button.on{width:22px;background:#00F0FF;box-shadow:0 0 8px rgba(0,240,255,.8)}
 .ei-btns{display:grid;grid-template-columns:1fr 1.6fr;gap:10px}
+.ei-btns.one{grid-template-columns:1fr}
 .ei-btn{height:48px;border-radius:14px;font:700 16px/1 'Unbounded',sans-serif;background:#00F0FF;color:#02161a;box-shadow:0 0 18px rgba(0,240,255,.45)}
 .ei-btn.ghost{background:rgba(255,255,255,.06);color:#cfd8e3;box-shadow:none;font-family:'Rajdhani',sans-serif;font-size:16px}
 @media (max-height:700px){.ei-stage{height:170px}.ei-b{height:120px}.ei-b.big{height:140px}.ei-text{font-size:15.5px}}

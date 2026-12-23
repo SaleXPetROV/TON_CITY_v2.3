@@ -17,6 +17,8 @@
 .wk-route-h small{color:var(--mu);font-weight:600;letter-spacing:0}
 .wk-route-bar{height:5px;border-radius:3px;background:rgba(255,255,255,.08);margin:8px 0 10px;overflow:hidden}
 .wk-route-bar i{display:block;height:100%;background:linear-gradient(90deg,#00F0FF,#00FF94)}
+.wk-route-t{display:block;margin:6px 0 10px;font-size:16.5px;color:#fff;line-height:1.25}
+.wk-route-btns{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
 .wk-route-row{display:flex;align-items:center;gap:12px}
 .wk-route-row b{flex:1;min-width:0;font-size:16.5px;color:#fff;line-height:1.25}
 .wk-route-row small{display:block;color:var(--mu);font-size:13px;font-weight:600}
