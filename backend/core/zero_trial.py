@@ -39,14 +39,18 @@ async def claim(db, user_id, plot, business_type, price, register_listing, *, ow
     bid = str(uuid4())
     now = datetime.now(timezone.utc)
     stamp = now.isoformat()
-    grant_id = wallet.key("zero-trial", user_id)
+    grant_id = wallet.key("zero-trial", user_id)   # an admin's repeat lease gets its own id (below)
     location = {"island_id": "ton_island", "x": plot["x"], "y": plot["y"]}
     expires = compute_expires_at(now)
 
     async def reserve(session):
+        nonlocal grant_id
         user = await db.users.find_one({"id": user_id}, {"_id": 0}, session=session)
         if not await zb.can_stake_zero(db, user, {user_id}, business_type, session=session):
             raise _conflict()
+        admin = zb.is_admin_doc(user)
+        if admin and user.get("zero_trial_claim") is not None:
+            grant_id = wallet.key("zero-trial", user_id, bid)          # a repeat lease: a new receipt
         ids = [v for v in (user_id, user.get("wallet_address"), user.get("email")) if v]
         search = {**location, "archived": {"$ne": True}}
         if owned:
@@ -78,9 +82,10 @@ async def claim(db, user_id, plot, business_type, price, register_listing, *, ow
             business.update(city_island_id="city_v1", city_slot_id=slot, district_id=plot.get("district"),
                             footprint={"w": plot.get("w", 1), "h": plot.get("h", 1)})
         receipt = {"business_id": bid, "plot_id": pid, "grant_id": grant_id, "status": "active", "created_at": stamp}
+        # once per account; the admin: again whenever no lease of theirs is running
+        once = {"zero_trial_claim.status": {"$ne": "active"}} if admin else {"has_graduated_zero": {"$ne": True}, "zero_trial_claim": None}
         taken = await db.users.update_one({
-            "id": user_id, "has_graduated_zero": {"$ne": True}, "zero_trial_claim": None,
-            "tutorial_active": {"$ne": True}, "tutorial_status": {"$ne": "in_progress"},
+            "id": user_id, **once, "tutorial_active": {"$ne": True}, "tutorial_status": {"$ne": "in_progress"},
         }, {"$set": {"zero_trial_claim": receipt}, "$addToSet": {"businesses_owned": bid, "plots_owned": pid}},
             session=session)
         if not taken.modified_count:

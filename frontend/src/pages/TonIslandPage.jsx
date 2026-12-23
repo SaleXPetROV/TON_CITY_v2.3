@@ -995,7 +995,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
       // a player with a level-0 business must upgrade first, others pay the normal price
       const list = data.businesses || [];
       const u = userRef.current || {};
-      const viewer = list.length === 0 ? (u.has_graduated_zero || u.zero_trial_used ? 'level1' : 'newbie')
+      const viewer = list.length === 0 ? (!u.is_admin && (u.has_graduated_zero || u.zero_trial_used) ? 'level1' : 'newbie')
         : list.every((b) => (b.level || 0) === 0) ? 'zero' : 'level1';
       mapStore.dispatch({ type: 'SET_VIEWER', viewer });
     } catch (e) {
@@ -1421,7 +1421,8 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   // top-up from LandPurchaseTopUpModal. Accepts an explicit cell so the flow is
   // resilient to `selectedCell` being reset by re-renders during the top-up.
   // Throws on failure so callers can react.
-  const trialAvailable = myBusinessesList.length === 0 && !user?.has_graduated_zero && !user?.zero_trial_used;
+  // a player gets the free lease once; the admin (testing) whenever they have no businesses
+  const trialAvailable = myBusinessesList.length === 0 && (!!user?.is_admin || (!user?.has_graduated_zero && !user?.zero_trial_used));
   const isFreeCell = (cell) => {
     const type = cell?.pre_business || cell?.business?.type;
     return trialAvailable && !!type && !cell?.is_empty &&

@@ -46,11 +46,29 @@ def is_trial_type(business_type):
     return cfg.get("tier") == 1
 
 
+def is_admin_doc(user_doc) -> bool:
+    """The admin: the is_admin flag, or the wallet set as ADMIN_WALLET (as get_current_user grants it)."""
+    import os
+    flag = (user_doc or {}).get("is_admin")
+    if flag is True or (isinstance(flag, str) and flag.lower() in ("true", "1", "yes")):
+        return True
+    admin_wallet = (os.environ.get("ADMIN_WALLET_ADDRESS") or os.environ.get("ADMIN_WALLET") or "").lower()
+    wallet = ((user_doc or {}).get("wallet_address") or (user_doc or {}).get("wallet_address_raw") or "").lower()
+    return bool(admin_wallet) and wallet == admin_wallet
+
+
+def zero_claim_active(user_doc) -> bool:
+    return ((user_doc or {}).get("zero_trial_claim") or {}).get("status") == "active"
+
+
 async def can_stake_zero(db, user_doc, user_ids, business_type=None, *, session=None) -> bool:
-    """Eligibility is tied to the account, independent of browser or device."""
-    if not user_doc or not user_doc.get("id") or user_doc.get("has_graduated_zero"):
+    """Eligibility is tied to the account, independent of browser or device. A player gets the free lease once;
+    the admin (testing) may take it again whenever no lease of theirs is running, still only without own businesses."""
+    admin = is_admin_doc(user_doc)
+    if not user_doc or not user_doc.get("id") or (user_doc.get("has_graduated_zero") and not admin):
         return False
-    if user_doc.get("zero_trial_claim") is not None or user_doc.get("tutorial_active") or user_doc.get("tutorial_status") == "in_progress":
+    used = zero_claim_active(user_doc) if admin else user_doc.get("zero_trial_claim") is not None
+    if used or user_doc.get("tutorial_active") or user_doc.get("tutorial_status") == "in_progress":
         return False
     if business_type is not None and not is_trial_type(business_type):
         return False
@@ -61,6 +79,8 @@ async def can_stake_zero(db, user_doc, user_ids, business_type=None, *, session=
         "is_trial": {"$ne": True}, "tutorial": {"$ne": True},
     }, {"_id": 1}, session=session):
         return False
+    if admin:
+        return True
     # The old app deleted expired businesses. Its zero-cost receipt is still
     # evidence of the original grant even if no user-side marker was recorded.
     previous = await db.transactions.find_one({
@@ -192,15 +212,13 @@ async def grant_zero_consumption(db, user_id, business_type, business_id=None, *
     (owner's rule: a level-0 business works like a level-1 one — it produces into the warehouse; what the player
     sells is paid in bonus, taken back when the lease ends). `zero_trial` on the business marks the grant."""
     from business_config import get_consumption_breakdown, RESOURCE_TYPES
-    from core import wallet
     if not business_id or not user_id or not is_trial_type(business_type):
         return {}
-    grant_id = wallet.key("zero-trial", user_id)
     reserved = await db.users.find_one({
-        "id": user_id, "zero_trial_claim.grant_id": grant_id, "zero_trial_claim.business_id": business_id,
-        "zero_trial_claim.status": "active",
-    }, {"_id": 1}, session=session)
-    if not reserved:
+        "id": user_id, "zero_trial_claim.business_id": business_id, "zero_trial_claim.status": "active",
+    }, {"_id": 0, "zero_trial_claim.grant_id": 1}, session=session)
+    grant_id = ((reserved or {}).get("zero_trial_claim") or {}).get("grant_id")   # an admin's repeat lease has its own
+    if not grant_id:
         return {}
     inputs = {res: amount for res, amount in get_consumption_breakdown(business_type, 1).items()
               if res in RESOURCE_TYPES and amount > 0}

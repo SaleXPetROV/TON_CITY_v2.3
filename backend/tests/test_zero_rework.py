@@ -134,6 +134,8 @@ async def test_trial_once_private_batch_and_expiry(lab, monkeypatch, owned):
     monkeypatch.setattr(bt, "_get_shared_db", lambda: db)
     monkeypatch.setattr(bt, "TELEGRAM_ENABLED", False)
     monkeypatch.setattr("smart_notify.send_bg", lambda *args, **kwargs: None)
+    await db.users.update_one({"id": UID}, {"$set": {"is_admin": False}})   # a player: the lease is once per account
+    monkeypatch.setattr("presale_gate.presale_allows", _open_presale)       # (an admin bypasses the presale)
     path = BUILD if owned else TRIAL
     data = {"business_type": "helios", "purchase_mode": "trial"}
     res = await api.post(path, json=data)
@@ -170,6 +172,33 @@ async def test_trial_once_private_batch_and_expiry(lab, monkeypatch, owned):
     assert (await player(db))["bonus_balance"] == 3
     assert (await db.plots.find_one({"id": "mine"}))["is_empty"]
     assert (await api.post("/api/island/buy/4/1?purchase_mode=trial")).status_code == 409
+
+
+async def test_admin_takes_the_free_lease_again(lab, monkeypatch):
+    """The owner's rule: no limit on how many times the admin leases (one lease running at a time)."""
+    db, api = lab
+    monkeypatch.setattr("smart_notify.send_bg", lambda *args, **kwargs: None)
+    for round_ in (1, 2):
+        res = await api.post(TRIAL)
+        assert res.status_code == 200, res.text
+        assert (await api.post("/api/island/buy/4/1?purchase_mode=trial")).status_code in (409, 423)   # one at a time
+        b = await db.businesses.find_one({"owner": UID})
+        assert b["zero_trial"]["initial_inputs"] == bc.get_consumption_breakdown(b["business_type"], 1)   # a new kit
+        b["expires_at"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        await db.businesses.update_one({"id": b["id"]}, {"$set": {"expires_at": b["expires_at"]}})
+        await lease._expire_zero_business(db, b)
+        assert not await db.businesses.count_documents({})
+    assert await db.transactions.count_documents({"type": "zero_trial"}) == 2     # each lease has its own receipt
+    claim = (await player(db))["zero_trial_claim"]
+    assert claim["status"] != "active"
+    # a player with the same history gets nothing more
+    await db.users.update_one({"id": UID}, {"$set": {"is_admin": False}})
+    monkeypatch.setattr("presale_gate.presale_allows", _open_presale)
+    assert (await api.post(TRIAL)).status_code == 409
+
+
+async def _open_presale(*args, **kwargs):
+    return True, ""
 
 
 async def test_concurrent_trial_one_grant(lab):
