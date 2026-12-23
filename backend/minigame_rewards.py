@@ -485,10 +485,21 @@ async def auto_open(db, uid: str, uc: Dict, notify: Optional[str] = "full") -> D
     return uc
 
 
+async def openable_sources(db) -> Dict[str, Any]:
+    """Which closed chests may be opened now (a Mongo filter by `source`). Games switched off in the admin → only the
+    chests given by the admin; games on but «a chest for a good game» off → not the game chests. The others stay closed."""
+    import games_hub
+    import minigames as mg
+    if not await games_hub.games_on(db):
+        return {"source": "admin"}
+    return {} if games_hub.chests_on(await mg.get_config(db)) else {"source": {"$ne": "game"}}
+
+
 async def open_waiting_containers(db, limit: int = 300) -> Dict[str, int]:
-    """Background job: open every chest still closed (no room before; chests from older versions)."""
+    """Background job: open the chests still closed (no room before; chests from older versions). A chest of a game
+    that is switched off is not opened: a player must not get a reward «from nowhere» (owner, 23 Dec 2026)."""
     done = waiting = 0
-    for uc in await _all(db, "mg_user_containers", {"status": "unopened"}, sort=[("awarded_at", 1)], limit=limit):
+    for uc in await _all(db, "mg_user_containers", {"status": "unopened", **await openable_sources(db)}, sort=[("awarded_at", 1)], limit=limit):
         r = await auto_open(db, uc["user_id"], uc, "full")
         if r.get("status") == "opened":
             done += 1

@@ -92,6 +92,10 @@ def create_minigame_rewards_router(db, get_current_user, get_current_admin, get_
         return await _containers(current_user.id)
 
     async def _open(cid, uid):
+        mine = {"id": cid, "user_id": uid}
+        if await db.mg_user_containers.find_one(mine) and \
+                not await db.mg_user_containers.find_one({**mine, **await mr.openable_sources(db)}):
+            raise HTTPException(status_code=409, detail="games_off")
         try:
             return await mr.open_container(db, uid, cid)
         except mr.NoSpace as e:

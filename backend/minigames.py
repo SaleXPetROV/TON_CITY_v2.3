@@ -383,7 +383,7 @@ def create_minigames_router(db, get_current_user, get_current_admin, get_optiona
         # the player left in the middle of the game (the app sent the finish while closing): what was won is
         # opened anyway and they get a notification in Telegram too; otherwise the app shows the opening itself
         notify = "full" if body.get("background") else "app"
-        new = await mr.check_thresholds(db, uid, bid if active else "", cpoints, best, notify=notify)
+        new = await mr.check_thresholds(db, uid, bid, cpoints, best, notify=notify) if active else []
         chests = games_hub.chests_on(cfg)                     # the chest of a good game: the switch of all games
         chest = await mr.game_chest(db, uid, s["id"], st, cfg, notify=notify) if (active and not reason and chests) else \
             {"given": False, "reason": "rejected" if reason else ("inactive" if not active else "chests_off"),

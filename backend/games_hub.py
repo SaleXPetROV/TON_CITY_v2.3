@@ -277,6 +277,11 @@ async def chest_after_ads(db, rw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     ch = rw.get("chest") or {}
     if ch.get("state") != "pending" or rw.get("preview"):
         return None
+    import minigames as mg
+    if not (await games_on(db) and chests_on(await mg.get_config(db))):
+        off = {"state": "none", "game": ch.get("game"), "reason": "chests_off"}      # switched off since that game
+        res = await db.arcade_rewards.update_one({"id": rw["id"], "chest.state": "pending"}, {"$set": {"chest": off}})
+        return off if res.modified_count else None
     res = await db.arcade_rewards.update_one({"id": rw["id"], "chest.state": "pending"}, {"$set": {"chest.state": "giving"}})
     if not res.modified_count:
         return None

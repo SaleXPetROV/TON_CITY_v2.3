@@ -78,12 +78,54 @@ def test_game_chest_in_app_only_and_returned_for_the_opening(monkeypatch):
     assert rec.opened and rec.opened[0][3] is False             # the app shows it: no Telegram message
 
 
+async def switches(db, games: bool, chests: bool):
+    await db.admin_settings.update_one({"type": "arcade"}, {"$set": {"enabled": games}}, upsert=True)
+    await db.admin_settings.update_one({"type": "minigame_event"}, {"$set": {"game_chests_enabled": chests}}, upsert=True)
+
+
+def test_closed_chests_of_switched_off_games_are_not_opened(monkeypatch):
+    """Owner, 23 Dec 2026: the Arcade is off, yet the bot reported «Sorter chest opened» — old chests that had waited
+    for warehouse room."""
+    rec = Rec(monkeypatch); room(monkeypatch, {"n": 10 ** 6})
+    db = mongomock_motor.AsyncMongoMockClient()["ca7"]
+
+    async def go():
+        await setup(db)
+        for src in ("game", "threshold", "admin"):
+            await mr.grant_container(db, "p1", "c1", src, src, open_now=False)
+        out = []
+        for games, chests in ((False, True), (True, False), (True, True)):
+            await switches(db, games, chests)
+            await mr.open_waiting_containers(db)
+            await asyncio.sleep(0)
+            out.append(sorted([d["source"] async for d in db.mg_user_containers.find({"status": "opened"})]))
+        return out
+    assert run(go()) == [["admin"], ["admin", "threshold"], ["admin", "game", "threshold"]]
+    assert len(rec.opened) == 3
+
+
+def test_promised_chest_of_a_switched_off_game_is_closed(monkeypatch):
+    Rec(monkeypatch)
+    import games_hub
+    db = mongomock_motor.AsyncMongoMockClient()["ca8"]
+
+    async def go():
+        await switches(db, False, True)
+        rw = {"id": "r1", "user_id": "p1", "game": "g", "status": "done", "chest": {"state": "pending", "game": "g"}}
+        await db.arcade_rewards.insert_one(dict(rw))
+        pub = await games_hub.chest_after_ads(db, rw)
+        return pub, (await db.arcade_rewards.find_one({"id": "r1"}))["chest"], await db.mg_user_containers.count_documents({})
+    pub, saved, chests = run(go())
+    assert pub == saved == {"state": "none", "game": "g", "reason": "chests_off"} and chests == 0
+
+
 def test_no_room_waits_told_once_then_opens_by_itself(monkeypatch):
     rec = Rec(monkeypatch); free = {"n": 0}; room(monkeypatch, free)
     db = mongomock_motor.AsyncMongoMockClient()["ca3"]
 
     async def go():
         await setup(db)
+        await switches(db, True, True)
         uc = await mr.grant_container(db, "p1", "c1", "game", "s1")
         await asyncio.sleep(0)
         r1 = await mr.open_waiting_containers(db)                # still no room: no second «free space» message
