@@ -444,6 +444,13 @@ def create_auth_wallet_router(db):
                          (_t.monotonic() - _t0) * 1000, e, exc_info=True)
             raise HTTPException(status_code=500, detail=f"/auth/me failed: {e}")
 
+    async def _zero_trial_available(user_doc) -> bool:
+        import zero_business as _zb
+        try:
+            return await _zb.can_stake_zero(db, user_doc, _zb.user_identifiers(user_doc))
+        except Exception:                      # never break /auth/me over it: no free lease shown
+            return False
+
     async def _build_me_response(current_user: User):
         import time as _t
         _t0 = _t.monotonic()
@@ -553,6 +560,7 @@ def create_auth_wallet_router(db):
             "language_chosen": bool(user_doc.get("language_chosen", False)),
             "has_graduated_zero": bool(user_doc.get("has_graduated_zero", False)),
             "zero_trial_used": user_doc.get("zero_trial_claim") is not None,
+            "zero_trial_available": await _zero_trial_available(user_doc),
             "level": user_doc.get("level", 1),
             "xp": user_doc.get("xp", 0),
             "balance_ton": displayed_balance,
@@ -671,7 +679,10 @@ def create_auth_wallet_router(db):
             biz["consumes"] = get_consumption_breakdown(biz.get("business_type"), biz.get("level", 1))
             biz["tier"] = bt.get("tier", 1)
 
-        return {"businesses": businesses, "total": len(businesses)}
+        # the server's own answer to «may this player take a free business now?» — the map shows prices from it
+        user_doc = await db.users.find_one({"id": current_user.id}, {"_id": 0})
+        trial = bool(user_doc) and await _zero_trial_available(user_doc)
+        return {"businesses": businesses, "total": len(businesses), "zero_trial_available": trial}
 
 
 

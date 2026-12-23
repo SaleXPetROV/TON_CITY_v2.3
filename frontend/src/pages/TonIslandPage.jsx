@@ -336,6 +336,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   const [patrons, setPatrons] = useState([]);
   const [userBalance, setUserBalance] = useState(0);
   const [myBusinessesList, setMyBusinessesList] = useState([]);
+  const [zeroTrialAvailable, setZeroTrialAvailable] = useState(false);   // from /users/me/businesses
   
   // Modals
   const [selectedCell, setSelectedCell] = useState(null);
@@ -991,11 +992,13 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
       if (!res.ok) return;
       const data = await res.json();
       setMyBusinessesList(data.businesses || []);
-      // how prices look on the map: a player without businesses takes a level-0 one,
-      // a player with a level-0 business must upgrade first, others pay the normal price
+      // the server says whether this player may take a free business now (once per account; the admin again)
+      const trial = data.zero_trial_available === true;
+      setZeroTrialAvailable(trial);
+      // how prices look on the map: a player who may take the free lease sees level-0 «0 $CITY» offers,
+      // a player with a level-0 business must upgrade first, everyone else sees the normal price
       const list = data.businesses || [];
-      const u = userRef.current || {};
-      const viewer = list.length === 0 ? (!u.is_admin && (u.has_graduated_zero || u.zero_trial_used) ? 'level1' : 'newbie')
+      const viewer = list.length === 0 ? (trial ? 'newbie' : 'level1')
         : list.every((b) => (b.level || 0) === 0) ? 'zero' : 'level1';
       mapStore.dispatch({ type: 'SET_VIEWER', viewer });
     } catch (e) {
@@ -1421,8 +1424,8 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   // top-up from LandPurchaseTopUpModal. Accepts an explicit cell so the flow is
   // resilient to `selectedCell` being reset by re-renders during the top-up.
   // Throws on failure so callers can react.
-  // a player gets the free lease once; the admin (testing) whenever they have no businesses
-  const trialAvailable = myBusinessesList.length === 0 && (!!user?.is_admin || (!user?.has_graduated_zero && !user?.zero_trial_used));
+  // only when the server says so: a player who used the free lease sees every business for sale at its price
+  const trialAvailable = myBusinessesList.length === 0 && zeroTrialAvailable;
   const isFreeCell = (cell) => {
     const type = cell?.pre_business || cell?.business?.type;
     return trialAvailable && !!type && !cell?.is_empty &&
