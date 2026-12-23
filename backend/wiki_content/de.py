@@ -351,6 +351,7 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
 - Ein Lkw unterwegs kann „Jetzt liefern“: {{dl_speed}} $CITY pro verbleibender Minute (mindestens {{dl_fee}}). Zahlen kann der Käufer oder der Lieferant.
 - Einen Blackout gibt es nur, wenn die Verwaltung ihn ausruft (normalerweise ist die Stadt beleuchtet). Im Blackout braucht der Lkw durch einen dunklen Bezirk 1,5-mal so lange — er hält nicht an, er fährt langsamer, und die Ankunft verschiebt sich. Passt die Ladung nicht ins Lager, wartet sie am Tor und wird von selbst entladen, sobald Platz ist.
 - Fracht, die am Tor wartet, verdirbt wie Ware über dem Lagerlimit — {{spoil_over}} % pro Tag — und wird nach 14 Tagen am Tor abgeschrieben.
+- Bezahlung einer Lieferung: zuerst das Bonusguthaben, dann das Hauptguthaben. Die bei Vertragsschluss gesperrte Kaution für 2 Tage bezahlt keine Lieferungen.
 > Fehlt Ware oder Geld, hast du 24 Stunden Zeit; danach platzt der Vertrag mit einer Strafe.""",
         show=["Öffne «Verträge».", "«Börse» — offene Bestellungen der Spieler."],
     ),

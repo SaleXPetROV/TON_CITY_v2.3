@@ -476,6 +476,7 @@ async def my_supplies(current_user: User = Depends(get_current_user)):
     me = await _user_by_id(current_user.id)
     my_resources = (me or {}).get("resources", {}) if me else {}
     for c in contracts:
+        c.pop("funds_gap", None)          # the buyer's balance is the buyer's business
         stock = float(my_resources.get(c["resource_type"], 0) or 0)
         c["my_stock_days"] = round(stock / c["daily_amount"], 1) if c["daily_amount"] > 0 else 0
         # tender meta for context
@@ -496,6 +497,8 @@ async def get_contract_details(contract_id: str, current_user: User = Depends(ge
     # ACL: only the buyer or the seller may see it.
     if current_user.id not in (contract.get("buyer_id"), contract.get("seller_id")):
         raise HTTPException(status_code=403, detail="Not your contract")
+    if current_user.id != contract.get("buyer_id"):
+        contract.pop("funds_gap", None)   # the buyer's balance is shown to the buyer only
 
     seller = await _user_by_id(contract["seller_id"])
     contract["seller_stats"] = await _seller_stats(contract["seller_id"])
@@ -1361,6 +1364,18 @@ async def _do_break(contract: dict, broken_by: str, reason: str, *, actor=None) 
         )
 
 
+def _funds_gap(buyer: dict, held_micro: int, gross_micro: int) -> dict:
+    """The buyer's shortfall for one delivery, in $CITY: bonus + free real against the delivery price.
+    The deposit (every tender hold) is reported separately — it is frozen and never pays a delivery."""
+    from core import tender_escrow
+    bonus = tender_escrow.bonus_cash(buyer)
+    free = max(0, tender_escrow.cash(buyer) - held_micro)
+    to_city = lambda micro: round(micro / 1000, 2)
+    return {"need_city": to_city(gross_micro), "bonus_city": to_city(bonus), "free_city": to_city(free),
+            "available_city": to_city(bonus + free), "frozen_city": to_city(held_micro),
+            "short_city": to_city(max(0, gross_micro - bonus - free))}
+
+
 async def _process_tick(contract: dict) -> None:
     """One clearing pass for a single contract."""
     seller = await _user_by_id(contract["seller_id"])
@@ -1373,28 +1388,33 @@ async def _process_tick(contract: dict) -> None:
 
     seller_stock = float((seller.get("resources") or {}).get(contract["resource_type"], 0) or 0)
     from core import tender_escrow
-    gross_ton = tender_escrow.daily(contract) / 1_000_000
-    buyer_ton = (tender_escrow.cash(buyer) - tender_escrow.verified_counter(buyer)) / 1_000_000
+    gross_micro = tender_escrow.daily(contract)
+    gross_ton = gross_micro / 1_000_000
+    buyer_held = tender_escrow.verified_counter(buyer)
+    # bonus first, then real above every deposit — the same rule clear_delivery charges with
+    funds_ok = tender_escrow.funding(buyer, buyer_held, gross_micro)[0] is not None
 
     now = _now()
     # The buyer's warehouse must take the whole daily delivery — a warehouse never goes over its capacity.
     buyer_room_ok = True
-    if seller_stock >= daily_amount and buyer_ton >= gross_ton:
+    if seller_stock >= daily_amount and funds_ok:
         try:
             from core import warehouse as _wh
             buyer_room_ok = (await _wh.room_for(db, buyer, contract["resource_type"])) + 1e-9 >= daily_amount
         except Exception as _e:
             raise HTTPException(503, "warehouse_unavailable") from _e
-    if seller_stock < daily_amount or buyer_ton < gross_ton or not buyer_room_ok:
+    if seller_stock < daily_amount or not funds_ok or not buyer_room_ok:
         # Set/keep pending
         new_status = ("PENDING_RESOURCES" if seller_stock < daily_amount
-                      else "PENDING_FUNDS" if buyer_ton < gross_ton else "PENDING_STORAGE")
+                      else "PENDING_FUNDS" if not funds_ok else "PENDING_STORAGE")
+        # What the buyer is short of, in plain numbers (shown to the buyer only, see _for_viewer)
+        gap = _funds_gap(buyer, buyer_held, gross_micro) if new_status == "PENDING_FUNDS" else None
         was_active = contract.get("status") == "ACTIVE"
         pending_since = contract.get("pending_since") or now.isoformat()
         changed = await db.tender_contracts.update_one(
             {"id": contract["id"], "status": contract["status"], "last_payout_at": contract.get("last_payout_at"),
              "daily_amount": contract["daily_amount"], "price_per_unit": contract["price_per_unit"]},
-            {"$set": {"status": new_status, "pending_since": pending_since},
+            {"$set": {"status": new_status, "pending_since": pending_since, "funds_gap": gap},
              "$inc": {"ticks_failed": 1}},
         )
         if not changed.modified_count:
@@ -1441,8 +1461,11 @@ async def _process_tick(contract: dict) -> None:
                 await _notify_user(
                     buyer,
                     "Контракт под угрозой разрыва",
-                    (f"Не хватает $CITY для оплаты контракта #{contract['id'][:8]} "
-                     f"({gross_city:.2f} $CITY/сутки). Пополните баланс, иначе "
+                    (f"Не хватает $CITY для оплаты поставки по контракту #{contract['id'][:8]}: "
+                     f"нужно {gap['need_city']:.2f} $CITY, доступно {gap['available_city']:.2f} $CITY "
+                     f"(бонус {gap['bonus_city']:.2f} + свободные {gap['free_city']:.2f}). "
+                     f"Залог {gap['frozen_city']:.2f} $CITY заморожен по контрактам и в оплату не идёт. "
+                     f"Пополните баланс на {gap['short_city']:.2f} $CITY, иначе "
                      f"контракт разорвётся через {PENDING_TIMEOUT_HOURS} ч."),
                     type_key="tender_pending_funds",
                 )

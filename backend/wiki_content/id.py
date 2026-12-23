@@ -351,6 +351,7 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
 - Truk di jalan bisa «Kirim sekarang»: {{dl_speed}} $CITY per menit tersisa (minimal {{dl_fee}}). Pembeli atau pemasok boleh membayar.
 - Pemadaman hanya terjadi saat administrasi mengumumkannya (biasanya kota menyala). Saat pemadaman, truk butuh waktu 1,5 kali lebih lama melewati distrik gelap — truk tidak berhenti, hanya melaju lebih lambat dan waktu tibanya mundur. Jika muatan tidak muat di gudang, ia menunggu di gerbang dan dibongkar sendiri saat ada tempat.
 - Muatan yang menunggu di gerbang rusak seperti barang di atas batas gudang — {{spoil_over}}% sehari — dan dihapus setelah 14 hari di gerbang.
+- Pembayaran pengiriman: saldo bonus dulu, lalu saldo utama. Jaminan 2 hari yang dibekukan saat tanda tangan tidak membayar pengiriman.
 > Jika sumber daya atau uang kurang, ada 24 jam untuk memperbaiki; setelah itu kesepakatan putus dengan denda.""",
         show=["Buka «Kontrak».", "«Pertukaran» — pesanan terbuka pemain."],
     ),

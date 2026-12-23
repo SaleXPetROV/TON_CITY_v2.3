@@ -6,6 +6,8 @@ penalties and cleared deliveries transfer money between wallet accounts.
 """
 from __future__ import annotations
 
+import logging
+
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import uuid4
@@ -17,6 +19,7 @@ from core.dtutils import to_aware
 from core.money import credit, debit, grams, micros, number
 from frozen_tenders import DEPOSIT, HOLDING_STATES, checked_reserve, city, deposit, verified_counter
 
+logger = logging.getLogger(__name__)
 BUYER_DAYS = 2
 SELLER_DAYS = 1
 ROLES = ("buyer", "seller")
@@ -45,6 +48,26 @@ def cash(user):
         return micros(credit(user.get("balance_ton", 0)))
     except ValueError as exc:
         raise HTTPException(409, "invalid_tender_balance") from exc
+
+
+def bonus_cash(user):
+    """Spendable bonus in whole microGRAMs (rounded down, like the market). An unreadable bonus (negative, text)
+    counts as none: the delivery then needs real, and the contract can still go pending and time out."""
+    try:
+        return micros(credit(user.get("bonus_balance") or 0))
+    except ValueError:
+        logger.warning("Unreadable bonus_balance for user_id=%s, counted as 0", user.get("id"))
+        return 0
+
+
+def funding(buyer, held, gross):
+    """(from_bonus, from_real) for one delivery: bonus first, then real above every tender deposit.
+    (None, None) when bonus plus free real does not cover it."""
+    from_bonus = min(bonus_cash(buyer), gross)
+    from_real = gross - from_bonus
+    if from_real > cash(buyer) - held:
+        return None, None
+    return from_bonus, from_real
 
 
 def require(result):
@@ -346,14 +369,19 @@ async def clear_delivery(db, expected, now):
         if tax > 1 or res not in RESOURCE_TYPES:
             raise HTTPException(409, "invalid_delivery_terms")
         qty = int(number(c["daily_amount"]))
-        if cash(buyer) < held["buyer"] + gross:
+        # Owner's rule 11: a delivery is paid like a market purchase — bonus first, then free real.
+        # The buyer's deposit stays real and is never spent here (wallet.move keeps the tender hold).
+        from_bonus, from_real = funding(buyer, held["buyer"], gross)
+        if from_bonus is None:
             raise HTTPException(409, "tender_funds_changed")
         if await warehouse.room_for(db, buyer, res) < qty:
             raise HTTPException(409, "tender_warehouse_changed")
-        from core.settlement import settle
-        allocation = settle({"from_real": grams(gross), "from_bonus": 0}, grams(gross) * (1-tax))
-        net = micros(allocation.real)
-        fee = gross - net
+        from core.settlement import settle, PLATFORM_ACCOUNT
+        net_total = grams(gross) * (1-tax)
+        allocation = settle({"from_real": grams(from_real), "from_bonus": grams(from_bonus)}, net_total)
+        real_net, bonus_net = micros(number(allocation.real)), micros(number(allocation.bonus))
+        real_fee, bonus_fee = from_real - real_net, from_bonus - bonus_net
+        net, fee = real_net + bonus_net, real_fee + bonus_fee
         require(await db.users.update_one({"_id": seller["_id"], "resources."+res: {"$gte": qty}},
             {"$inc": {"resources."+res: -qty}}, session=cmd.session))
         # Owner's rule (zero_business.seller_paid_in_bonus): a seller without a business or with a level-0 one is
@@ -361,27 +389,33 @@ async def clear_delivery(db, expected, now):
         import zero_business as _zb
         _seller_ids = _zb.user_identifiers(seller)
         to_bonus = await _zb.seller_paid_in_bonus(db, _seller_ids)
-        if net and to_bonus:
-            from core.settlement import PLATFORM_ACCOUNT
+        buyer_acc, seller_acc = wallet.user(buyer["id"]), wallet.user(seller["id"])
+        if bonus_net:
+            await cmd.move("bonus", buyer_acc, seller_acc, bonus_net)
+        if real_net and to_bonus:
             import ledger
-            await cmd.move("real", wallet.user(buyer["id"]), PLATFORM_ACCOUNT, net)
+            await cmd.move("real", buyer_acc, PLATFORM_ACCOUNT, real_net)
             if seller.get("bonus_balance") is None:
                 await db.users.update_one({"_id": seller["_id"], "bonus_balance": None}, {"$set": {"bonus_balance": 0}},
                                           session=cmd.session)
             require(await db.users.update_one({"_id": seller["_id"]},
-                                              {"$inc": {"bonus_balance": float(grams(net))}}, session=cmd.session))
-            await _zb.note_lease_bonus(db, _seller_ids, float(grams(net)), session=cmd.session)
-            await ledger.record(db, "bonus_settlement_real", float(grams(net)), user_id=buyer["id"],
+                                              {"$inc": {"bonus_balance": float(grams(real_net))}}, session=cmd.session))
+            await ledger.record(db, "bonus_settlement_real", float(grams(real_net)), user_id=buyer["id"],
                                 ref=f"{cmd.id}:bonus_settlement_real", operation_id=cmd.id, session=cmd.session,
                                 note=f"tender {cid}", breakdown={"account": PLATFORM_ACCOUNT, "contract_id": cid})
-        elif net:
-            await cmd.move("real", wallet.user(buyer["id"]), wallet.user(seller["id"]), net)
-        await platform_fee(cmd, buyer["id"], fee, "tender_tax")
+        elif real_net:
+            await cmd.move("real", buyer_acc, seller_acc, real_net)
+        if to_bonus and net:
+            await _zb.note_lease_bonus(db, _seller_ids, float(grams(net)), session=cmd.session)
+        await platform_fee(cmd, buyer["id"], real_fee, "tender_tax")
+        if bonus_fee:            # the tax on the bonus part is burnt, as on the market
+            await cmd.move("bonus", buyer_acc, "fees:tender_tax_bonus", bonus_fee)
+        paid_to = "bonus" if to_bonus or not real_net else ("mixed" if bonus_net else "real")
         shipment = await deliveries.dispatch(db, c, qty, now, session=cmd.session, notify=False)
         if not shipment:
             require(await db.users.update_one({"_id": buyer["_id"]}, {"$inc": {"resources."+res: qty}},
                                               session=cmd.session))
-        fields = {"status": "ACTIVE", "pending_since": None, "last_payout_at": now.isoformat(),
+        fields = {"status": "ACTIVE", "pending_since": None, "funds_gap": None, "last_payout_at": now.isoformat(),
                   "last_payment_id": cmd.id, "next_payout_at": (now+timedelta(days=1)).isoformat()}
         if shipment:
             fields["last_shipment_id"] = shipment["id"]
@@ -401,10 +435,10 @@ async def clear_delivery(db, expected, now):
                 "tier": c.get("tier"), "buyer_id": buyer["id"], "seller_id": seller["id"],
                 "buyer_username": c.get("buyer_username"), "seller_username": c.get("seller_username"),
                 "created_at": now.isoformat(), "status": "completed",
-                **({"tax": float(grams(fee)), "seller_paid_to": "bonus" if to_bonus else "real"}
-                   if role == "seller" else {}),
+                "from_bonus": float(grams(from_bonus)), "from_real": float(grams(from_real)),
+                **({"tax": float(grams(fee)), "seller_paid_to": paid_to} if role == "seller" else {}),
             }, session=cmd.session)
         return {"gross_city": city(gross), "net_city": city(net), "shipment_id": (shipment or {}).get("id"),
-                "seller_paid_to": "bonus" if to_bonus else "real"}
+                "seller_paid_to": paid_to}
 
     return await command(db, "tender-delivery", cid, "system:tender", [cid, str(last)], deliver, suffix=str(last))

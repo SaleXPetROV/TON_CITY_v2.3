@@ -89,6 +89,14 @@ function TenderTimeLeft({ tender, tt }) {
   );
 }
 
+// The buyer's shortfall for one delivery (server: routes/tenders._funds_gap, shown to the buyer only).
+const fundsGapLine = (gap, tt) => {
+  const f = (v) => Number(v || 0).toFixed(2);
+  return Object.entries({ need: gap.need_city, avail: gap.available_city, bonus: gap.bonus_city,
+    free: gap.free_city, frozen: gap.frozen_city, short: gap.short_city })
+    .reduce((s, [k, v]) => s.replaceAll(`{${k}}`, f(v)), tt('fundsGapText'));
+};
+
 const LIVE_STATUSES = ['PROPOSED', 'ACTIVE', 'PENDING_FUNDS', 'PENDING_RESOURCES', 'PENDING_STORAGE'];
 
 const statusBadge = (s, tt = (x) => x) => ({
@@ -613,6 +621,11 @@ export default function TenderContractsTab({ user, token, resourceCatalog }) {
           <div className="font-bold text-white">{tt('offerFrom')}: @{contract.seller_username}</div>
           <span className={`text-[10px] px-2 py-0.5 rounded border ${badge.cls}`}>{badge.label}</span>
         </div>
+        {contract.status === 'PENDING_FUNDS' && contract.funds_gap && (
+          <div className="p-2 rounded-lg border border-orange-500/30 bg-orange-500/5 text-orange-200 text-[11px] leading-snug" data-testid={`funds-gap-${contract.id}`}>
+            {fundsGapLine(contract.funds_gap, tt)}
+          </div>
+        )}
         <div className="text-zinc-300">{tt('proposalWord')}: <b>{contract.daily_amount.toLocaleString('en-US')}</b> {tt('unitsShort')} {resLabel(contract.resource_type, contract.tier)}</div>
         <div className="text-zinc-300">{tt('priceLabel')}: <b className="text-amber-300">{dailyCost.toFixed(2)} $CITY / {perDayWord(tt)}</b> ({fmtPriceLabel(contract.price_per_unit, contract.tier, tt)})</div>
         {biz && (

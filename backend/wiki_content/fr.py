@@ -351,6 +351,7 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
 - Un camion en route peut être « Livré maintenant » : {{dl_speed}} $CITY par minute restante (au moins {{dl_fee}}). L’acheteur ou le fournisseur peut payer.
 - Un black-out n’a lieu que lorsque l’administration l’annonce (d’ordinaire la ville est éclairée). Pendant un black-out, le camion met 1,5 fois plus de temps dans un quartier éteint : il ne s’arrête pas, il roule plus lentement et son heure d’arrivée recule. Si la cargaison ne rentre pas dans l’entrepôt, elle attend au portail et se décharge seule dès qu’il y a de la place.
 - La cargaison qui attend à la porte s’abîme comme la marchandise au-delà de la limite de l’entrepôt — {{spoil_over}} % par jour — et est radiée après 14 jours à la porte.
+- Paiement d’une livraison : d’abord le solde bonus, puis le principal. La caution de 2 jours bloquée à la signature ne paie jamais les livraisons.
 > S’il manque des ressources ou de l’argent, vous avez 24 heures pour corriger ; ensuite l’accord est rompu avec une pénalité.""",
         show=["Ouvrez « Contrats ».", "« Bourse » : les commandes ouvertes des joueurs."],
     ),

@@ -351,6 +351,7 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
 - A truck on the road can be «Delivered now»: {{dl_speed}} $CITY per minute left (at least {{dl_fee}}). The buyer or the supplier can pay.
 - A blackout happens only when the administration announces one (normally the city is lit). In a blackout a truck takes 1.5× as long through a dark district — it doesn't stop, it drives slower and its arrival time moves. If the cargo doesn't fit in the warehouse it waits at the gate and unloads by itself when there is room.
 - Cargo waiting at the gate spoils like goods over the warehouse limit — {{spoil_over}}% a day — and is written off after 14 days at the gate.
+- Paying for a delivery: the bonus balance first, then the main one. The 2-day deposit frozen at signing never pays deliveries.
 > If resources or money run short, there are 24 hours to fix it; then the deal breaks with a penalty.""",
         show=["Open «Contracts».", "«Exchange» — players' open orders."],
     ),

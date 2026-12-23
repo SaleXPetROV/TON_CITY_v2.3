@@ -351,6 +351,7 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
 - Un camión en camino se puede «Entregar ahora»: {{dl_speed}} $CITY por cada minuto que falta (mínimo {{dl_fee}}). Puede pagar el comprador o el proveedor.
 - Un apagón solo ocurre cuando lo anuncia la administración (normalmente la ciudad está iluminada). Durante un apagón el camión tarda 1,5 veces más por un distrito a oscuras: no se detiene, va más lento y su hora de llegada se retrasa. Si la carga no cabe en el almacén, espera en la puerta y se descarga sola cuando haya sitio.
 - La carga que espera en la puerta se estropea como los bienes por encima del límite del almacén —{{spoil_over}} % al día— y se da de baja tras 14 días en la puerta.
+- Pago de cada entrega: primero el saldo de bono, luego el principal. El depósito de 2 días congelado al firmar no paga entregas.
 > Si falta recurso o dinero, hay 24 horas para corregirlo; luego el acuerdo se rompe con penalización.""",
         show=["Abre «Contratos».", "«Bolsa»: pedidos abiertos de jugadores."],
     ),
