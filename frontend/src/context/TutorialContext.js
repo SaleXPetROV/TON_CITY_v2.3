@@ -14,13 +14,14 @@ const TutorialFinishConfirm = finishComponent('TutorialFinishConfirm');
 const TutorialCompletedModal = finishComponent('TutorialCompletedModal');
 const TutorialAbandonConfirm = finishComponent('TutorialAbandonConfirm');
 
-// Only the server-assigned cohort loads the interactive tour. The guide and
-// the tutorial must never compete for the same click or show two welcome cards.
+// The first-entry onboarding is the short «how to earn» guide for every player (owner, 23 Dec 2026); the interactive
+// tour is only loaded for its server-assigned cohort and opens from the menu (launch). While a tour session runs the
+// guide is not mounted: the two must never compete for the same click or show two welcome cards.
 export function TutorialOnboarding({ children }) {
-  const { onboardingMode, active, statusLoaded } = useTutorial();
+  const { onboardingMode, active, statusLoaded, showStartModal, showCompletedModal, showFinishConfirm,
+    showAbandonConfirm } = useTutorial();
   if (!statusLoaded) return null;
-  if (!active && onboardingMode !== 'tutorial') return children;
-  return (
+  const tour = (
     <React.Suspense fallback={null}>
       <TutorialStartModal />
       <TutorialTour />
@@ -29,6 +30,9 @@ export function TutorialOnboarding({ children }) {
       <TutorialAbandonConfirm />
     </React.Suspense>
   );
+  // any tour window open (also its start from the menu) → the guide steps aside
+  if (active || showStartModal || showCompletedModal || showFinishConfirm || showAbandonConfirm) return tour;
+  return <>{children}{onboardingMode === 'tutorial' && tour}</>;
 }
 
 export function TutorialProvider({ children, user }) {
@@ -118,23 +122,8 @@ export function TutorialProvider({ children, user }) {
     return () => { ++statusRequest.current; };
   }, [user?.id, refreshStatus]);
 
-  // Wait for the first language choice before showing the interactive tour.
-  const [langPicked, setLangPicked] = useState(() => { try { return localStorage.getItem('ton_city_lang_explicit') === '1'; } catch (_) { return false; } });
-  useEffect(() => {
-    const on = () => { try { setLangPicked(localStorage.getItem('ton_city_lang_explicit') === '1'); } catch (_) { /* ignore */ } };
-    window.addEventListener('languageChange', on);
-    return () => window.removeEventListener('languageChange', on);
-  }, []);
-  useEffect(() => {
-    if (!user?.id) return;
-    if (!statusLoaded || onboardingMode !== 'tutorial') return;
-    if (!(user.language_chosen || langPicked)) return;
-    if (active || completed) return; // already in tutorial or already done
-    if (t3RewardClaimed) return;      // already got reward — don't auto-prompt
-    // Small delay so the UI settles before opening
-    const timer = setTimeout(() => setShowStartModal(true), 800);
-    return () => clearTimeout(timer);
-  }, [active, completed, t3RewardClaimed, onboardingMode, user?.id, statusLoaded, user?.language_chosen, langPicked]);
+  // The long tour no longer opens by itself: the short guide (src/guide/EarnIntro.jsx) is the first-entry
+  // onboarding, the tour starts from the menu (launch).
 
   // A finished session is terminal. A manual launch can still open the task guide.
   const launch = useCallback(async () => {
