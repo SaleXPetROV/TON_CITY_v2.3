@@ -10,6 +10,7 @@ export default function LeaseReport({ doc }) {
       {blocks.map((b, i) => {
         if (b.h) return <div key={i} className="pt-1 text-[13px] font-bold text-white">{b.h}</div>;
         if (b.big) return <div key={i} className="text-xl font-black text-emerald-300" data-testid="lease-report-big">{b.big}</div>;
+        if (b.kv) return <div key={i} className="leading-relaxed"><b className="text-white">{b.kv[0]}</b> {b.kv[1]}</div>;
         if (b.p) return <div key={i} className="leading-relaxed">{b.p}</div>;
         if (b.note) return <div key={i} className="text-[11px] text-amber-300/90">{b.note}</div>;
         if (b.quote) return <div key={i} className="border-l-2 border-white/20 pl-2 whitespace-pre-line leading-relaxed">{b.quote}</div>;

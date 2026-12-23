@@ -39,6 +39,16 @@ const versionAtLeast = (tg, minVer) => {
   } catch { return false; }
 };
 
+const DESKTOP = ['macos', 'tdesktop'];
+
+/** Do Telegram's buttons lie OVER the page? Telegram for computers opens the app in a window with its own title bar,
+ *  yet reports isFullscreen (the bot's launch mode says so): there only a page that fills the screen is fullscreen. */
+export const chromeOverlays = (tg, win = window) => {
+  if (!DESKTOP.includes(String(tg?.platform || ''))) return !!tg?.isFullscreen;
+  const { width = 0, height = 0 } = win.screen || {};
+  return !!tg.isFullscreen && win.innerWidth >= width * 0.95 && win.innerHeight >= height * 0.93;
+};
+
 const readSafeAreaVars = (tg) => {
   // Telegram exposes safe-area data via either CSS vars (newer clients)
   // or JS API (older). Read from JS first, fall back to CSS.
@@ -76,9 +86,9 @@ const applySafeAreaVars = (tg, isTelegram) => {
   // already starts below it and any extra padding just creates an ugly double
   // gap. So: fullscreen → clear the chrome (>=56px); windowed → no padding
   // (use whatever inset the client reports, normally 0).
-  const isFullscreen = !!(tg && tg.isFullscreen);
   const MIN_TG_TOP = 56;
-  const topInset = isFullscreen ? Math.max(top, MIN_TG_TOP) : top;
+  const desktop = DESKTOP.includes(String(tg?.platform || ''));
+  const topInset = chromeOverlays(tg) ? Math.max(top, MIN_TG_TOP) : (desktop ? 0 : top);
   root.style.setProperty('--tg-safe-top', `${topInset}px`);
   root.style.setProperty('--tg-safe-bottom', `${bottom}px`);
   root.style.setProperty('--tg-safe-left', `${left}px`);
@@ -137,6 +147,7 @@ export default function useTelegramWebApp() {
     safeCall(() => tg.onEvent?.('contentSafeAreaChanged', refresh));
     safeCall(() => tg.onEvent?.('fullscreenChanged', refresh));
     safeCall(() => tg.onEvent?.('themeChanged', refresh));
+    window.addEventListener('resize', refresh);
 
     return () => {
       safeCall(() => tg.offEvent?.('viewportChanged', refresh));
@@ -144,6 +155,7 @@ export default function useTelegramWebApp() {
       safeCall(() => tg.offEvent?.('contentSafeAreaChanged', refresh));
       safeCall(() => tg.offEvent?.('fullscreenChanged', refresh));
       safeCall(() => tg.offEvent?.('themeChanged', refresh));
+      window.removeEventListener('resize', refresh);
     };
   }, [tg, isTelegram]);
 

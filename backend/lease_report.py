@@ -14,6 +14,7 @@ gets the same text; the buttons open the map, the «For sale» list or «My busi
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -169,9 +170,12 @@ _T: Dict[str, tuple] = {
               "レベル1のビジネスを所有していれば、同じ働きで {city} $CITY がリアル残高に入っていました。",
               "레벨 1 사업을 소유했다면 같은 운영으로 실제 잔액에 {city} $CITY가 들어왔을 것입니다.",
               "Dengan bisnis level 1 milik sendiri, kerja yang sama menghasilkan {city} $CITY di saldo NYATA Anda."),
-    "btn_upgrade": ("Buy the business for {price} $CITY", "Купить бизнес за {price} $CITY", "Comprar el negocio por {price} $CITY",
-                    "以 {price} $CITY 购买企业", "Acheter l’entreprise pour {price} $CITY", "Unternehmen für {price} $CITY kaufen",
-                    "{price} $CITY でビジネスを購入", "{price} $CITY에 사업 구매", "Beli bisnis seharga {price} $CITY"),
+    "per_day": ("Productivity: {n} units/day", "Производительность: {n} ед./сутки", "Productividad: {n} uds/día", "生产效率：{n} 单位/天",
+                "Productivité : {n} unités/jour", "Produktivität: {n} Einheiten/Tag", "生産性：{n} 単位/日", "생산성: {n} 단위/일",
+                "Produktivitas: {n} unit/hari"),
+    "btn_upgrade": ("Upgrade to Lv. 1 for {price} $CITY", "Прокачать на ур. 1 за {price} $CITY", "Mejorar al nv. 1 por {price} $CITY",
+                    "以 {price} $CITY 升到 1 级", "Passer au niv. 1 pour {price} $CITY", "Auf Stufe 1 für {price} $CITY",
+                    "{price} $CITY でレベル1にアップ", "{price} $CITY로 레벨 1 업그레이드", "Naikkan ke lv. 1 seharga {price} $CITY"),
 }
 
 
@@ -231,7 +235,7 @@ async def collect(db, biz: Dict[str, Any], user: Dict[str, Any], now: datetime) 
         "produced": round(produced, 2), "sold": round(sold_units, 2), "buyers": len(buyers),
         "sell_pct": min(100, round(100 * sold_units / produced)) if produced > 0 else None,
         "income_city": round(income_city, 2), "spent_city": round(bought_city, 2), "net_city": round(net_city, 2),
-        "per_shift": round(per_shift, 2),
+        "per_shift": round(per_shift, 2), "per_day": round(bc.get_production(bt, 1), 2),
         "price_city": round(zero_upgrade_cost_ton(biz) * 1000, 2),     # the price the lease warnings name
     }
 
@@ -278,6 +282,12 @@ def final_doc(biz: Dict[str, Any], d: Dict[str, Any], lang: str, taken_ton: floa
             "actions": actions}
 
 
+def _kv(text: str, **extra: Any) -> Dict[str, Any]:
+    """«Label: value» as a block whose label is bold."""
+    label, colon, value = re.match(r"([^:：]+)([:：])\s*(.*)", text, re.S).groups()
+    return {"kv": [label + colon, value], **extra}
+
+
 def evening_doc(biz: Dict[str, Any], d: Dict[str, Any], lang: str) -> Dict[str, Any]:
     """The in-lease card (owner's mock-up 3)."""
     from core.notif_i18n import fmt_hours_left, resource_label
@@ -288,11 +298,12 @@ def evening_doc(biz: Dict[str, Any], d: Dict[str, Any], lang: str) -> Dict[str, 
     net = _num(d["net_city"])
     yes, no = "✅", "❌"
     blocks = [
-        {"h": f"{icon} {name}{' — ' + res if res else ''}".strip()},
-        {"p": tr("status", lang)},
-        {"p": tr("left", lang, left=fmt_hours_left(d["hours_left"], lang))},
-        {"table": {"head": [tr("metric", lang), tr("col_l0e", lang), tr("col_l1e", lang)], "rows": [
-            [tr("productivity", lang), "100%", "100%"],
+        {"h": f"{icon} {name}{' — ' + res if res else ''}".strip(), "gap": True},
+        _kv(tr("status", lang)),
+        _kv(tr("left", lang, left=fmt_hours_left(d["hours_left"], lang))),
+        _kv(tr("per_day", lang, n=_num(d["per_day"])), bullet=True),
+        # in Telegram the numbers go one under another (`split`), ❌ / ✅ stay on one line
+        {"table": {"split": [0, 4], "head": [tr("metric", lang), tr("col_l0e", lang), tr("col_l1e", lang)], "rows": [
             [tr("per_shift", lang), _num(d["per_shift"]), _num(d["per_shift"])],
             [tr("real_money", lang), no, yes],
             [tr("upgrades", lang), no, yes],
@@ -301,8 +312,8 @@ def evening_doc(biz: Dict[str, Any], d: Dict[str, Any], lang: str) -> Dict[str, 
         ]}},
         {"quote": tr("ev_earned", lang, city=net) + "\n" + tr("ev_l1", lang, city=net)},
     ]
-    actions = [{"label": tr("btn_upgrade", lang, price=_num(d["price_city"])), "path": "/my-businesses",
-                "start": "go-businesses", "intent": "primary"}] if d["price_city"] else []
+    actions = [{"label": tr("btn_upgrade", lang, price=_num(d["price_city"])), "path": "/my-businesses?upgrade=1",
+                "start": "go-upgrade", "intent": "primary"}] if d["price_city"] else []
     return {"kind": "zero_lease_report", "phase": "evening", "title": tr("ev_title", lang), "blocks": blocks,
             "actions": actions}
 
@@ -318,7 +329,10 @@ def plain_text(doc: Dict[str, Any], html: bool = False) -> str:
     out: List[str] = []
     for blk in doc.get("blocks") or []:
         if "h" in blk:
-            out.append("\n" + b(blk["h"]))
+            out.append("\n" + b(blk["h"]) + ("\n" if blk.get("gap") else ""))
+        elif "kv" in blk:
+            label, value = blk["kv"]
+            out.append(f"{'• ' if blk.get('bullet') else ''}{b(label)}{'' if label.endswith('：') else ' '}{e(value)}")
         elif "p" in blk:
             out.append(e(blk["p"]))
         elif "big" in blk:
@@ -328,9 +342,13 @@ def plain_text(doc: Dict[str, Any], html: bool = False) -> str:
         elif "list" in blk:
             out.extend("• " + e(x) for x in blk["list"])
         elif "table" in blk:
-            head = blk["table"]["head"]
-            for row in blk["table"]["rows"]:
-                if len(row) == 2:
+            head, split = blk["table"]["head"], blk["table"].get("split")
+            for i, row in enumerate(blk["table"]["rows"]):
+                if split is not None and i in split:
+                    out.append(f"• {e(row[0])}:\n   - {e(head[1])} {e(row[1])}\n   - {e(head[2])} {e(row[2])}")
+                elif split is not None:
+                    out.append(f"• {e(row[0])}: {e(head[1])} {e(row[1])} · {e(head[2])} {e(row[2])}")
+                elif len(row) == 2:
                     out.append(f"• {e(row[0])}: {b(row[1])}")
                 else:
                     out.append(f"• {e(row[0])}: {e(head[1])} {b(row[1])} · {e(head[2])} {b(row[2])}")

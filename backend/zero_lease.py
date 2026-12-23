@@ -104,7 +104,7 @@ async def _upgrade_button(db, lang: str, cost_ton: float):
                 tpl = UPGRADE_BUTTON["en"]
         except Exception:
             pass
-    return {"inline_keyboard": [[{"text": tpl.format(cost=cost_ton), "url": await miniapp_url(db, "businesses")}]]}
+    return {"inline_keyboard": [[{"text": tpl.format(cost=cost_ton), "url": await miniapp_url(db, "upgrade")}]]}
 
 
 async def process_zero_lease(db) -> dict:

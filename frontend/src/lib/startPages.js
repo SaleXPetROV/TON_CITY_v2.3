@@ -5,6 +5,7 @@
  */
 export const START_PAGES = {
   businesses: '/my-businesses',
+  upgrade: '/my-businesses?upgrade=1',
   map: '/ton-island',
   sale: '/ton-island?sale=1',
   trading: '/trading',

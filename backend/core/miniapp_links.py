@@ -26,6 +26,7 @@ SITE = "gramcity.games"
 # short name → page of the web app
 PAGES: Dict[str, str] = {
     "businesses": "/my-businesses",
+    "upgrade": "/my-businesses?upgrade=1",      # the upgrade window of the leased (level-0) business
     "map": "/ton-island",
     "sale": "/ton-island?sale=1",
     "trading": "/trading",
@@ -150,7 +151,7 @@ def start_for(url: str) -> Optional[Tuple[str, str]]:
         if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", ref):
             return "", ref
         return ("support" if q.get("support") == ["open"] else ""), ""
-    keep = "&".join(f"{k}={q[k][0]}" for k in ("tab", "sub", "sale") if q.get(k))
+    keep = "&".join(f"{k}={q[k][0]}" for k in ("tab", "sub", "sale", "upgrade") if q.get(k))
     name = _BY_PATH.get(f"{path}?{keep}") or _BY_PATH.get(path)
     if name:
         return name, ""

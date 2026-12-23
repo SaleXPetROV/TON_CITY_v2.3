@@ -675,13 +675,13 @@ export default function SupportModal({ open, onOpenChange, language = 'ru', forc
 
   // Safe-area for the modal.
   // • Non-Telegram: obey CSS env() insets only — no extra padding.
-  // • Telegram Web App: on Android the client always overlays its own
-  //   ~56 px chrome (back + kebab menu) on top of the WebApp, and iOS has
-  //   the notch. We push the header down so it doesn't get covered.
+  // • Telegram Web App: in fullscreen the client overlays its own ~56 px
+  //   chrome (back + kebab menu), and iOS has the notch: --tg-safe-top
+  //   (hooks/useTelegramWebApp) pushes the header down only in that case.
   //   Bottom stays at 10 px so there is a tiny breathing room above the
   //   Telegram gesture bar / send button.
   const topSafeArea = isTelegramWebApp
-    ? 'calc(env(safe-area-inset-top, 0px) + 56px)'
+    ? 'calc(env(safe-area-inset-top, 0px) + var(--tg-safe-top, 0px))'
     : 'env(safe-area-inset-top, 0px)';
   const bottomSafeArea = isTelegramWebApp
     ? 'calc(env(safe-area-inset-bottom, 0px) + 24px)'  // +24 px lifts the input above Telegram's gesture bar (user asked to raise by 10-15 px)

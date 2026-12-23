@@ -2,7 +2,7 @@ import { BankReserve } from '@/components/LoanTerms';
 import { formatErrorDetail } from '@/lib/apiErrors';
 import { subscribeUserSocket } from '@/lib/userSocket';
 import { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Building2, Package, Coins, TrendingUp, RefreshCw, 
@@ -17,6 +17,7 @@ import PageHeader from '@/components/PageHeader';
 import BusinessProfileHeader from '@/components/BusinessProfileHeader';
 import ShiftButton from '@/components/ShiftButton';
 import PaybackButton, { UpgradePaybackLine } from '@/components/payback/Payback';
+import { refreshed } from '@/lib/refreshedBusiness';
 import FitText from '@/components/ui/FitText';
 import EventBanner from '@/components/EventBanner';
 import SeasonButton, { useSeasonBrief } from '@/components/SeasonButton';
@@ -218,6 +219,7 @@ const SUPPLY_LABEL = { ru: 'Контракты на сырьё', en: 'Raw materi
 
 export default function MyBusinessesPage({ user, refreshBalance, updateBalance }) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { count: chatUnread } = useChatUnreadCount(user);
   const season = useSeasonBrief();                       // the New Year season → snow over the page
   const [pickWhere, setPickWhere] = useState(false);     // «Открыть бизнес»: from the list or on the map
@@ -279,6 +281,8 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
   const resourcesFromBusinesses = isTutorialActive ? (tutorial.state?.granted_resources || {}) : realResources;
   const [isLoading, setIsLoading] = useState(true);
   const [selectedBusiness, setSelectedBusiness] = useState(null);
+  const upgradeAsk = useRef(null);
+  const upgradeCost = selectedBusiness?.upgrade_cost_data;     // null while the quote is loading
   const [patrons, setPatrons] = useState([]);
   const [lastUpdate, setLastUpdate] = useState(new Date());
   const [myPlots, setMyPlots] = useState([]);
@@ -631,7 +635,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
         const dbz = demoBiz.businesses || [];
         setBusinesses(dbz);
         setSummary(demoBiz.summary || {});
-        setSelectedBusiness((prev) => prev ? (dbz.find((b) => b.id === prev.id) || dbz[0] || null) : prev);
+        setSelectedBusiness((prev) => dbz.some((b) => b.id === prev?.id) ? refreshed(dbz, prev) : prev && (dbz[0] || null));
         setResourcesFromBusinesses((demoState.profile && demoState.profile.demo_resources) || {});
         setPatrons([]);
         setMyPlots([]);
@@ -666,7 +670,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
       // detail dialogs (patron buff, upgrade, repair) refresh in-place when
       // server-side data changes (e.g. patron updates its T3 buff via WS).
       const fresh = bizRes.businesses || [];
-      setSelectedBusiness((prev) => prev ? (fresh.find((b) => b.id === prev.id) || prev) : prev);
+      setSelectedBusiness((prev) => refreshed(fresh, prev));
       setBuffBusiness((prev) => prev ? (fresh.find((b) => b.id === prev.id) || prev) : prev);
       setPatrons(patronsRes.patrons || []);
       setResourcesFromBusinesses(resourcesRes.resources || {});
@@ -701,7 +705,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
         const fresh = bizRes.businesses;
         setBusinesses(fresh);
         setSummary(bizRes.summary || {});
-        setSelectedBusiness((prev) => prev ? (fresh.find((b) => b.id === prev.id) || prev) : prev);
+        setSelectedBusiness((prev) => refreshed(fresh, prev));
         setBuffBusiness((prev) => prev ? (fresh.find((b) => b.id === prev.id) || prev) : prev);
       }
       if (resourcesRes?.resources) setResourcesFromBusinesses(resourcesRes.resources);
@@ -1036,6 +1040,8 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
     if (isTutorialActive) { blockedTutorialToast(); return; }
     setSelectedBusiness(biz);
     setShowUpgradeModal(true);
+    const ask = {};
+    upgradeAsk.current = ask;                               // a late answer for another business must not touch this window
     try {
       const url = getGameMode() === 'demo'
         ? `${API}/demo/business/upgrade-cost`
@@ -1043,12 +1049,27 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
       const res = await fetch(url, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
-      if (res.ok) {
-        const data = await res.json();
-        setSelectedBusiness(prev => ({ ...prev, upgrade_cost_data: data }));
-      }
-    } catch (e) { console.error('Failed to fetch upgrade cost', e); }
+      if (!res.ok) throw new Error(`upgrade-cost ${res.status}`);
+      const data = await res.json();
+      if (upgradeAsk.current === ask) setSelectedBusiness(prev => ({ ...prev, upgrade_cost_data: data }));
+    } catch (e) {
+      console.error('Failed to fetch upgrade cost', e);
+      if (upgradeAsk.current !== ask) return;
+      toast.error(t('loadDataErr') || 'Failed to load data');
+      setShowUpgradeModal(false);
+    }
   };
+
+  // The bot's «Upgrade to Lv. 1» button (?upgrade=1): the upgrade window of the leased level-0 business opens by itself
+  useEffect(() => {
+    if (isLoading || searchParams.get('upgrade') !== '1') return;
+    setSearchParams((p) => { p.delete('upgrade'); return p; }, { replace: true });
+    const i = businesses.findIndex((b) => b.level === 0 && !b.tutorial);
+    if (i < 0) return;                                      // upgraded already or the lease is over
+    setActiveBizIndex(i);
+    bizCarouselRef.current?.children?.[i]?.scrollIntoView({ inline: 'start', block: 'nearest' });
+    openUpgradeFor(businesses[i]);
+  }, [isLoading, searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Открыть модалку ремонта для конкретного бизнеса (стоимость подгружается с API).
   const openRepairFor = async (biz) => {
@@ -1767,7 +1788,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                 <div className="flex justify-between text-sm">
                   <span className="text-text-muted">{t('upgradeProduction')}:</span>
                   <span className="text-green-400">
-                    {selectedBusiness.upgrade_cost_data?.current_production || '?'} → {selectedBusiness.upgrade_cost_data?.next_production || '?'} {t('unitsShort') || 'ед.'}
+                    {upgradeCost ? `${upgradeCost.current_production || '?'} → ${upgradeCost.next_production || '?'}` : '…'} {t('unitsShort') || 'ед.'}
                   </span>
                 </div>
                 {/* Consumption */}
@@ -1781,7 +1802,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                 <div className="flex justify-between text-sm">
                   <span className="text-text-muted">{t('upgradeStorage')}:</span>
                   <span className="text-white">
-                    {selectedBusiness.upgrade_cost_data?.current_storage || '?'} → {selectedBusiness.upgrade_cost_data?.next_storage || '?'}
+                    {upgradeCost ? `${upgradeCost.current_storage || '?'} → ${upgradeCost.next_storage || '?'}` : '…'}
                   </span>
                 </div>
               </div>
@@ -1793,7 +1814,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                 <div className="flex justify-between items-center">
                   <span className="text-text-muted text-sm">$CITY:</span>
                   <span className="text-xl font-bold text-blue-400">
-                    {formatCity(selectedBusiness.upgrade_cost_data?.cost?.city || 0)} $CITY
+                    {upgradeCost ? formatCity(upgradeCost.cost?.city || 0) : '…'} $CITY
                   </span>
                 </div>
                 {/* Resource requirements */}
@@ -1828,7 +1849,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
             <Button 
               onClick={handleUpgrade} 
               className="bg-blue-600 w-full"
-              disabled={isUpgrading || (selectedBusiness?.upgrade_cost_data?.resource_have != null
+              disabled={isUpgrading || !upgradeCost || (selectedBusiness?.upgrade_cost_data?.resource_have != null
                 && selectedBusiness.upgrade_cost_data.resource_have < Number(selectedBusiness.upgrade_cost_data.cost?.resource_amount || 0))}
             >
               {isUpgrading ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}

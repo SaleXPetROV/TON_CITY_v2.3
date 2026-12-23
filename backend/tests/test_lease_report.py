@@ -93,13 +93,28 @@ def test_evening_card_shows_the_lease_against_ownership():
         doc = lr.evening_doc(biz, d, "ru")
         assert doc["title"] == "📊 Сравнение доходов во время аренды"
         assert doc["blocks"][0]["h"] == "☀️ Солнечная станция — Энергия"
-        assert {"p": "Статус: Аренда · Уровень 0"} in doc["blocks"]
+        assert {"kv": ["Статус:", "Аренда · Уровень 0"]} in doc["blocks"]
         rows = next(b["table"]["rows"] for b in doc["blocks"] if "table" in b)
         assert ["Получение реальных средств", "❌", "✅"] in rows and ["Срок владения", "72 ч", "Бессрочно"] in rows
         quote = next(b["quote"] for b in doc["blocks"] if "quote" in b)
         assert "245 бонусных $CITY" in quote and "245 $CITY — на реальном балансе" in quote
-        assert doc["actions"] == [{"label": "Купить бизнес за 6 500 $CITY", "path": "/my-businesses",
-                                   "start": "go-businesses", "intent": "primary"}]
+        assert doc["actions"] == [{"label": "Прокачать на ур. 1 за 6 500 $CITY",
+                                   "path": "/my-businesses?upgrade=1", "start": "go-upgrade", "intent": "primary"}]
+        assert lr.plain_text(doc, html=True) == (                        # the owner's text, 23 Dec 2026
+            "<b>☀️ Солнечная станция — Энергия</b>\n\n"
+            "<b>Статус:</b> Аренда · Уровень 0\n"
+            f"<b>Осталось времени:</b> {doc['blocks'][2]['kv'][1]}\n"
+            f"• <b>Производительность:</b> {lr._num(d['per_day'])} ед./сутки\n"
+            f"• Выпуск продукции за смену:\n   - L0 — Аренда {lr._num(d['per_shift'])}\n   - L1 — Владение {lr._num(d['per_shift'])}\n"
+            "• Получение реальных средств: L0 — Аренда ❌ · L1 — Владение ✅\n"
+            "• Возможность прокачки: L0 — Аренда ❌ · L1 — Владение ✅\n"
+            "• Возможность перепродажи бизнеса: L0 — Аренда ❌ · L1 — Владение ✅\n"
+            "• Срок владения:\n   - L0 — Аренда 72 ч\n   - L1 — Владение Бессрочно\n\n"
+            "💰 За время аренды вы заработали 245 бонусных $CITY.\n"
+            "При владении бизнесом первого уровня ваш результат за этот период составил бы 245 $CITY — на реальном балансе.")
+        for lang in lr.LANGS:
+            text = lr.plain_text(lr.evening_doc(biz, d, lang), html=True)
+            assert text.count("<b>") == 4 and "{" not in text and "100%" not in text, (lang, text)
     run(go())
 
 
