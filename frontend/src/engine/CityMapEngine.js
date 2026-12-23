@@ -19,6 +19,7 @@ const TO_SPRITE = { chip_factory: 'chips_factory', logistics: 'logistics_hub', r
 const DCOL = { 1: '#ff2bd6', 2: '#00f0ff', 3: '#ffd84d', 4: '#39ff88' };
 const DISPLAY = { '1x1': 0.92, '1x2': 0.94, '2x2': 0.8, '3x3': 0.72 };
 const fmt = (v) => Math.round(v || 0).toLocaleString('ru-RU');
+const LIVE_ZOOM = 0.8;   // zoomed in at least this much: night lights, blackout and animated skins move
 const absUrl = (u) => (u && u.startsWith('/api/') ? `${process.env.REACT_APP_BACKEND_URL || ''}${u}` : u);
 const stageOf = (lvl) => (lvl <= 3 ? 1 : lvl <= 6 ? 2 : 3);
 const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
@@ -61,7 +62,7 @@ export class CityMapEngine {
   }
 
   destroy() {
-    cancelAnimationFrame(this.raf); clearTimeout(this._beaconTimer); clearInterval(this._nightTimer); clearInterval(this._boTimer); clearInterval(this._shipTimer); this._nightCache = null; this._deadCache = null;
+    cancelAnimationFrame(this.raf); clearTimeout(this._beaconTimer); clearTimeout(this._animTimer); clearInterval(this._nightTimer); clearInterval(this._boTimer); clearInterval(this._shipTimer); this._nightCache = null; this._deadCache = null;
     if (this._unsub) this._unsub();
     this._unbind();
     if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
@@ -153,7 +154,7 @@ export class CityMapEngine {
     // a slow «breathing» of the lights: ~7 frames/s, only while night is on, the tab is visible, the map is zoomed in
     // (from far away it can't be seen — no redraws then) and motion is allowed
     const calm = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (this.night && !calm) this._nightTimer = setInterval(() => { if (!document.hidden && !this._down && this.cam.z >= 0.8) this._invalidate(); }, 150);
+    if (this.night && !calm) this._nightTimer = setInterval(() => { if (!document.hidden && !this._down && this.cam.z >= LIVE_ZOOM) this._invalidate(); }, 150);
     this._invalidate();
   }
   /** «Блэкаут острова»: {active, towers} from /api/blackout. While a blackout is on, the map is night and every
@@ -168,7 +169,7 @@ export class CityMapEngine {
     Object.values((bo && bo.towers) || {}).forEach((t) => (t.ids || []).forEach((id) => id && ids.add(id)));
     this._heroIds = ids;
     if (on && !this._boTimer && !this.night) {         // the dead city still «breathes» in the lit districts
-      this._boTimer = setInterval(() => { if (!document.hidden && !this._down && this.cam.z >= 0.8) this._invalidate(); }, 200);
+      this._boTimer = setInterval(() => { if (!document.hidden && !this._down && this.cam.z >= LIVE_ZOOM) this._invalidate(); }, 200);
     }
     if (!on && this._boTimer) { clearInterval(this._boTimer); this._boTimer = 0; }
     if (was !== on) this._nightCache = this._nightCache || null;
@@ -412,7 +413,14 @@ export class CityMapEngine {
         else mirror = !mirror;                           // no 2×1 picture: the 1×2 one, mirrored, stands along x
       }
       const im = this._img(u); if (!im) return { pending: true };
-      return place(im, fm, tuneOf(t, view), mirror);
+      const s = place(im, fm, tuneOf(t, view), mirror);
+      // an animated skin (GIF): its frames sheet; until it loads the still (first frame) is shown
+      const a = fm.anim;
+      if (a && a.url && (a.sheet = a.sheet || this._img(absUrl(a.url)))) {
+        if (!a.ends) { let t = 0; a.ends = a.dur.map((d) => (t += d)); }   // when each frame ends in the loop
+        s.anim = a;
+      }
+      return s;
     };
     // admin skin editor: every building of the edited type shows the group's picture with the unsaved sliders
     if (pv && pv.skin && pv.skin.url && (TO_SPRITE[b.type] || b.type) === pv.type) {
@@ -490,11 +498,29 @@ export class CityMapEngine {
   }
 
   /** Draw a building sprite (mirrored ones are flipped around their anchor). */
-  _drawSprite(g, s) {
-    if (!s.mirror) { g.drawImage(s.im, s.x, s.y, s.dw, s.dh); return; }
-    g.save(); g.translate(2 * s.cx, 0); g.scale(-1, 1);
-    g.drawImage(s.im, 2 * s.cx - s.x - s.dw, s.y, s.dw, s.dh);
-    g.restore();
+  _drawSprite(g, s) { this._blit(g, s, s.im, null, s.x, s.y, s.dw, s.dh); }
+
+  /** Draw `im` (or the `src` [x, y, w, h] part of it) at x, y, w, h; a mirrored sprite flipped around its anchor. */
+  _blit(g, s, im, src, x, y, w, h) {
+    if (s.mirror) { g.save(); g.translate(2 * s.cx, 0); g.scale(-1, 1); x = 2 * s.cx - x - w; }
+    if (src) g.drawImage(im, src[0], src[1], src[2], src[3], x, y, w, h); else g.drawImage(im, x, y, w, h);
+    if (s.mirror) g.restore();
+  }
+
+  /** A building by day: an animated skin plays its frames when zoomed in (like the night lights). */
+  _drawBuilding(g, s) {
+    if (s.anim && this.cam.z >= LIVE_ZOOM) this._drawFrame(g, s, s.anim); else this._drawSprite(g, s);
+  }
+
+  /** The current frame of an animated skin: a cell of its sheet, drawn over the box the animation moves in. */
+  _drawFrame(g, s, a) {
+    const { ends, cols, fw, fh, box } = a;
+    const t = (this._animT || 0) % ends[ends.length - 1];
+    let i = 0;
+    while (i < ends.length - 1 && t >= ends[i]) i++;
+    this._animNext = Math.min(this._animNext, ends[i] - t);          // when the next frame is due
+    this._blit(g, s, a.sheet, [(i % cols) * fw, Math.floor(i / cols) * fh, fw, fh],
+      s.x + box[0] * s.dw, s.y + box[1] * s.dh, box[2] * s.dw, box[3] * s.dh);
   }
 
   /** Night look of a picture, built once per image: the picture darkened to moonlight blue, its lit parts
@@ -637,7 +663,7 @@ export class CityMapEngine {
     this.dirty = false;
     const g = this.ctx, m = this._model(), st = this._state(), z = this.cam.z;
     const bo = !!(this.blackout && this.blackout.active), night = this.night || bo;
-    this._nightBuilt = 0; this._nightMore = false; this._nightT = performance.now() / 1000;
+    this._nightBuilt = 0; this._nightMore = false; this._nightT = performance.now() / 1000; this._animT = performance.now(); this._animNext = Infinity;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     const sea = g.createLinearGradient(0, 0, 0, this.h);
     if (night) { sea.addColorStop(0, '#061a33'); sea.addColorStop(1, '#010612'); }
@@ -752,7 +778,7 @@ export class CityMapEngine {
       if (bo && this._boDark(c.district)) {           // blackout: a dead building
         const dead = this._deadOf(s.im);
         this._drawSprite(g, dead ? { ...s, im: dead } : s);
-      } else if (night) this._drawNight(g, s, c.q * 1.7 + c.r * 2.9); else this._drawSprite(g, s);
+      } else if (night) this._drawNight(g, s, c.q * 1.7 + c.r * 2.9); else this._drawBuilding(g, s);
       // the heroes of the last blackout: their buildings shine gold
       if (this._heroIds && this._heroIds.size && c.owner && this._heroIds.has(c.owner)) this._outline(g, s, '#ffc94a', 2.4, 2.6);
       this._hit.push({ c, x: s.x, y: s.top, w: s.dw, h: s.y + s.dh - s.top, cx: s.cx, top: s.top, im: s.im, sx: s.x, sy: s.y, dw: s.dw, dh: s.dh, mirror: s.mirror });
@@ -802,6 +828,16 @@ export class CityMapEngine {
     this._drawDistricts(m, st);
     this._drawBlackout(m);
     this._drawMinimap(m);
+    // animated skins on screen: redraw when their next frame is due, at most ~12 times a second (nothing animated
+    // in view: no timer). A hidden tab or a drag (it redraws anyway) only checks back later.
+    if (this._animNext < Infinity && !this._animTimer) {
+      const tick = () => {
+        this._animTimer = 0;
+        if (document.hidden || this._down) { this._animTimer = setTimeout(tick, 500); return; }
+        this._invalidate();
+      };
+      this._animTimer = setTimeout(tick, Math.max(80, this._animNext));
+    }
   }
 
   _pill(cx, cy, text, bg, fg, border, font = '800 12px "Segoe UI", Arial') {

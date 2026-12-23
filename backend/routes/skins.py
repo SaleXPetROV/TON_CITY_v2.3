@@ -194,14 +194,20 @@ def create_skins_admin_router(db, admin_dependency):
         if not raw or len(raw) > 12 * 1024 * 1024:
             raise HTTPException(status_code=400, detail="file is empty or larger than 12 MB")
         try:
-            from core.sprite_art import make_sprite
-            webp, meta = make_sprite(raw, TIER[business_type], business_type)
+            from core.sprite_art import make_sprite_any
+            import asyncio as _asyncio
+            # a GIF / animated WebP gives a still (first frame) + a sheet of frames the map plays
+            webp, sheet, meta = await _asyncio.to_thread(make_sprite_any, raw, TIER[business_type], business_type)
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"cannot process the image: {e}")
         d = skins_dir() / g / business_type; d.mkdir(parents=True, exist_ok=True)
-        name = f"{'alt_' if view == 'alt' else ''}{'all' if stage == 'all' else stage}_{int(_time.time())}.webp"
-        (d / name).write_bytes(webp)
-        url = f"/api/skins/file/{g}/{business_type}/{name}"
+        base = f"{'alt_' if view == 'alt' else ''}{'all' if stage == 'all' else stage}_{int(_time.time())}"
+        prefix = f"/api/skins/file/{g}/{business_type}/"
+        (d / f"{base}.webp").write_bytes(webp)
+        url = f"{prefix}{base}.webp"
+        if sheet:
+            (d / f"{base}_anim.webp").write_bytes(sheet)
+            meta["anim"]["url"] = f"{prefix}{base}_anim.webp"
         gname = (group_name or "").strip() or ((await db.business_skins.find_one({"group_key": g}, {"_id": 0, "group_name": 1})) or {}).get("group_name") or g
         if view == "alt":
             # the 2×1 view of a 1×2 business: stored next to the main picture of the same levels

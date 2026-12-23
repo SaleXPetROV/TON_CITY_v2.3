@@ -305,8 +305,11 @@ export default function CitySpritesPanel({ token, group = 'standard', groupName 
       if (isGroup) {
         fd.append('group_key', group); fd.append('group_name', groupName || ''); fd.append('business_type', type);
         fd.append('stage', allStages ? 'all' : stage); fd.append('view', alt ? 'alt' : 'main'); fd.append('file', file);
-        await axios.post(`${BACKEND_URL}/api/admin/skins/upload`, fd, headers);
-        await loadGroup(); toast.success('Картинка загружена — она уже на карте у игроков с этим скином');
+        const r = await axios.post(`${BACKEND_URL}/api/admin/skins/upload`, fd, headers);
+        const anim = (r.data?.meta || r.data?.meta_alt || {}).anim;
+        await loadGroup();
+        toast.success(anim ? `Анимация загружена: ${anim.n} кадров — она уже на карте у игроков с этим скином`
+          : 'Картинка загружена — она уже на карте у игроков с этим скином');
       } else if (mode.startsWith('newpark:')) {
         fd.append('size', mode.slice(8)); fd.append('file', file);
         const r = await axios.post(`${BACKEND_URL}/api/admin/city-sprites/park-upload`, fd, headers);
@@ -412,7 +415,7 @@ export default function CitySpritesPanel({ token, group = 'standard', groupName 
   return (
     <div className="space-y-4" data-testid="city-sprites-panel">
       <div className="flex items-center gap-2"><Building2 className="w-5 h-5 text-cyan-300" /><span className="font-bold text-white">{isGroup ? `Скины группы «${groupName || group}» на карте` : 'Спрайты зданий и парков на карте'}</span></div>
-      <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" className="hidden" data-testid="cs-file"
+      <input ref={fileRef} type="file" accept={`image/png,image/jpeg,image/webp${isGroup ? ',image/gif' : ''}`} className="hidden" data-testid="cs-file"
         onChange={(e) => upload(e.target.files?.[0], fileRef.current?.dataset.all === '1')} />
       <div className="grid lg:grid-cols-[260px_1fr] gap-4">
         <Card className="glass-panel border-white/10">
@@ -511,7 +514,7 @@ export default function CitySpritesPanel({ token, group = 'standard', groupName 
             </div>
             <div className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2" data-testid="cs-replace">
               <div className="text-sm font-bold text-white">{isGroup ? 'Картинка группы' : park ? 'Заменить картинку парка' : 'Заменить спрайт'}</div>
-              <div className="text-[11px] text-text-muted">PNG/JPG/WEBP до 12 МБ. Тёмный фон вырезается автоматически; картинка с прозрачным фоном берётся как есть. {park ? 'Земля парка сама встаёт на квадрат.' : 'Фундамент сам встаёт на участок.'}{orient ? ` Загружается картинка вида ${view === 'alt' ? '2×1 (здание вытянуто вдоль другой стороны)' : '1×2'}; переключите «Вид 1×2 / Вид 2×1» сверху.` : ''}</div>
+              <div className="text-[11px] text-text-muted">PNG/JPG/WEBP до 12 МБ. Тёмный фон вырезается автоматически; картинка с прозрачным фоном берётся как есть.{isGroup ? ' Можно GIF: анимация сожмётся (до 14 кадров/с, 48 кадров) и будет играть на карте; обработка займёт до минуты.' : ''} {park ? 'Земля парка сама встаёт на квадрат.' : 'Фундамент сам встаёт на участок.'}{orient ? ` Загружается картинка вида ${view === 'alt' ? '2×1 (здание вытянуто вдоль другой стороны)' : '1×2'}; переключите «Вид 1×2 / Вид 2×1» сверху.` : ''}</div>
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" disabled={busy} onClick={() => pickFile(false)} data-testid="cs-upload">{park ? 'Загрузить картинку' : `Для стадии ${stage}`}</Button>
                 {!park && <Button size="sm" variant="outline" disabled={busy} onClick={() => pickFile(true)}>Для всех стадий</Button>}
