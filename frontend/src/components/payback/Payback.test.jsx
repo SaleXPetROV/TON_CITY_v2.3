@@ -1,8 +1,12 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import PaybackButton, { UpgradePaybackLine } from './Payback';
+import PaybackButton, { ProfitLine, UpgradePaybackLine } from './Payback';
 
-jest.mock('@radix-ui/primitive/is-development', () => ({ IS_DEVELOPMENT: false }), { virtual: true });
+// jest can't resolve radix's subpath exports: a plain window is enough here
+jest.mock('@/components/ui/dialog', () => {
+  const Box = ({ children, className, ...p }) => <div {...p}>{children}</div>;
+  return { Dialog: ({ open, children }) => (open ? <div>{children}</div> : null), DialogContent: Box, DialogHeader: Box, DialogTitle: Box };
+});
 
 const savedFetch = global.fetch;
 let host;
@@ -49,4 +53,23 @@ it.each([[12, '~12 дн.'], [null, 'неизвестен']])('upgrade line shows
   const line = host.querySelector('[data-testid="upgrade-material"]');
   expect(line.textContent).toContain('40 ×');
   expect(line.textContent).toContain(text);
+});
+
+it.each([
+  [71.7, 'Предполагаемая прибыль:72 $CITY (0.072 GRAM)/сутки'],
+  [null, 'Предполагаемая прибыль:до 6,260 $CITY (6.26 GRAM)/сутки'],      // no trades: the ideal day is a ceiling
+  [-12.4, 'Предполагаемая прибыль:-12 $CITY (-0.012 GRAM)/сутки'],
+])('profit line under the inputs: forecast %s', async (forecast, text) => {
+  const scenario = { days: 96.2, day: { profit_city: forecast } };
+  const answer = { days: 40, invest_city: 6900, day: { profit_city: 6260 }, scenarios: { conservative: scenario, base: scenario, high: scenario } };
+  global.fetch = jest.fn(async () => ({ ok: true, json: async () => answer }));
+  await act(async () => root.render(<><ProfitLine type="scrap" priceTon={6.9} /><PaybackButton type="scrap" priceTon={6.9} /></>));
+  expect(host.querySelector('[data-testid="estimated-profit"]').textContent).toBe(text);
+  expect(global.fetch).toHaveBeenCalledTimes(1);                            // both blocks share one request
+});
+
+it('profit line disappears when the server has no answer', async () => {
+  global.fetch = jest.fn(async () => ({ ok: false }));
+  await act(async () => root.render(<ProfitLine type="scrap" />));
+  expect(host.querySelector('[data-testid="estimated-profit"]')).toBeNull();
 });

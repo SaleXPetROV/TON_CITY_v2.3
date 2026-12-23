@@ -22,22 +22,55 @@ const nextText = (T, nx) => (nx.days == null ? f(T.nextNever, { l: nx.level, c: 
   : nx.mode === 'full' ? f(T.nextFull, { l: nx.level, c: n0(nx.cost_city), p: n0(nx.profit_city), d: dd(nx.days) })
     : f(T.next, { l: nx.level, c: n0(nx.cost_city), e: n0(nx.extra_city), d: dd(nx.days) }));
 
+const inflight = {};                                  // url → request: two blocks of one window share one answer
+const load = (url) => {
+  if (!inflight[url]) {
+    const tk = localStorage.getItem('token');
+    inflight[url] = fetch(url, { headers: tk ? { Authorization: `Bearer ${tk}` } : {} })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null).finally(() => { delete inflight[url]; });
+  }
+  return inflight[url];
+};
+
+/** undefined — loading, null — no answer */
+function usePayback({ bizId, type, level = 1, priceTon }) {
+  const [data, setData] = useState(undefined);
+  useEffect(() => {
+    let alive = true;
+    const url = bizId ? `${API}/payback/business/${bizId}`
+      : type ? `${API}/payback/type/${type}?level=${level || 1}${priceTon != null ? `&price_ton=${priceTon}` : ''}` : null;
+    setData(url ? undefined : null);
+    if (url) load(url).then((d) => { if (alive) setData(d); });
+    return () => { alive = false; };
+  }, [bizId, type, level, priceTon]);
+  return data;
+}
+
+/** «Предполагаемая прибыль: n $CITY (n/1000 GRAM)/сутки» — the base market forecast, the one the payback days next to
+ *  it are counted from. Too few trades to forecast → the ideal day, written as «до n» (all output sold). */
+export function ProfitLine({ type, level = 1, priceTon, lang = 'ru' }) {
+  const T = useUiText('payback', lang, L);
+  const data = usePayback({ type, level, priceTon });
+  const forecast = data?.scenarios?.base?.day?.profit_city;
+  const profit = forecast ?? data?.day?.profit_city;
+  if (data !== undefined && profit == null) return null;
+  const city = Number(Number(profit).toFixed(Math.abs(profit) < 10 ? 1 : 0));
+  const num = (v) => v.toLocaleString('en-US', { maximumFractionDigits: 4 });      // like the price in the same window
+  return (
+    <div className="flex flex-wrap items-center gap-x-1 text-green-400" data-testid="estimated-profit">
+      <span>{T.est}:</span>
+      <span className={`font-semibold tabular-nums ${city <= 0 ? 'text-amber-300' : ''}`}>
+        {data === undefined ? '…' : f(forecast == null && city > 0 ? T.estMax : T.estDay, { c: num(city), g: num(city / 1000) })}
+      </span>
+    </div>
+  );
+}
+
 /** bizId — my business; or type + level + priceTon — a lot on the map. variant 'chip' (business screen) | 'line'. */
 export default function PaybackButton({ bizId, type, level = 1, priceTon, lang = 'ru', variant = 'line', className = '' }) {
   const T = useUiText('payback', lang, L);
-  const [data, setData] = useState(null);
+  const data = usePayback({ bizId, type, level, priceTon });
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    const tk = localStorage.getItem('token');
-    setData(null);
-    const url = bizId ? `${API}/payback/business/${bizId}`
-      : type ? `${API}/payback/type/${type}?level=${level || 1}${priceTon != null ? `&price_ton=${priceTon}` : ''}` : null;
-    if (!url) return undefined;
-    fetch(url, { headers: tk ? { Authorization: `Bearer ${tk}` } : {} }).then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (alive) setData(d); }).catch(() => {});
-    return () => { alive = false; };
-  }, [bizId, type, level, priceTon]);
   if (!data || data.days === undefined) return null;
   const never = data.days === null && data.invest_city != null;
   if (data.invest_city == null && !data.day) return null;

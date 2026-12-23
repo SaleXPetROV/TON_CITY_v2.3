@@ -42,7 +42,7 @@ import { useBlackout, serverNow, fmtLeft, useTick } from '@/components/blackout/
 import { bt, dName } from '@/components/blackout/blackoutI18n';
 import SupplyAvailability from '@/components/deliveries/SupplyAvailability';
 import DeliveriesPanel from '@/components/deliveries/DeliveriesPanel';
-import PaybackButton from '@/components/payback/Payback';
+import PaybackButton, { ProfitLine } from '@/components/payback/Payback';
 import ResIcon from '@/components/ResIcon';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
@@ -272,6 +272,20 @@ const BUY_I18N = {
   ko: { short: '$CITY 부족: 필요 {need}, 보유 {have}', confirm: '이 사업체를 {price} $CITY에 구매할까요?' },
   id: { short: '$CITY tidak cukup: perlu {need}, kamu punya {have}', confirm: 'Beli bisnis ini seharga {price} $CITY?' },
 };
+
+/** What a map cell's forecast is asked for: the business, its level (a level-0 one works like level 1) and the price
+ *  the player would pay — a lot, a level-0 buyout or a free plot. */
+function paybackQuote(cell, listings) {
+  const lot = listings[`${cell.q ?? cell.x},${cell.r ?? cell.y}`];
+  const priceCity = lot && cell.owner ? lot.price_city
+    : cell.business?.is_zero_business ? cell.business?.zero_price_city
+      : !cell.owner ? cell.price_city : null;
+  return {
+    type: cell.business?.type || cell.pre_business,
+    level: Math.max(1, cell.business?.level || 1),
+    priceTon: priceCity ? Number(priceCity) / 1000 : undefined,
+  };
+}
 
 export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   const navigate = useNavigate();
@@ -2001,6 +2015,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
                             );
                           });
                         })()}
+                        <ProfitLine {...paybackQuote(selectedCell, landListings)} lang={lang} />
                       </div>
                     )}
                     {/* Production chain: what this business is made from and where its resource goes */}
@@ -2176,15 +2191,10 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
                 )}
                 {/* before buying: how fast it pays back in ideal conditions (a free lot / a level-0 business / a player's lot) */}
                 {selectedCell.owner !== user?.id && (selectedCell.business?.type || selectedCell.pre_business) && (() => {
-                  const lot = landListings[`${selectedCell.q ?? selectedCell.x},${selectedCell.r ?? selectedCell.y}`];
-                  const priceCity = lot && selectedCell.owner ? lot.price_city
-                    : selectedCell.business?.is_zero_business ? selectedCell.business?.zero_price_city
-                      : !selectedCell.owner ? selectedCell.price_city : null;
-                  const lvl = Math.max(1, selectedCell.business?.level || 1);
+                  const quote = paybackQuote(selectedCell, landListings);
                   return (
                     <div className="mt-2">
-                      <PaybackButton key={`${selectedCell.x},${selectedCell.y},${priceCity}`} type={selectedCell.business?.type || selectedCell.pre_business}
-                        level={lvl} priceTon={priceCity ? Number(priceCity) / 1000 : undefined} lang={lang} />
+                      <PaybackButton key={`${selectedCell.x},${selectedCell.y},${quote.priceTon}`} {...quote} lang={lang} />
                     </div>
                   );
                 })()}

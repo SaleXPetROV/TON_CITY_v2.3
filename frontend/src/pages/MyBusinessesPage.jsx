@@ -1700,7 +1700,10 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                   data-testid={`action-repair-${activeBiz.id}`}
                   className="w-16 sm:w-20 shrink-0 min-h-[3.25rem] rounded-xl bg-indigo-500/15 border border-indigo-400/30 flex flex-col items-center justify-center gap-0.5 text-indigo-300 hover:brightness-110 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                 >
-                  <Wrench className="w-4 h-4" />
+                  <span className={`text-[13px] sm:text-sm font-extrabold leading-tight tabular-nums ${(activeBiz.durability ?? 0) < 30 ? 'text-red-400' : 'text-white'}`}
+                    data-testid={`action-repair-durability-${activeBiz.id}`}>
+                    {(activeBiz.durability ?? 0).toFixed(1)}%
+                  </span>
                   <span className="text-[8px] sm:text-[10px] font-bold uppercase tracking-wide leading-tight">{al('repair')}</span>
                 </button>
 

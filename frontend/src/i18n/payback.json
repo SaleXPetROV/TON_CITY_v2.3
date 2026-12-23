@@ -32,7 +32,10 @@
   "tradeCount": "Сделок за период",
   "material": "Материал для улучшения: {q} × {r}",
   "materialDays": "Накопить по нынешнему объёму рынка — не раньше чем за ~{d} дн.",
-  "materialUnknown": "Срок накопления материала пока неизвестен: мало сделок."
+  "materialUnknown": "Срок накопления материала пока неизвестен: мало сделок.",
+  "est": "Предполагаемая прибыль",
+  "estDay": "{c} $CITY ({g} GRAM)/сутки",
+  "estMax": "до {c} $CITY ({g} GRAM)/сутки"
  },
  "en": {
   "btn": "Pays back in ~{d} d",
@@ -67,7 +70,10 @@
   "tradeCount": "Trades in period",
   "material": "Upgrade material: {q} × {r}",
   "materialDays": "At the current market volume it takes at least ~{d} d to collect.",
-  "materialUnknown": "Time to collect the material is unknown yet: too few trades."
+  "materialUnknown": "Time to collect the material is unknown yet: too few trades.",
+  "est": "Estimated profit",
+  "estDay": "{c} $CITY ({g} GRAM)/day",
+  "estMax": "up to {c} $CITY ({g} GRAM)/day"
  },
  "es": {
   "btn": "Se recupera en ~{d} d",
@@ -92,7 +98,10 @@
   "nextFull": "Mejora al nivel {l}: {c} $CITY, {p} $CITY de beneficio al día — el negocio se amortiza en ~{d} d.",
   "material": "Material de mejora: {q} × {r}",
   "materialDays": "Con el volumen actual del mercado, reunirlo lleva al menos ~{d} d.",
-  "materialUnknown": "Aún no se sabe cuánto tardará reunir el material: hay pocas operaciones."
+  "materialUnknown": "Aún no se sabe cuánto tardará reunir el material: hay pocas operaciones.",
+  "est": "Beneficio estimado",
+  "estDay": "{c} $CITY ({g} GRAM)/día",
+  "estMax": "hasta {c} $CITY ({g} GRAM)/día"
  },
  "zh": {
   "btn": "约 {d} 天回本",
@@ -117,7 +126,10 @@
   "nextFull": "升级到 {l} 级：{c} $CITY，每天利润 {p} $CITY——企业约 {d} 天回本。",
   "material": "升级材料：{q} × {r}",
   "materialDays": "按当前市场成交量，至少需要约 {d} 天才能凑齐。",
-  "materialUnknown": "暂时无法估计凑齐材料的时间：成交太少。"
+  "materialUnknown": "暂时无法估计凑齐材料的时间：成交太少。",
+  "est": "预计利润",
+  "estDay": "{c} $CITY ({g} GRAM)/天",
+  "estMax": "最高 {c} $CITY ({g} GRAM)/天"
  },
  "fr": {
   "btn": "Rentabilisé en ~{d} j",
@@ -142,7 +154,10 @@
   "nextFull": "Amélioration au niv. {l} : {c} $CITY, {p} $CITY de profit par jour — l’entreprise est rentabilisée en ~{d} j.",
   "material": "Matériau d'amélioration : {q} × {r}",
   "materialDays": "Au volume actuel du marché, il faut au moins ~{d} j pour le réunir.",
-  "materialUnknown": "Délai pour réunir le matériau encore inconnu : trop peu de transactions."
+  "materialUnknown": "Délai pour réunir le matériau encore inconnu : trop peu de transactions.",
+  "est": "Bénéfice estimé",
+  "estDay": "{c} $CITY ({g} GRAM)/jour",
+  "estMax": "jusqu’à {c} $CITY ({g} GRAM)/jour"
  },
  "de": {
   "btn": "Amortisiert in ~{d} T.",
@@ -167,7 +182,10 @@
   "nextFull": "Upgrade auf Stufe {l}: {c} $CITY, {p} $CITY Gewinn pro Tag — das Unternehmen amortisiert sich in ~{d} T.",
   "material": "Material für das Upgrade: {q} × {r}",
   "materialDays": "Beim aktuellen Marktvolumen dauert das Sammeln mindestens ~{d} T.",
-  "materialUnknown": "Die Sammeldauer für das Material ist noch unbekannt: zu wenige Abschlüsse."
+  "materialUnknown": "Die Sammeldauer für das Material ist noch unbekannt: zu wenige Abschlüsse.",
+  "est": "Geschätzter Gewinn",
+  "estDay": "{c} $CITY ({g} GRAM)/Tag",
+  "estMax": "bis zu {c} $CITY ({g} GRAM)/Tag"
  },
  "ja": {
   "btn": "約 {d} 日で回収",
@@ -192,7 +210,10 @@
   "nextFull": "Lv{l}へ強化：{c} $CITY、1日の利益 {p} $CITY — ビジネスは約{d}日で回収。",
   "material": "アップグレード素材：{q} × {r}",
   "materialDays": "現在の市場取引量では、集めるのに最低でも約{d}日かかります。",
-  "materialUnknown": "素材を集める期間はまだ不明です：取引が少なすぎます。"
+  "materialUnknown": "素材を集める期間はまだ不明です：取引が少なすぎます。",
+  "est": "予想利益",
+  "estDay": "{c} $CITY ({g} GRAM)/日",
+  "estMax": "最大 {c} $CITY ({g} GRAM)/日"
  },
  "ko": {
   "btn": "약 {d}일 만에 회수",
@@ -217,7 +238,10 @@
   "nextFull": "{l}레벨 업그레이드: {c} $CITY, 하루 이익 {p} $CITY — 사업체는 약 {d}일 만에 회수됩니다.",
   "material": "업그레이드 재료: {q} × {r}",
   "materialDays": "현재 시장 거래량으로는 모으는 데 최소 약 {d}일이 걸립니다.",
-  "materialUnknown": "재료를 모으는 기간은 아직 알 수 없습니다: 거래가 너무 적습니다."
+  "materialUnknown": "재료를 모으는 기간은 아직 알 수 없습니다: 거래가 너무 적습니다.",
+  "est": "예상 수익",
+  "estDay": "{c} $CITY ({g} GRAM)/일",
+  "estMax": "최대 {c} $CITY ({g} GRAM)/일"
  },
  "id": {
   "btn": "Balik modal ~{d} hr",
@@ -242,6 +266,9 @@
   "nextFull": "Upgrade ke lvl {l}: {c} $CITY, untung {p} $CITY per hari — bisnis balik modal dalam ~{d} hr.",
   "material": "Bahan peningkatan: {q} × {r}",
   "materialDays": "Dengan volume pasar saat ini, mengumpulkannya butuh setidaknya ~{d} hari.",
-  "materialUnknown": "Waktu mengumpulkan bahan belum diketahui: transaksi terlalu sedikit."
+  "materialUnknown": "Waktu mengumpulkan bahan belum diketahui: transaksi terlalu sedikit.",
+  "est": "Perkiraan laba",
+  "estDay": "{c} $CITY ({g} GRAM)/hari",
+  "estMax": "hingga {c} $CITY ({g} GRAM)/hari"
  }
 }
