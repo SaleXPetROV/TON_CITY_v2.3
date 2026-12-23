@@ -19,7 +19,7 @@ export const SECTIONS = [
     '/admin/maintenance', '/admin/settings/sender-wallet', '/admin/settings/email-2fa', '/admin/settings/deposit-address',
     '/admin/settings/telegram-bot', '/admin/transactions?skip=0&limit=50&lang=ru']],
   ['pfPromo', 'Промокоды: реферальный забег', ['/admin/promo/referral-rally/current', '/admin/promo/referral-rally/history']],
-  ['pfContent', 'FAQ и дорожная карта', ['/admin/rules', '/admin/roadmap']],
+  ['pfContent', 'Дорожная карта', ['/admin/roadmap']],
   ['pfPlayers', 'Данные: игроки', ['/economy/config', '/admin/players/filter-options', '/admin/players/search?query=&skip=0&limit=100&sort=new']],
   ['pfPrices', 'Данные: цены, нагрузка, TG-бот', ['/admin/market/prices', '/admin/market/bot-listings', '/admin/load-stats', '/admin/telegram-bot-stats']],
   ['pfRegs', 'Данные: регистрации и рефералы', ['/admin/registrations', '/admin/settings/telegram-registration', '/admin/referrals?sort=active&offset=0&limit=100']],

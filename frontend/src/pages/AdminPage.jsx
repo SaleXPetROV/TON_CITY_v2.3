@@ -46,7 +46,6 @@ import AdminDeliveries from '@/components/admin/AdminDeliveries';
 import AdminPromoRally from '@/components/admin/AdminPromoRally';
 import AdminReferralsList from '@/components/admin/AdminReferralsList';
 import AdminBusinessConfig from '@/components/admin/AdminBusinessConfig';
-import AdminRulesSection from '@/components/admin/AdminRulesSection';
 import AdminRoadmapSection from '@/components/admin/AdminRoadmapSection';
 import { toUserFriendlyAddress } from '@/lib/tonAddress';
 import { tonToCity, formatCity, formatCityBal } from '@/lib/currency';
@@ -2773,7 +2772,6 @@ export default function AdminPage({ user }) {
             <Tabs defaultValue="ann-announcements" className="w-full">
               <TabsList className="mb-4 bg-black/30">
                 <TabsTrigger value="ann-announcements" data-testid="admin-subtab-announcements">Объявления</TabsTrigger>
-                <TabsTrigger value="ann-faq" data-testid="admin-subtab-faq">FAQ</TabsTrigger>
                 <TabsTrigger value="ann-roadmap" data-testid="admin-subtab-roadmap">Дорожная карта</TabsTrigger>
                 <TabsTrigger value="ann-speed" data-testid="admin-subtab-broadcast-speed">Скорость рассылки</TabsTrigger>
               </TabsList>
@@ -3309,9 +3307,6 @@ export default function AdminPage({ user }) {
                 )}
               </div>
             </div>
-              </TabsContent>
-              <TabsContent value="ann-faq">
-                <AdminRulesSection />
               </TabsContent>
               <TabsContent value="ann-roadmap">
                 <AdminRoadmapSection />

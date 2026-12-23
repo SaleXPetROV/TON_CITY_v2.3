@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   Wallet, ArrowDownToLine, ArrowUpFromLine, Landmark, History, Store,
-  Trophy, MessageCircle, Settings, Shield, Headphones, BookOpen, ChevronRight,
+  Trophy, MessageCircle, Settings, Shield, Headphones, ChevronRight,
   AlertCircle, Link2, Map, Lightbulb,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -28,7 +28,6 @@ const SECTIONS = {
   account:   { ru: 'Аккаунт и настройки', en: 'Account & Settings',   es: 'Cuenta',      zh: '账户与设置', fr: 'Compte',      de: 'Konto',       ja: 'アカウント', ko: '계정',      id: 'Akun' },
   help:      { ru: 'Помощь',              en: 'Help',                 es: 'Ayuda',       zh: '帮助',       fr: 'Aide',        de: 'Hilfe',       ja: 'ヘルプ',     ko: '도움말',    id: 'Bantuan' },
 };
-const RULES_LABEL = { ru: 'FAQ / Правила игры', en: 'FAQ / Game rules', es: 'FAQ / Reglas', zh: 'FAQ / 游戏规则', fr: 'FAQ / Règles', de: 'FAQ / Regeln', ja: 'FAQ / ルール', ko: 'FAQ / 규칙', id: 'FAQ / Aturan' };
 const ROADMAP_LABEL = { ru: 'Дорожная карта', en: 'Roadmap', es: 'Hoja de ruta', zh: '路线图', fr: 'Feuille de route', de: 'Roadmap', ja: 'ロードマップ', ko: '로드맵', id: 'Peta jalan' };
 const IDEA_LABEL = { ru: 'Предложить идею', en: 'Suggest an idea', es: 'Sugerir una idea', zh: '提出想法', fr: 'Proposer une idée', de: 'Idee vorschlagen', ja: 'アイデアを提案', ko: '아이디어 제안', id: 'Sarankan ide' };
 const MORE_TITLE = { ru: 'Ещё', en: 'More', es: 'Más', zh: '更多', fr: 'Plus', de: 'Mehr', ja: 'その他', ko: '더보기', id: 'Lainnya' };
@@ -212,17 +211,6 @@ export default function MorePage({ user, refreshBalance }) {
               <Headphones className="w-5 h-5 text-cyan-300" />
             </div>
             <span className="flex-1 text-left text-sm font-semibold text-text-main">{t('support') || 'Написать в поддержку'}</span>
-            <ChevronRight className="w-4 h-4 text-text-muted" />
-          </button>
-          <button
-            onClick={() => nav('/rules')}
-            data-testid="more-rules"
-            className="w-full flex items-center gap-3 p-4 hover:bg-white/5 transition-colors border-b border-white/10"
-          >
-            <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center flex-shrink-0">
-              <BookOpen className="w-5 h-5 text-cyan-300" />
-            </div>
-            <span className="flex-1 text-left text-sm font-semibold text-text-main">{RULES_LABEL[lang] || RULES_LABEL.ru}</span>
             <ChevronRight className="w-4 h-4 text-text-muted" />
           </button>
           <button

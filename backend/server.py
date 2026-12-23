@@ -16653,10 +16653,6 @@ app.include_router(create_promo_router(db))
 app.include_router(create_promo_admin_router(db))
 from routes.demo import create_demo_router
 app.include_router(create_demo_router(db))
-# Game Rules (Правила игры) — admin-authored, user-translated via LibreTranslate
-from routes.rules import create_rules_router
-app.include_router(create_rules_router(db))
-
 from routes.roadmap import create_roadmap_router
 app.include_router(create_roadmap_router(db))
 # Telegram Mini App biometric authentication for withdrawals

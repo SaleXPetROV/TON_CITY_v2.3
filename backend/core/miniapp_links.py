@@ -51,7 +51,6 @@ PAGES: Dict[str, str] = {
     "history": "/history",
     "blackout": "/blackout",
     "roadmap": "/roadmap",
-    "rules": "/rules",
     "calculator": "/calculator",
     "more": "/more",
     "terms": "/terms",

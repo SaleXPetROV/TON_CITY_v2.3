@@ -229,42 +229,6 @@ async def purge_legacy_once(db) -> int:
         return 0
 
 
-async def translate_html_preserving(db, html: str, target_lang: str, source_lang: str = "ru") -> str:
-    """Translate the TEXT inside an HTML string while leaving every tag (and,
-    crucially, embedded <img src="data:..."> pictures) completely untouched.
-
-    We split the markup into tag / text chunks and translate ONLY the text
-    chunks (via the cached translator). This keeps images and formatting
-    (<b>/<i>/<u>/<span style=color>) intact and never sends a huge base64 data
-    URI to the translation backend — perfect for the admin-authored game rules.
-    """
-    if not html or not html.strip():
-        return html
-    if not target_lang or target_lang == source_lang:
-        return html
-    parts = re.split(r'(<[^>]+>)', html)
-    out = []
-    for p in parts:
-        if not p:
-            continue
-        if p.startswith('<') and p.endswith('>'):
-            out.append(p)  # tag (incl. <img> with data-URI) — keep verbatim
-            continue
-        if not p.strip():
-            out.append(p)  # whitespace-only — keep spacing
-            continue
-        # Preserve leading/trailing whitespace so words next to inline tags
-        # (<b>, <span>, <img>) don't get glued together after translation.
-        m = re.match(r'^(\s*)(.*?)(\s*)$', p, re.DOTALL)
-        lead, core, trail = (m.group(1), m.group(2), m.group(3)) if m else ('', p, '')
-        try:
-            tr = await translate_cached(db, core, target_lang, source_lang)
-        except Exception:  # noqa: BLE001
-            tr = core
-        out.append(f"{lead}{tr or core}{trail}")
-    return ''.join(out)
-
-
 def script_language(text: str) -> str | None:
     """Return the language implied by the text's script when it is unambiguous
     for our 8-language set (Cyrillic→ru, Hangul→ko, Kana→ja, Han-only→zh).

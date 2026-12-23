@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Users, Menu, X, History, Store, Settings, HelpCircle,
-  ScrollText, Map as MapIcon, Lock, Shield, Wallet, Gift, BookOpen, Zap,
+  Map as MapIcon, Lock, Shield, Wallet, Gift, BookOpen, Zap,
 } from 'lucide-react';
 import SmartAvatar from '@/components/SmartAvatar';
 import ReferralsModal from '@/components/ReferralsModal';
@@ -28,7 +28,6 @@ const T = {
   leaderboard: { ru: 'Рейтинг', en: 'Rating', es: 'Ranking', zh: '排行榜', fr: 'Classement', de: 'Rangliste', ja: 'ランキング', ko: '랭킹', id: 'Peringkat' },
   settings: { ru: 'Настройки', en: 'Settings', es: 'Ajustes', zh: '设置', fr: 'Paramètres', de: 'Einstellungen', ja: '設定', ko: '설정', id: 'Pengaturan' },
   help: { ru: 'Помощь', en: 'Help', es: 'Ayuda', zh: '帮助', fr: 'Aide', de: 'Hilfe', ja: 'ヘルプ', ko: '도움말', id: 'Bantuan' },
-  rules: { ru: 'Правила', en: 'Rules', es: 'Reglas', zh: '规则', fr: 'Règles', de: 'Regeln', ja: 'ルール', ko: '규칙', id: 'Aturan' },
   blackout: { ru: 'Блэкаут', en: 'Blackout', es: 'Apagón', zh: '停电', fr: 'Black-out', de: 'Blackout', ja: '停電', ko: '정전', id: 'Pemadaman' },
   roadmap: { ru: 'Дорожная карта', en: 'Roadmap', es: 'Hoja de ruta', zh: '路线图', fr: 'Feuille de route', de: 'Roadmap', ja: 'ロードマップ', ko: '로드맵', id: 'Peta jalan' },
   admin: { ru: 'Админ-панель', en: 'Admin Panel', es: 'Panel de administración', zh: '管理面板', fr: 'Panneau admin', de: 'Admin-Panel', ja: '管理パネル', ko: '관리자 패널', id: 'Panel Admin' },
@@ -73,7 +72,6 @@ export default function BusinessProfileHeader({ user, refreshBalance }) {
     { key: 'marketplace', icon: Store, to: '/marketplace' },
     { key: 'settings', icon: Settings, to: '/settings' },
     { key: 'help', icon: HelpCircle, action: 'support' },
-    { key: 'rules', icon: ScrollText, to: '/rules' },
     { key: 'roadmap', icon: MapIcon, to: '/roadmap' },
   ];
 

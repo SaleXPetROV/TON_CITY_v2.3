@@ -50,7 +50,6 @@ const PrivacyPage = lazy(() => import('@/pages/PrivacyPage'));
 const SupportAgentPage = lazy(() => import('@/pages/SupportAgentPage'));
 const SupportOnlyPage = lazy(() => import('@/pages/SupportOnlyPage'));
 const MorePage = lazy(() => import('@/pages/MorePage'));
-const RulesPage = lazy(() => import('@/pages/RulesPage'));
 const RoadmapPage = lazy(() => import('@/pages/RoadmapPage'));
 const BlackoutPage = lazy(() => import('@/pages/BlackoutPage'));
 
@@ -1152,7 +1151,7 @@ function App() {
                 {/* old links (notifications of the removed supply routes / oligarchs) → the contracts / the blackout */}
                 <Route path="/supply" element={<Navigate to="/trading?tab=operations" replace />} />
                 <Route path="/oligarchs" element={<Navigate to="/blackout" replace />} />
-                <Route path="/rules" element={<RequireAuth user={user} authResolving={authResolving}><RulesPage /></RequireAuth>} />
+                <Route path="/rules" element={<Navigate to="/wiki" replace />} />
               </Routes>
               </Suspense>
               {/* a booster that did not fit (inventory holds 10) → «take $CITY instead?» wherever the player is */}

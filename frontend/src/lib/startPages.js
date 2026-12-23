@@ -30,7 +30,6 @@ export const START_PAGES = {
   history: '/history',
   blackout: '/blackout',
   roadmap: '/roadmap',
-  rules: '/rules',
   calculator: '/calculator',
   more: '/more',
   terms: '/terms',
