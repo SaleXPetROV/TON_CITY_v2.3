@@ -79,9 +79,10 @@ export default function ResourceInfoModal({ id: initialId, amount: initialAmount
 
   const bt = buff ? buffTexts(buff, t) : null;
   return (
-    <div className="fixed inset-0 z-[90] bg-black/70 flex items-end sm:items-center justify-center p-4" onClick={onClose} data-testid="resource-info-modal">
-      <div className={`w-full max-w-sm rounded-2xl p-[1.5px] mb-[var(--bottom-nav-h,0px)] sm:mb-0 ${tier === 3 ? 'res-legendary-frame' : 'bg-white/10'}`} onClick={(e) => e.stopPropagation()}>
-        <div className="rounded-2xl bg-[#0b1020] p-4 space-y-3 max-h-[calc(100dvh-var(--bottom-nav-h,90px)-40px)] overflow-y-auto">
+    // the overlay's padding keeps the window between Telegram's top buttons (--tg-safe-top) and the bottom nav
+    <div className="fixed inset-0 z-[90] bg-black/70 flex items-end sm:items-center justify-center px-4 pt-[calc(var(--tg-safe-top,0px)+0.75rem)] pb-[calc(var(--bottom-nav-h,0px)+0.75rem)] lg:p-4" onClick={onClose} data-testid="resource-info-modal">
+      <div className={`w-full max-w-sm max-h-full flex flex-col rounded-2xl p-[1.5px] ${tier === 3 ? 'res-legendary-frame' : 'bg-white/10'}`} onClick={(e) => e.stopPropagation()}>
+        <div className="rounded-2xl bg-[#0b1020] p-4 space-y-3 min-h-0 overflow-y-auto">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className={`w-14 h-14 rounded-xl flex items-center justify-center text-3xl shrink-0 ${tier === 3 ? 'res-legendary' : 'bg-white/5 border border-white/10'}`}><ResIcon id={id} size="2.6rem" /></div>
