@@ -2351,8 +2351,9 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
 
       {/* Sell Modal */}
       <Dialog open={showSellModal} onOpenChange={setShowSellModal}>
-        <DialogContent className="bg-void border-red-500/20">
-          <DialogHeader>
+        {/* tg-dialog-fit: fits between Telegram's top buttons and the bottom nav; the header and the button stay, the body scrolls */}
+        <DialogContent className="tg-dialog-fit bg-void border-red-500/20 max-h-[90vh] flex flex-col overflow-hidden" data-testid="sell-business-modal">
+          <DialogHeader className="shrink-0 pr-5">
             <DialogTitle className="flex items-center gap-2 text-white">
               <Tag className="w-5 h-5 text-red-400" />
               {t('sellBusinessTitle') || 'Sell business'}
@@ -2376,7 +2377,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
             const businessName = selectedBusiness.config?.name?.[lang] || selectedBusiness.config?.name?.en || selectedBusiness.config?.name?.ru || tBusiness(selectedBusiness.business_type, lang);
             
             return (
-            <div className="space-y-4">
+            <div className="min-h-0 overflow-y-auto space-y-4 -mx-1 px-1">
               <div className="flex items-center gap-4 p-4 bg-white/5 rounded-xl">
                 <span className="text-4xl">{selectedBusiness.config?.icon}</span>
                 <div>
@@ -2475,7 +2476,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
             );
           })()}
           
-          <DialogFooter className="flex-col sm:flex-row gap-2">
+          <DialogFooter className="shrink-0 flex-col sm:flex-row gap-2">
             <Button 
               onClick={handleSellBusiness}
               disabled={
