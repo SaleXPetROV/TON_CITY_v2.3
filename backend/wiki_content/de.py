@@ -518,6 +518,7 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
 - „Allianz-EP der Woche“ — wie viele EP die Allianz seit Montag (MSK) gesammelt hat; am Montag beginnt es bei null.
 - Stufen: 10 → 100 Plätze (+10 pro Stufe). Boni für jedes Mitglied: Lager +5 % (Stufe 2), Reparatur −5 % (Stufe 3), Produktion +3 % (Stufe 4; +5 % auf Stufe 10), Verkaufssteuer −1 Pkt. (Stufe 5).
 - Jede Allianz lässt sich aus der Liste öffnen: Mitglieder, wer wie viele EP beigetragen hat, Boni — und gleich beitreten oder anfragen.
+- Verlässt du eine Allianz selbst, produzieren alle deine Unternehmen {{leave_days}} Tage lang {{leave_step}} % weniger. Jeder weitere Austritt in dieser Zeit bringt nochmals {{leave_step}} % und startet die Frist neu. Bei −{{leave_max}} % kannst du bis zum Ende der Frist keiner Allianz beitreten, keine Anfrage senden und keine eigene gründen. Wirst du entfernt oder die Allianz aufgelöst, gibt es keinen Abzug.
 - Auszahlungen aus der Kasse gehen aufs Bonuskonto.""",
         show=["Der Reiter «Allianz»."],
     ),

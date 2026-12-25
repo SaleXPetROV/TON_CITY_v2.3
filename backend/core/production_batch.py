@@ -20,7 +20,7 @@ BATCH = 32
 IDENTITY_FIELDS = ("id", "wallet_address", "email")
 USER_FIELDS = {k: 1 for k in (
     *IDENTITY_FIELDS, "resources", "inventory_version", "last_production_period", "active_resource_buffs",
-    "available_skins", "skin_perks", "skin_on", "alliance_effects", "city_pass_storage", "smart_state", "smart_daily",
+    "available_skins", "skin_perks", "skin_on", "alliance_effects", "alliance_leave_penalty", "city_pass_storage", "smart_state", "smart_daily",
     "language", "auto_shift_until", "decay_protected_until", "xp_x2_until", "timezone", "telegram_chat_id",
     "telegram_notifications", "notification_preferences", "balance_ton", "tutorial_active", "tutorial_status",
 )}
@@ -314,7 +314,7 @@ def plan_business(b, user, fields, contract_buff, capacity, listed, run, cfg, st
     if cycle.reason == "no_resources":
         durability = p.calculate_effective_wear(b, effects, cfg, now, shortage=True)
     fields["durability"] = durability
-    _wear_alert(user, b, recipe, fields, min(effects.output, p.MAX_OUTPUT) if cfg["enforce_caps"] else effects.output, events)
+    _wear_alert(user, b, recipe, fields, effects.output_in_force(cfg["enforce_caps"]), events)
     if durability <= 0:
         fields.update(status="stopped", zero_durability_since=b.get("zero_durability_since") or now.isoformat())
         _work(fields, "durability_zero")

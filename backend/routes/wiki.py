@@ -196,8 +196,11 @@ async def wiki_vars(db, use_cache: bool = True) -> Dict[str, Any]:
         v["alliance_level"] = int(a.get("create_min_pass_level", 5))
         v["alliance_cost"] = f"{int(a.get('create_cost_city', 5000)):,}".replace(",", " ")
         v["axp_cap"] = f"{int(a.get('axp_daily_cap_per_player', 2000)):,}".replace(",", " ")
+        v.update(leave_step=int(a["leave_penalty_step_pct"]), leave_max=int(a["leave_penalty_max_pct"]),
+                 leave_days=int(a["leave_penalty_days"]))
     except Exception:
-        v.update({"alliance_level": 5, "alliance_cost": "5 000", "axp_cap": "2 000"})
+        v.update({"alliance_level": 5, "alliance_cost": "5 000", "axp_cap": "2 000",
+                  "leave_step": 5, "leave_max": 20, "leave_days": 7})
     try:
         import city_pass as _cp
         cfg = await _cp.get_config(db)

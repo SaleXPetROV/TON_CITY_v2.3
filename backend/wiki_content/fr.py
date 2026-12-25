@@ -518,6 +518,7 @@ Sans le code ou la Passkey, le retrait ne passe pas.
 - « XP de l’alliance de la semaine » — l’XP gagnée par l’alliance depuis lundi (MSK) ; le lundi, le compteur repart de zéro.
 - Niveaux : de 10 à 100 places (+10 par niveau). Bonus pour chaque membre : entrepôt +5 % (niv. 2), réparation −5 % (niv. 3), production +3 % (niv. 4 ; +5 % au niv. 10), taxe de vente −1 pt (niv. 5).
 - Ouvrez n’importe quelle alliance depuis la liste : membres, XP apportée par chacun, bonus — puis rejoignez-la ou postulez sur place.
+- Si vous quittez une alliance de vous-même, toutes vos entreprises produisent {{leave_step}} % de moins pendant {{leave_days}} jours. Chaque nouveau départ pendant ce temps ajoute {{leave_step}} % et relance le délai. À −{{leave_max}} %, impossible de rejoindre une alliance, de postuler ou de créer la vôtre avant la fin. Une exclusion ou une dissolution n’entraîne aucune pénalité.
 - Les versements du trésor vont au compte bonus.""",
         show=["L’onglet « Alliance »."],
     ),

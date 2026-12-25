@@ -82,8 +82,10 @@ def create_business_mgmt_router(db):
             {"telegram_id": business.get("owner")},
             {"username": business.get("owner")},
             {"email": business.get("owner")},
-        ]}, {"active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "skin_on": 1, "alliance_effects": 1, "_id": 0})
-        user_buff_mult = get_user_production_buff(owner_user, business) if owner_user else 1.0
+        ]}, {"active_resource_buffs": 1, "available_skins": 1, "skin_perks": 1, "skin_on": 1, "alliance_effects": 1,
+            "alliance_leave_penalty": 1, "_id": 0})
+        from core.effects import leave_penalty_mult
+        user_buff_mult = (get_user_production_buff(owner_user, business) if owner_user else 1.0) * leave_penalty_mult(owner_user)
 
         # Production & pending income
         biz_type = business.get("business_type", "")

@@ -41,6 +41,29 @@ def can_activate(user: Dict[str, Any], key: str, now: Optional[datetime] = None)
     return key in act or len(act) < MAX_ACTIVE
 
 
+def leave_penalty(user: Optional[Dict[str, Any]], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """The running penalty for leaving an alliance (alliances.leave, users.alliance_leave_penalty): {pct, until,
+    blocked}, None when there is none or its time is over. It lowers the output of EVERY business of the player;
+    blocked — the maximum was reached: no alliance until the end."""
+    p = (user or {}).get("alliance_leave_penalty")
+    if not isinstance(p, dict):
+        return None
+    until = _parse(p.get("until"))
+    try:
+        pct = float(p.get("pct") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not until or until <= (now or datetime.now(timezone.utc)) or not 0 < pct <= 100:
+        return None
+    return {"pct": pct, "until": until.isoformat(), "blocked": bool(p.get("blocked"))}
+
+
+def leave_penalty_mult(user: Optional[Dict[str, Any]], now: Optional[datetime] = None) -> float:
+    """×0.95 … ×0.80 — applied AFTER the output cap, so a player with many buffs loses the same share."""
+    p = leave_penalty(user, now)
+    return round(1 - p["pct"] / 100, 6) if p else 1.0
+
+
 LIMIT_DETAIL = "boosters_limit"          # the app shows «Одновременно могут работать только 2 усилителя»
 
 

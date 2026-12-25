@@ -518,6 +518,7 @@ Without the code or Passkey a withdrawal does not go through.
 - «Alliance XP of the week» — how much XP the alliance earned since Monday (MSK); on Monday it starts from zero.
 - Levels: 10 → 100 places (+10 a level). Bonuses for every member: warehouse +5% (lvl 2), repair −5% (lvl 3), production +3% (lvl 4; +5% at lvl 10), market sale tax −1 pt (lvl 5).
 - Open any alliance from the list: members, how much XP each brought, bonuses — then join or apply right there.
+- If you leave an alliance yourself, all your businesses produce {{leave_step}}% less for {{leave_days}} days. Every new exit during that time adds {{leave_step}}% more and restarts the days. At −{{leave_max}}% you can't join an alliance, send a request or create your own until the time is over. Being removed, or the alliance being disbanded, costs nothing.
 - Payouts from the treasury go to the bonus account.""",
         show=["The «Alliance» tab."],
     ),

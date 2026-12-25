@@ -13,7 +13,9 @@ const errMsg = (e) => { const d = e?.response?.data?.detail; return typeof d ===
 
 const FIELDS = [
   ['create_cost_city', 'Цена создания, $CITY'], ['create_min_pass_level', 'Уровень City Pass для создания'],
-  ['rejoin_cooldown_hours', 'Повторное вступление через, ч'], ['deputies_max', 'Заместителей, макс.'], ['officers_max', 'Офицеров, макс.'],
+  ['rejoin_cooldown_hours', 'Повторное вступление через, ч'],
+  ['leave_penalty_step_pct', 'Штраф за выход: шаг, % производства (0 — выключить и снять со всех)'], ['leave_penalty_max_pct', 'Штраф за выход: максимум, % (на нём вступление закрыто)'],
+  ['leave_penalty_days', 'Штраф за выход: срок, дней'], ['deputies_max', 'Заместителей, макс.'], ['officers_max', 'Офицеров, макс.'],
   ['tax_max_pct', 'Налог альянса, макс. %'], ['tax_change_days', 'Менять налог не чаще, дней'],
   ['deposit_min_city', 'Мин. взнос в казну, $CITY'], ['deposit_daily_cap_city', 'Взносы игрока в день, $CITY'],
   ['deputy_daily_payout_city', 'Выплаты заместителя в день, $CITY'], ['axp_share_pct', 'Доля XP City Pass → AXP, %'],

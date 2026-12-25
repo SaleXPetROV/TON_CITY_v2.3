@@ -20,7 +20,7 @@ import skin_perks
 from core import warehouse
 from core.business_rules import SHIFT_DURATION_HOURS
 from core.dtutils import to_aware
-from core.effects import MAX_ACTIVE, TIMED
+from core.effects import MAX_ACTIVE, TIMED, leave_penalty_mult
 
 MICRO = 1_000_000
 DAY_US = 86_400 * MICRO
@@ -139,6 +139,10 @@ class Effects:
     wear: Decimal = ONE
     free: Decimal = ZERO
     expires_at: Optional[str] = None
+    penalty: Decimal = ONE            # left an alliance: applied to the output after the cap
+
+    def output_in_force(self, enforce):
+        return (min(self.output, MAX_OUTPUT) if enforce else self.output) * self.penalty
 
 
 def effective_buffs(user, business, patron, cfg, now):
@@ -197,7 +201,7 @@ def effective_buffs(user, business, patron, cfg, now):
     # Strongest legal stack is war_protocol and a single maximum-strength skin.
     min_wear = decimal(boosts["war_protocol"]["effect_value"]) * (ONE - decimal(skin_perks.MAX_PCT) / 100)
     return Effects(producer, costs, min(crit, ONE), min(ONE, max(wear, min_wear)), min(free, ONE),
-                   min(expires).isoformat() if expires else None)
+                   min(expires).isoformat() if expires else None, decimal(leave_penalty_mult(user, now)))
 
 
 def _hit(seed, business_id, kind, chance):
@@ -214,7 +218,7 @@ def modifiers(effects, seed, business_id, *, capped):
     cost = ZERO if _hit(seed, business_id, "free", effects.free) else effects.inputs
     if capped:
         out, cost = min(out, MAX_OUTPUT), max(cost, MIN_INPUT)
-    return out, cost, chance
+    return out * effects.penalty, cost, chance
 
 
 def summary(effects, enforce):
@@ -227,7 +231,7 @@ def summary(effects, enforce):
         final = {"output": min(raw["output"], MAX_OUTPUT), "inputs": max(raw["inputs"], MIN_INPUT),
                  "critical_chance": min(raw["critical_chance"], MAX_CRIT)}
     return {
-        "stack": {k: float(v) for k, v in final.items()},
+        "stack": {k: float(v * effects.penalty if k == "output" else v) for k, v in final.items()},
         "uncapped": {k: float(v) for k, v in raw.items()},
         "limited": sorted(k for k in caps if final[k] != raw[k]),
         "caps": {k: float(v) for k, v in caps.items()},

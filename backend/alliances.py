@@ -5,6 +5,9 @@ Stage 1 of the alliances plan («GRAM City — План альянсов»): the
       name 3–24 characters (unique), tag 3–4 letters/digits (unique), emblem, language, description;
     • join: open / by request / by invitation only; the leader sets the minimum City Pass level;
       rejoin not earlier than 24 h after leaving; linked accounts (one device) never in one alliance;
+    • leaving by one's own will: all the player's businesses produce 5 % less for 7 days; every next exit inside
+      the running term adds 5 % and starts the 7 days again; at 20 % no alliance can be joined, asked or created
+      until the term ends (a kick or a disbanding costs nothing);
     • roles: leader (1), deputies (≤ 2), officers (≤ 5), members; leadership transfer; kick;
     • treasury in $CITY with a log seen by everyone: voluntary deposits (≤ 20 000 $CITY a day per player,
       paid bonus balance first), the alliance tax 0–5 % of members' $CITY rewards (tasks, daily login,
@@ -35,6 +38,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+
+from core.effects import leave_penalty
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +96,9 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "create_min_pass_level": 5,
     "create_requires_business": True,
     "rejoin_cooldown_hours": 24,
+    "leave_penalty_step_pct": 5,            # 0 = no penalty
+    "leave_penalty_max_pct": 20,
+    "leave_penalty_days": 7,
     "deputies_max": 2,
     "officers_max": 5,
     "tax_max_pct": 5,
@@ -361,8 +369,13 @@ async def save_config(db, patch: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("Налог: не больше 20 %")
     if "axp_share_pct" in upd and upd["axp_share_pct"] > 100:
         raise ValueError("Доля AXP: не больше 100 %")
+    if upd.get("leave_penalty_max_pct", 0) > 90 or upd.get("leave_penalty_step_pct", 0) > 90:
+        raise ValueError("Штраф за выход: не больше 90 %")
     await db.admin_settings.update_one({"type": "alliances"}, {"$set": {"type": "alliances", **upd}}, upsert=True)
-    return await get_config(db)
+    cfg = await get_config(db)
+    if not _penalty_on(cfg):                            # switched off: the running penalties are lifted too
+        await db.users.update_many({"alliance_leave_penalty": {"$exists": True}}, {"$unset": {"alliance_leave_penalty": ""}})
+    return cfg
 
 
 def level_row(cfg: Dict, level: int) -> Dict:
@@ -540,11 +553,33 @@ async def _staff_ids(db, aid: str, min_role: str = "officer") -> List[str]:
     return [m["user_id"] async for m in db.alliance_members.find({"alliance_id": aid, "role": {"$in": roles}}, {"_id": 0, "user_id": 1})]
 
 
+# ───────────────────────────── penalty for leaving ─────────────────────────────
+def _penalty_on(cfg: Dict) -> bool:
+    return all(cfg[k] > 0 for k in ("leave_penalty_step_pct", "leave_penalty_max_pct", "leave_penalty_days"))
+
+
+def next_penalty(cfg: Dict, user: Optional[Dict]) -> Optional[Dict]:
+    """What leaving now would cost: {pct, days, blocked}; None when the penalty is switched off in the admin."""
+    if not _penalty_on(cfg):
+        return None
+    now, top = (leave_penalty(user) or {"pct": 0})["pct"], cfg["leave_penalty_max_pct"]
+    pct = max(now, min(top, now + cfg["leave_penalty_step_pct"]))     # a lowered maximum never makes an exit a gain
+    return {"pct": pct, "days": cfg["leave_penalty_days"], "blocked": pct >= top}
+
+
+async def _check_not_blocked(db, uid: str, code: str = "leave_block") -> Dict:
+    u = await db.users.find_one({"id": uid}, {"_id": 0, "alliance_left_at": 1, "alliance_leave_penalty": 1}) or {}
+    p = leave_penalty(u)
+    if p and p["blocked"]:
+        raise err(code, 403, until=p["until"], pct=int(p["pct"]))
+    return u
+
+
 # ───────────────────────────── membership ─────────────────────────────
-async def _check_can_join(db, uid: str, a: Dict, cfg: Dict) -> None:
+async def _check_can_join(db, uid: str, a: Dict, cfg: Dict, block_code: str = "leave_block") -> None:
     if await member_of(db, uid):
         raise err("already_member", 409)
-    u = await db.users.find_one({"id": uid}, {"_id": 0, "alliance_left_at": 1}) or {}
+    u = await _check_not_blocked(db, uid, block_code)
     left = u.get("alliance_left_at")
     if left:
         try:
@@ -581,17 +616,21 @@ async def _add_member(db, uid: str, a: Dict, cfg: Dict, role: str = "member") ->
     return row
 
 
-async def _remove_member(db, uid: str, a: Dict, kind: str, by: Optional[str] = None) -> None:
+async def _remove_member(db, uid: str, a: Dict, kind: str, by: Optional[str] = None, penalty: Optional[Dict] = None) -> None:
     r = await db.alliance_members.delete_one({"user_id": uid, "alliance_id": a["id"]})
     if not r.deleted_count:
-        return
+        return                                          # a parallel exit already did it (one exit — one penalty)
     await db.alliances.update_one({"id": a["id"]}, {"$inc": {"members_count": -1}})
     after = await db.alliances.find_one({"id": a["id"]}, {"_id": 0, "members_count": 1}) or {}
     if int(after.get("members_count") or 0) == 1:
         await db.alliances.update_one({"id": a["id"]}, {"$set": {"solo_since": _iso()}})
-    await db.users.update_one({"id": uid}, {"$set": {"alliance_left_at": _iso()}})
+    left = {"alliance_left_at": _iso()}
+    if penalty:
+        left["alliance_leave_penalty"] = {"pct": penalty["pct"], "blocked": penalty["blocked"],
+                                          "until": _iso(_now() + timedelta(days=penalty["days"]))}
+    await db.users.update_one({"id": uid}, {"$set": left})
     await _sync_user(db, uid, None)
-    await _log(db, a["id"], kind, uid, by=by)
+    await _log(db, a["id"], kind, uid, by=by, **({"pct": int(penalty["pct"])} if penalty else {}))
 
 
 async def create(db, uid: str, body: Dict) -> Dict:
@@ -611,6 +650,7 @@ async def create(db, uid: str, body: Dict) -> Dict:
     desc = str(body.get("description") or "").strip()[:200]
     if await member_of(db, uid):
         raise err("already_member", 409)
+    await _check_not_blocked(db, uid)              # one's own alliance is not a way around the block
     if await db.alliances.find_one({"status": "active", "$or": [{"leader_id": uid}, {"creator_id": uid}]}, {"_id": 1}):
         raise err("already_leader", 409)                # one alliance per player: created or led
     if await pass_level(db, uid) < int(cfg["create_min_pass_level"]):
@@ -713,7 +753,7 @@ async def answer_request(db, staff_uid: str, rid: str, accept: bool) -> Dict:
         return {"status": "declined"}
     cfg = await get_config(db)
     try:
-        await _check_can_join(db, req["user_id"], a, cfg)
+        await _check_can_join(db, req["user_id"], a, cfg, block_code="player_leave_block")
         await _add_member(db, req["user_id"], a, cfg)
     except HTTPException:
         await db.alliance_requests.update_one({"id": rid}, {"$set": {"status": "pending"}, "$unset": {"closed_at": "", "closed_by": ""}})
@@ -732,6 +772,7 @@ async def invite(db, staff_uid: str, username: str) -> Dict:
         raise err("user_not_found", 404)
     if await member_of(db, u["id"]):
         raise err("already_member", 409)
+    await _check_not_blocked(db, u["id"], "player_leave_block")
     if await db.alliance_requests.find_one({"alliance_id": a["id"], "user_id": u["id"], "kind": "invite", "status": "pending"}, {"_id": 1}):
         return {"status": "invited"}
     await db.alliance_requests.insert_one({"id": _uid(), "alliance_id": a["id"], "user_id": u["id"], "kind": "invite",
@@ -765,8 +806,11 @@ async def leave(db, uid: str) -> Dict:
         if int(a.get("members_count") or 0) > 1:
             raise err("leader_must_transfer")
         return await disband(db, a, by=uid)
-    await _remove_member(db, uid, a, "leave")
-    return {"status": "left"}
+    cfg = await get_config(db)
+    u = await db.users.find_one({"id": uid}, {"_id": 0, "alliance_leave_penalty": 1})
+    penalty = next_penalty(cfg, u)
+    await _remove_member(db, uid, a, "leave", penalty=penalty)
+    return {"status": "left", "penalty": penalty}
 
 
 async def kick(db, staff_uid: str, target_uid: str) -> Dict:
@@ -1120,10 +1164,11 @@ async def maintenance(db) -> Dict[str, int]:
 async def my_view(db, uid: str) -> Dict:
     cfg = await get_config(db)
     m = await member_of(db, uid)
-    out: Dict[str, Any] = {"config": {k: cfg[k] for k in ("enabled", "create_cost_city", "create_min_pass_level", "create_requires_business",
+    viewer = await db.users.find_one({"id": uid}, {"_id": 0, "alliance_left_at": 1, "alliance_leave_penalty": 1}) or {}
+    out: Dict[str, Any] = {"leave_penalty": leave_penalty(viewer), "config": {k: cfg[k] for k in ("enabled", "create_cost_city", "create_min_pass_level", "create_requires_business",
                                                           "tax_max_pct", "tax_change_days", "deposit_min_city", "deposit_daily_cap_city",
                                                           "deputies_max", "officers_max", "axp_share_pct", "axp_daily_cap_per_player",
-                                                          "rejoin_cooldown_hours")},
+                                                          "rejoin_cooldown_hours", "leave_penalty_step_pct", "leave_penalty_max_pct")},
                            "levels": [{**lv, "live": [u for u in lv.get("unlocks", []) if u in LIVE_UNLOCKS]} for lv in cfg["levels"]],
                            "emblems": list(EMBLEMS), "emblem_bgs": list(EMBLEM_BGS), "alliance": None}
     if not m:
@@ -1133,9 +1178,8 @@ async def my_view(db, uid: str) -> Dict:
             if a:
                 row = {"id": r["id"], "kind": r["kind"], "created_at": r["created_at"], "alliance": public_alliance(a, cfg)}
                 (invites if r["kind"] == "invite" else requests).append(row)
-        u = await db.users.find_one({"id": uid}, {"_id": 0, "alliance_left_at": 1}) or {}
         out.update(invites=invites, requests=requests, pass_level=await pass_level(db, uid),
-                   has_business=await has_business(db, uid), left_at=u.get("alliance_left_at"))
+                   has_business=await has_business(db, uid), left_at=viewer.get("alliance_left_at"))
         return out
     a = await alliance(db, m["alliance_id"])
     if not a:
@@ -1191,7 +1235,8 @@ async def my_view(db, uid: str) -> Dict:
                        "frozen": bool(a.get("frozen")), "axp_week": int((a.get("axp_weeks") or {}).get(_week(), 0) or 0),
                        "next_level": nxt, "forecast": forecast, "bonuses": live_unlocks(cfg, lv),
                        "effects": effects_for_level(cfg, lv)}
-    out.update(me={"role": m["role"], "deposited_city": _r2(float(m.get("deposited_city") or 0)),
+    out.update(leave_next=None if m["role"] == "leader" else next_penalty(cfg, viewer),      # the warning before leaving
+               me={"role": m["role"], "deposited_city": _r2(float(m.get("deposited_city") or 0)),
                    "axp_total": int(m.get("axp_total") or 0),
                    "deposit_today": _r2(float((m.get("deposit_days") or {}).get(day, 0) or 0)),
                    "can": {"settings": rank >= RANK["deputy"], "tax": m["role"] == "leader", "requests": rank >= RANK["officer"],
@@ -1241,6 +1286,8 @@ async def public_view(db, aid: str, uid: Optional[str] = None) -> Dict:
                               "full": int(a.get("members_count") or 0) >= slots_of(cfg, lv), "action": None}
     if uid:
         m = await member_of(db, uid)
+        u = await db.users.find_one({"id": uid}, {"_id": 0, "alliance_leave_penalty": 1})
+        viewer["leave_penalty"] = leave_penalty(u)
         viewer["in_alliance"] = bool(m)
         viewer["member_here"] = bool(m and m.get("alliance_id") == aid)
         req = await db.alliance_requests.find_one({"alliance_id": aid, "user_id": uid, "status": "pending"}, {"_id": 0, "id": 1, "kind": 1})
@@ -1249,7 +1296,7 @@ async def public_view(db, aid: str, uid: Optional[str] = None) -> Dict:
         elif req:
             viewer["requested"] = True
     mode = a.get("join_mode") or "request"
-    if not viewer["in_alliance"] and uid:
+    if not viewer["in_alliance"] and uid and not (viewer["leave_penalty"] or {}).get("blocked"):
         if viewer["invite_id"]:
             viewer["action"] = "accept_invite"
         elif viewer["requested"]:

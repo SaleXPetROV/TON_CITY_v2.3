@@ -1971,6 +1971,8 @@ async def _get_my_businesses_full_impl(current_user: User):
     # own on the one business it stands on (skin_perks.skin_mult below)
     import skin_perks as _sp
     user_buff_mult = get_user_production_buff(ui["user"])
+    from core.effects import leave_penalty as _leave_penalty, leave_penalty_mult as _leave_penalty_mult
+    _leave_mult = _leave_penalty_mult(ui["user"])
 
     # Resource-buff consumption multiplier (e.g. bio_module -10%). Stacks with patron's (e.g. lean_production -5%).
     user_cons_mult = 1.0
@@ -2137,6 +2139,7 @@ async def _get_my_businesses_full_impl(current_user: User):
             if _fx_cfg and _fx_cfg["enforce_caps"]:      # M11: the preview obeys the tick's caps
                 effective_user_buff = min(effective_user_buff, float(_production.MAX_OUTPUT))
                 biz_cons_mult = max(biz_cons_mult, float(_production.MIN_INPUT) / (cons_mult_from_buff or 1.0))
+            effective_user_buff *= _leave_mult           # left an alliance: after the cap, the same as the tick
             production = BusinessEconomics.calculate_effective_production(biz, patron_bonus, effective_user_buff)
             production["base_production"] = get_production(biz_type, biz_level)
             # Show buffed consumption breakdown (patron × user resource buff, e.g. lean_production × bio_module)
@@ -2367,6 +2370,7 @@ async def _get_my_businesses_full_impl(current_user: User):
             "total_daily_income": round(total_hourly * 24, 4),
             "total_warehouse_capacity": int(total_warehouse_capacity),
             "total_warehouse_used": int(total_warehouse_used),
+            "leave_penalty": _leave_penalty(ui["user"]),  # {pct, until, blocked}: left an alliance, every business makes less
         },
         # Surface user-activated T3 resource buffs so the per-business UI can show every
         # buff source (alliance, patron, user-resource buff) in one place.

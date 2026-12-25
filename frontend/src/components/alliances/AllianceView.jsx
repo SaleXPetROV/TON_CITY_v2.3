@@ -8,7 +8,8 @@ import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Users, Crown, Shield, Coins, Settings, MessageCircle, Plus, Search, X, ChevronUp, Inbox, LogOut, ChevronRight, TrendingUp } from 'lucide-react';
-import { fill } from '@/lib/translationsMore';
+import { fill, fmtLeft } from '@/lib/translationsMore';
+import { LeavePenaltyNotice, leaveWarning, useLivePenalty } from '@/components/alliances/LeavePenalty';
 import SmartAvatar from '@/components/SmartAvatar';
 import { getResource } from '@/lib/resourceConfig';
 import { tBusiness } from '@/lib/translationsExtra';
@@ -29,7 +30,7 @@ function useErr(t) {
     const d = e?.response?.data?.detail;
     if (d && typeof d === 'object' && d.code) {
       const key = `al_err_${d.code}`, s = t(key);
-      return s && s !== key ? fill(s, d) : t('al_err_generic');
+      return s && s !== key ? fill(s, d.until ? { ...d, t: fmtLeft(d.until, t) } : d) : t('al_err_generic');
     }
     return typeof d === 'string' ? d : t('al_err_generic');
   }, [t]);
@@ -55,13 +56,18 @@ function Modal({ title, onClose, children, testid }) {
   );
 }
 
-function Confirm({ text, onYes, onNo, t, danger }) {
+function Confirm({ text, lines = [], yes, onYes, onNo, t, danger }) {
   return (
     <Modal title={text} onClose={onNo} testid="al-confirm">
+      {lines.length > 0 && (
+        <div className="space-y-2 text-sm" data-testid="al-confirm-lines">
+          {lines.map((x, i) => <p key={x} className={i === 0 ? 'text-red-200 font-semibold' : 'text-white/70'}>{x}</p>)}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-2">
         <button type="button" onClick={onNo} className="h-11 rounded-xl border border-white/15 text-white/80">{t('al_cancel')}</button>
         <button type="button" onClick={onYes} data-testid="al-confirm-yes"
-          className={`h-11 rounded-xl font-bold ${danger ? 'bg-red-500/80 text-white' : 'bg-cyber-cyan text-black'}`}>{t('al_ok')}</button>
+          className={`h-11 rounded-xl font-bold ${danger ? 'bg-red-500/80 text-white' : 'bg-cyber-cyan text-black'}`}>{yes || t('al_ok')}</button>
       </div>
     </Modal>
   );
@@ -189,6 +195,7 @@ function AllianceCard({ id, t, onClose, onChanged }) {
   let action = null;
   if (vw.member_here) action = note(t('al_your_alliance'));
   else if (vw.in_alliance) action = note(t('al_already_in'));
+  else if (vw.leave_penalty?.blocked) action = <LeavePenaltyNotice penalty={vw.leave_penalty} t={t} />;
   else if (vw.action === 'join' || vw.action === 'apply') {
     action = (
       <button type="button" disabled={busy} data-testid="al-card-join" className={`${btn} bg-cyber-cyan text-black`}
@@ -249,8 +256,9 @@ function AllianceCard({ id, t, onClose, onChanged }) {
   );
 }
 
-/** List / search of alliances; a row opens the alliance card. `actions` — the quick join buttons (no alliance yet). */
-function AllianceList({ t, lang, onChanged, actions }) {
+/** List / search of alliances; a row opens the alliance card. `actions` — the quick join buttons (no alliance yet);
+ *  `block` — the penalty that forbids joining: the button shows the time left. */
+function AllianceList({ t, lang, onChanged, actions, block }) {
   const err = useErr(t);
   const [q, setQ] = useState('');
   const [list, setList] = useState(null);
@@ -301,6 +309,8 @@ function AllianceList({ t, lang, onChanged, actions }) {
                 </button>
                 {actions && (a.requested ? (
                   <button type="button" onClick={() => cancel(a)} className="h-9 px-2.5 rounded-lg border border-white/15 text-white/60 text-[11px] max-w-[7.5rem] leading-tight">{t('al_requested')}</button>
+                ) : block ? (
+                  <span className="text-[11px] text-red-200/80 whitespace-nowrap" data-testid={`al-blocked-${a.tag}`}>🔒 {fmtLeft(block.until, t)}</span>
                 ) : full ? (
                   <span className="text-[11px] text-white/40">{t('al_full')}</span>
                 ) : a.join_mode === 'invite' ? (
@@ -323,6 +333,8 @@ function AllianceList({ t, lang, onChanged, actions }) {
 function NoAlliance({ me, t, lang, reload }) {
   const err = useErr(t);
   const [create, setCreate] = useState(false);
+  const penalty = useLivePenalty(me.leave_penalty);
+  const block = penalty?.blocked ? penalty : null;
   const act = async (fn, okMsg) => {
     try { const r = await fn(); if (okMsg) toast.success(okMsg(r?.data)); await reload(); }
     catch (e) { toast.error(err(e)); }
@@ -332,11 +344,12 @@ function NoAlliance({ me, t, lang, reload }) {
 
   return (
     <div className="space-y-3" data-testid="al-none">
+      <LeavePenaltyNotice penalty={penalty} t={t} />
       <div className={`${card} space-y-2`}>
         <div className="flex items-center gap-2 text-white font-bold"><Shield className="w-5 h-5 text-fuchsia-300" />{t('al_none_title')}</div>
         <p className="text-sm text-white/70">{t('al_none_text')}</p>
-        <button type="button" onClick={() => setCreate(true)} data-testid="al-create-btn"
-          className="w-full h-11 rounded-xl bg-gradient-to-r from-fuchsia-500 to-cyan-500 text-white font-bold flex items-center justify-center gap-2">
+        <button type="button" onClick={() => setCreate(true)} disabled={!!block} data-testid="al-create-btn"
+          className="disabled:opacity-40 w-full h-11 rounded-xl bg-gradient-to-r from-fuchsia-500 to-cyan-500 text-white font-bold flex items-center justify-center gap-2">
           <Plus className="w-4 h-4" />{t('al_create')} · {nf(me.config.create_cost_city)} $CITY
         </button>
         <div className="text-[11px] text-text-muted">
@@ -354,14 +367,14 @@ function NoAlliance({ me, t, lang, reload }) {
                 <div className="text-white text-sm font-bold truncate"><span className="text-fuchsia-300">[{inv.alliance.tag}]</span> {inv.alliance.name}</div>
                 <div className="text-[11px] text-text-muted">{fill(t('al_level'), { n: inv.alliance.level })} · {fill(t('al_members_n'), { a: inv.alliance.members_count, b: inv.alliance.slots })}</div>
               </div>
-              <button type="button" onClick={() => answer(inv, true)} className="h-9 px-3 rounded-lg bg-emerald-500/80 text-white text-xs font-bold" data-testid="al-invite-accept">{t('al_accept')}</button>
+              <button type="button" onClick={() => answer(inv, true)} disabled={!!block} className="disabled:opacity-40 h-9 px-3 rounded-lg bg-emerald-500/80 text-white text-xs font-bold" data-testid="al-invite-accept">{t('al_accept')}</button>
               <button type="button" onClick={() => answer(inv, false)} className="h-9 px-3 rounded-lg border border-white/15 text-white/70 text-xs">{t('al_decline')}</button>
             </div>
           ))}
         </div>
       )}
 
-      <AllianceList t={t} lang={lang} onChanged={reload} actions />
+      <AllianceList t={t} lang={lang} onChanged={reload} actions block={block} />
       {create && <CreateModal me={me} t={t} onClose={() => setCreate(false)} onDone={async () => { setCreate(false); await reload(); }} />}
     </div>
   );
@@ -424,6 +437,7 @@ function MyAlliance({ me, t, user, reload, lang }) {
 
   return (
     <div className="space-y-3" data-testid="al-mine">
+      <LeavePenaltyNotice penalty={me.leave_penalty} t={t} />
       <div className={`${card} space-y-3 border-fuchsia-400/30 bg-gradient-to-br from-fuchsia-500/[0.07] to-cyan-500/[0.04]`}>
         <div className="flex items-center gap-3">
           <AllianceBadge a={a} size="lg" />
@@ -670,7 +684,8 @@ function MyAlliance({ me, t, user, reload, lang }) {
           <div className={`${card} space-y-2`}>
             {my.role !== 'leader' || a.members_count <= 1 ? (
               <button type="button" data-testid="al-leave"
-                onClick={() => setConfirm({ danger: true, text: my.role === 'leader' ? t('al_confirm_disband') : fill(t('al_confirm_leave'), { n: me.config.rejoin_cooldown_hours }),
+                onClick={() => setConfirm({ danger: true, ...(my.role === 'leader' ? { text: t('al_confirm_disband') }
+                  : { text: t('al_leave_q'), yes: t('al_leave'), lines: leaveWarning({ next: me.leave_next, current: me.leave_penalty, config: me.config, t }) }),
                   go: () => axios.post(`${API}/alliances/me/leave`, {}, auth()) })}
                 className="w-full h-10 rounded-xl border border-red-400/40 text-red-300 text-sm font-bold flex items-center justify-center gap-2"><LogOut className="w-4 h-4" />{my.role === 'leader' ? t('al_disband') : t('al_leave')}</button>
             ) : (
@@ -694,7 +709,7 @@ function MyAlliance({ me, t, user, reload, lang }) {
         </Modal>
       )}
       {confirm && (
-        <Confirm t={t} text={confirm.text} danger={confirm.danger} onNo={() => setConfirm(null)}
+        <Confirm t={t} text={confirm.text} lines={confirm.lines} yes={confirm.yes} danger={confirm.danger} onNo={() => setConfirm(null)}
           onYes={async () => { const c = confirm; setConfirm(null); setOpenMember(null); await call(c.go, t('al_ok')); }} />
       )}
     </div>

@@ -518,6 +518,7 @@ Sin el código o la Passkey, el retiro no se hace.
 - «XP de la alianza de la semana»: cuánta XP ganó la alianza desde el lunes (MSK); el lunes empieza de cero.
 - Niveles: de 10 a 100 plazas (+10 por nivel). Bonificaciones para cada miembro: almacén +5% (niv. 2), reparación −5% (niv. 3), producción +3% (niv. 4; +5% en el niv. 10), impuesto de venta −1 p.p. (niv. 5).
 - Abre cualquier alianza desde la lista: miembros, cuánta XP aportó cada uno, bonificaciones — y únete o envía tu solicitud ahí mismo.
+- Si sales de una alianza por tu cuenta, todos tus negocios producen un {{leave_step}}% menos durante {{leave_days}} días. Cada nueva salida en ese tiempo suma otro {{leave_step}}% y reinicia los días. Con −{{leave_max}}% no puedes unirte a una alianza, enviar solicitudes ni crear la tuya hasta que termine el plazo. Si te expulsan o la alianza se disuelve, no hay penalización.
 - Los pagos del tesoro van a la cuenta bonus.""",
         show=["La pestaña «Alianza»."],
     ),

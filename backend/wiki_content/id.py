@@ -518,6 +518,7 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
 - «XP aliansi minggu ini» — XP yang dikumpulkan aliansi sejak Senin (MSK); setiap Senin mulai dari nol.
 - Level: tempat 10 → 100 (+10 per level). Bonus untuk setiap anggota: gudang +5% (lv 2), perbaikan −5% (lv 3), produksi +3% (lv 4; +5% di lv 10), pajak jual −1 poin (lv 5).
 - Buka aliansi mana pun dari daftar: anggota, berapa XP yang disumbang tiap orang, bonus — lalu bergabung atau ajukan di sana.
+- Jika kamu keluar dari aliansi atas kemauan sendiri, semua bisnismu berproduksi {{leave_step}}% lebih sedikit selama {{leave_days}} hari. Setiap kali keluar lagi dalam masa itu, penalti bertambah {{leave_step}}% dan harinya dihitung ulang. Pada −{{leave_max}}% kamu tidak bisa bergabung, mengirim permintaan, atau membuat aliansi sampai masanya habis. Jika kamu dikeluarkan atau aliansi dibubarkan, tidak ada penalti.
 - Pembayaran dari kas masuk ke akun bonus.""",
         show=["Tab «Aliansi»."],
     ),

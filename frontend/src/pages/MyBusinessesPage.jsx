@@ -24,6 +24,7 @@ import SeasonButton, { useSeasonBrief } from '@/components/SeasonButton';
 import Snowfall from '@/components/Snowfall';
 import { buffTimeLeft } from '@/components/BusinessBuffs';
 import ProductionEffects from '@/components/ProductionEffects';
+import { LeavePenaltyChip, LeavePenaltyNotice } from '@/components/alliances/LeavePenalty';
 // icons of the tier-3 buffs (same as backend/routes/buffs.py RESOURCE_BUFFS) — used when the stored buff has none
 const BUFF_ICON = { neuro_core: '🔮', gold_bill: '📜', license_token: '🎫', luck_chip: '🎲', war_protocol: '⚔️', bio_module: '🧬', gateway_code: '🔑' };
 import useQuestReadyCount from '@/hooks/useQuestReadyCount';
@@ -1449,7 +1450,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                     </button>
 
                     {/* ── Статус бизнеса ПОД скином ────────────────────────── */}
-                    <div className="flex justify-center shrink-0 -mt-1">
+                    <div className="flex flex-wrap justify-center items-center gap-1.5 shrink-0 -mt-1">
                       <Badge data-testid={`work-status-${biz.id}`} className={
                         _bizStatus === 'working' ? 'bg-green-500/20 text-green-400'
                         : _bizStatus === 'on_sale' ? 'bg-amber-500/20 text-amber-400'
@@ -1462,6 +1463,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                          : _bizStatus === 'seized' ? (t('seizedStatus') || 'For sale (Seized)')
                          : _bizStatus === 'idle' ? (t('idle') || 'Idle') : t('stopped')}
                       </Badge>
+                      {!biz.tutorial && <LeavePenaltyChip penalty={summary.leave_penalty} t={t} />}
                     </div>
                     {biz.tutorial && tutorial.currentStepId === 'explain_t3_buff' && resourcesFromBusinesses.neuro_core > 0 && (
                       <button type="button" data-testid="resource-card-neuro_core"
@@ -2091,6 +2093,7 @@ export default function MyBusinessesPage({ user, refreshBalance, updateBalance }
                 </div>
               </div>
 
+              <LeavePenaltyNotice penalty={summary.leave_penalty} t={t} />
               <ProductionEffects business={selectedBusiness} />
 
               {/* === T3 Active Buffs (moved here from the main screen) === */}
