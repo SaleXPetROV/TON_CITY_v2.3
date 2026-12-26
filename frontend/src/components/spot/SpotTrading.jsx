@@ -124,16 +124,20 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
   const tk = () => localStorage.getItem('token');
   const H = () => ({ Authorization: `Bearer ${tk()}`, 'Content-Type': 'application/json' });
 
+  // a slow answer about the previous resource must not replace the current one's
+  const resNow = useRef(res); resNow.current = res;
+  const infoFor = useRef(null);
   const loadBook = useCallback(async () => {
     if (!res) return;
     try {
       const r = await fetch(`${API}/market/book/${res}?step=${step}&depth=30`);
-      if (r.ok) setBk(await r.json());
+      const d = r.ok ? await r.json() : null;
+      if (d && resNow.current === res) setBk(d);
     } catch (e) { /* offline */ }
   }, [res, step]);
   const loadInfo = useCallback(async () => {
     if (!res || !tk()) return;
-    try { const r = await fetch(`${API}/market/spot-info/${res}`, { headers: H() }); if (r.ok) setInfo(await r.json()); } catch (e) { /* offline */ }
+    try { const r = await fetch(`${API}/market/spot-info/${res}`, { headers: H() }); const d = r.ok ? await r.json() : null; if (d && resNow.current === res) { infoFor.current = res; setInfo(d); } } catch (e) { /* offline */ }
   }, [res]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadOrders = useCallback(async () => {
     if (!tk()) return;
@@ -141,14 +145,15 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { try { localStorage.setItem('spot_res', res); } catch (e) { /* no storage */ } priceSet.current = false; setPrice(''); setVolume(''); loadInfo(); }, [res]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { loadBook(); const id = setInterval(() => { if (!document.hidden) loadBook(); }, 4000); return () => clearInterval(id); }, [loadBook]);
+  useEffect(() => { loadBook(); const id = setInterval(() => { if (document.hidden) return; loadBook(); if (infoFor.current !== res) loadInfo(); }, 4000); return () => clearInterval(id); }, [loadBook]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { loadOrders(); const id = setInterval(() => { if (!document.hidden) loadOrders(); }, 15000); return () => clearInterval(id); }, [loadOrders]);
   useEffect(() => { fetch(`${API}/config`).then((r) => r.json()).then((d) => d.deposit_address && setDepAddr(d.deposit_address)).catch(() => {}); }, []);
 
   // level-0 sellers write their own price and may sell at the market like everybody (owner, 15 Nov 2026)
   // the first price of a resource: the best price on the other side of the book (or the last trade)
   useEffect(() => {
-    if (priceSet.current || !bk || !info) return;
+    // both answers must already be about this resource: right after a switch the previous one's are still here
+    if (priceSet.current || bk?.resource_id !== res || info?.resource_id !== res) return;
     // the best bid counts the City's buy order too (a sell at its price goes through at once)
     const cb = info.city_bid && info.city_bid.amount > 0 ? info.city_bid : null;
     const bestBid = cb && (!bk.best_bid || cb.price_cents > toCents(bk.best_bid)) ? cb.price : bk.best_bid;
@@ -293,6 +298,20 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
       toast.success(T.cancelled); loadOrders(); loadBook(); loadInfo(); if (onBalanceChanged) onBalanceChanged();
     } catch (e) { toast.error(f(T.error, { e: e.message })); }
   };
+  // a tap on my order: the form and the book switch to its resource and side
+  const pickOrder = (o) => {
+    if (o.resource_id === res && o.side === side) return;
+    setAmount(''); setVolume(''); setSide(o.side); setRes(o.resource_id);
+  };
+  // the resource row stays at the top while the page scrolls; once it is stuck it gets a solid fill to hide what goes under it
+  const topMark = useRef(null);
+  const [stuck, setStuck] = useState(false);
+  useEffect(() => {
+    if (!topMark.current || typeof IntersectionObserver === 'undefined') return undefined;
+    const io = new IntersectionObserver(([e]) => setStuck(!e.isIntersecting));
+    io.observe(topMark.current);
+    return () => io.disconnect();
+  }, []);
   const pickPrice = (p) => { setOtype('limit'); onPrice(p); priceSet.current = true; };
 
   // the book's visible rows: asks nearest to the mid at the bottom
@@ -308,9 +327,10 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
   const buyC = side === 'buy';
 
   return (
-    <div className="space-y-3" data-testid="spot">
+    <div className="relative space-y-3" data-testid="spot">
       {/* the resource */}
-      <div className="flex items-center justify-between gap-2">
+      <div data-testid="spot-res-bar" data-stuck={stuck}
+        className={`sticky top-0 z-30 -mx-4 px-4 lg:-mx-6 lg:px-6 py-2 -mt-2 !-mb-2 flex items-center justify-between gap-2 border-b transition-colors ${stuck ? 'bg-void border-white/10' : 'border-transparent'}`}>
         <button type="button" onClick={() => setPicker(true)} className="flex items-center gap-2 min-w-0 text-left" data-testid="spot-res-picker">
           <ResIcon id={res} size="2.2rem" />
           <span className="min-w-0">
@@ -453,11 +473,12 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
             const r = getResource(o.resource_id, lang);
             const buy = o.side === 'buy';
             return (
-              <div key={o.order_id} className="rounded-xl bg-white/5 border border-white/10 p-2.5" data-testid={`spot-order-${o.order_id}`}>
+              <div key={o.order_id} onClick={() => pickOrder(o)} className="rounded-xl bg-white/5 border border-white/10 p-2.5 cursor-pointer active:bg-white/10" data-testid={`spot-order-${o.order_id}`}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 min-w-0">
                     <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${buy ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>{buy ? T.sideBuy : T.sideSell}</span>
-                    <span className="text-white text-sm font-semibold truncate"><ResIcon id={o.resource_id} /> {r.name}</span>
+                    {/* a button for the keyboard; its click goes up to the card */}
+                    <button type="button" className="text-white text-sm font-semibold truncate"><ResIcon id={o.resource_id} /> {r.name}</button>
                   </span>
                   <span className="text-[10px] text-white/40 shrink-0">{f(T.ago, { t: ago(o.created_at, T) })}</span>
                 </div>
@@ -470,7 +491,7 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
                   <div className="flex-1 h-1.5 rounded bg-white/10 overflow-hidden"><div className={`h-full ${buy ? 'bg-emerald-400' : 'bg-red-400'}`} style={{ width: `${o.progress_percent}%` }} /></div>
                   <span className="text-[10px] text-white/50 tabular-nums">{f(T.filled, { f: o.filled_amount, i: o.initial_amount })}</span>
                   {o.can_cancel && (
-                    <button type="button" onClick={() => cancel(o.order_id)} data-testid={`spot-cancel-${o.order_id}`}
+                    <button type="button" onClick={(e) => { e.stopPropagation(); cancel(o.order_id); }} data-testid={`spot-cancel-${o.order_id}`}
                       className="text-[11px] font-semibold px-2 py-1 rounded border border-white/20 text-white/85">{T.cancel}</button>
                   )}
                 </div>
@@ -479,6 +500,8 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
           })}
         </div>
       </div>
+
+      <div ref={topMark} aria-hidden="true" className="absolute top-0 left-0 w-px h-px !mt-0 pointer-events-none" />
 
       {/* the resource picker */}
       <Dialog open={picker} onOpenChange={setPicker}>

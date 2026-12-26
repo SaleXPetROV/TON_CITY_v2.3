@@ -1327,16 +1327,13 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
     );
   }
 
-  // The title and the «Торговля / Контракты» tabs stay in place; only what is under them scrolls, and it slides away
-  // under their lower edge (clipped there, not shown behind them). The scrolled part ends above the bottom menu.
-  return (
-    <div className="flex h-[100dvh] overflow-hidden bg-void">
-      <Sidebar user={user} />
-
-      <main className="flex-1 min-w-0 flex flex-col h-[100dvh] overflow-hidden px-4 lg:px-6 lg:pt-2 pt-0 lg:ml-16">
-        <div className="max-w-6xl w-full mx-auto flex flex-col flex-1 min-h-0">
+  const spot = activeTab === 'spot';
+  // The title and the «Торговля / Контракты» tabs. On «Торговля» they scroll away with the page (the resource row of
+  // SpotTrading stays); there the space under Telegram's buttons belongs to the wrapper, so the title adds only its own.
+  const pageTop = (
+    <>
           {/* Header with refresh button on the right — aligned with burger menu in Mini Apps */}
-          <div className="flex items-center justify-between mb-4 tg-header-pad shrink-0">
+          <div className="flex items-center justify-between mb-4 tg-header-pad shrink-0" style={spot ? { '--tg-safe-top': '0px', '--bo-strip': '0px' } : undefined}>
             <div className="flex items-center gap-3">
               <ShoppingCart className="w-5 h-5 lg:w-6 lg:h-6 text-cyber-cyan" />
               <div>
@@ -1390,9 +1387,21 @@ export default function TradingPage({ user, refreshBalance, updateBalance }) {
               </>
             )}
           </div>
+    </>
+  );
 
-          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain -mx-4 px-4 lg:-mx-6 lg:px-6 pt-1 pb-bottom-nav lg:pb-6" data-testid="trading-scroll">
-          {activeTab === 'spot' && (
+  // On the other tabs the title and the tabs stay in place; only what is under them scrolls, and it slides away
+  // under their lower edge (clipped there, not shown behind them). The scrolled part ends above the bottom menu.
+  return (
+    <div className="flex h-[100dvh] overflow-hidden bg-void">
+      <Sidebar user={user} />
+
+      <main className="flex-1 min-w-0 flex flex-col h-[100dvh] overflow-hidden px-4 lg:px-6 lg:pt-2 pt-0 lg:ml-16">
+        <div className={`max-w-6xl w-full mx-auto flex flex-col flex-1 min-h-0 ${spot ? 'max-lg:pt-[calc(var(--tg-safe-top,0px)+var(--bo-strip,0px))]' : ''}`}>
+          {!spot && pageTop}
+          <div className={`flex-1 min-h-0 overflow-y-auto overscroll-contain -mx-4 px-4 lg:-mx-6 lg:px-6 pb-bottom-nav lg:pb-6 ${spot ? '' : 'pt-1'}`} data-testid="trading-scroll">
+          {spot && pageTop}
+          {spot && (
             <SpotTrading key={`${spotInitial.res || ''}|${spotInitial.side || ''}|${spotInitial.amount || ''}`} lang={language} user={user}
               initial={spotInitial} onBalanceChanged={() => refreshBalance?.()} />
           )}
