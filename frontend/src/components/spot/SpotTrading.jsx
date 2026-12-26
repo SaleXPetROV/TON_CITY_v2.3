@@ -482,7 +482,9 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
 
       {/* the resource picker */}
       <Dialog open={picker} onOpenChange={setPicker}>
-        <DialogContent className="bg-void border-white/10 max-w-md max-h-[80vh] overflow-y-auto" data-testid="spot-picker">
+        {/* Radix focuses the first field on open: here that is the search, and the phone keyboard covered the list */}
+        <DialogContent className="bg-void border-white/10 max-w-md max-h-[80vh] overflow-y-auto focus:outline-none" data-testid="spot-picker"
+          onOpenAutoFocus={(e) => { e.preventDefault(); e.currentTarget.focus({ preventScroll: true }); }}>
           <DialogHeader><DialogTitle className="text-white">{T.pickRes}</DialogTitle></DialogHeader>
           <label className="flex items-center gap-2 rounded-lg bg-white/5 border border-white/10 px-3 py-2">
             <Search className="w-4 h-4 text-white/50" />
