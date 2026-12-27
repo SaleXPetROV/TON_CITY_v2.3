@@ -282,6 +282,8 @@ export default function SpotTrading({ lang = 'ru', user, initial = {}, onBalance
       const { r, d } = response;
       if (!r.ok) { toast.error(errText(d.detail?.message || d.detail)); return; }
       if (d.filled >= d.requested) toast.success(f(side === 'buy' ? T.doneBuy : T.doneSell, { n: d.filled, p: d.avg_price }));
+      // every order place was taken: what matched went through, the rest did not go into the book
+      else if (d.unplaced > 0) toast.success(f(side === 'buy' ? T.unplacedBuy : T.unplacedSell, { n: d.filled, p: d.avg_price, r: d.unplaced }));
       else if (d.filled > 0) toast.success(otype === 'market' ? f(side === 'buy' ? T.doneBuy : T.doneSell, { n: d.filled, p: d.avg_price })
         : f(T.partial, { n: d.filled, p: d.avg_price, r: d.rest }));
       else toast.success(f(T.placed, { n: d.rest, p: centsStr(priceC) }));

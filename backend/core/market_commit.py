@@ -33,14 +33,15 @@ async def validate_price(db, resource, price):
 
 
 async def list_stock(db, listing, max_listings):
+    """max_listings None: no slot is needed (the lot is sold in the same request, spot_market)."""
     user, qty, res = listing["seller_id"], listing["amount"], listing["resource_type"]
     if type(qty) is not int or qty <= 0 or "." in res or res.startswith("$"):
         raise HTTPException(422, "invalid_listing")
     field = "resources." + res
 
     async def work(session):
-        if await db.market_listings.count_documents({"seller_id": user, "status": "active"},
-                                                    session=session) >= max_listings:
+        if max_listings is not None and await db.market_listings.count_documents(
+                {"seller_id": user, "status": "active"}, session=session) >= max_listings:
             raise HTTPException(409, "listing_limit")
         debit = await db.users.update_one({"id": user, field: {"$gte": qty}}, {"$inc": {field: -qty}}, session=session)
         if not debit.modified_count:

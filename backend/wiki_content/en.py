@@ -326,7 +326,8 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
 - You see the price, how much is filled and what is frozen (money or goods).
 - **«Cancel»** takes the order off: the rest of the money or goods comes back.
 - The button to the right of «Orders» — your trade history.
-- Sell orders: one per business you own (one without a business); buy orders: up to 10.""",
+- Sell orders: one per business you own (one without a business); buy orders: up to 10.
+- Only an order that waits in the book takes a place. If every place is taken but a matching order is there, the trade still goes through at once; what was not bought or sold does not stay in the book.""",
         show=['Your orders: progress and «Cancel».'],
     ),
     "city-market": dict(

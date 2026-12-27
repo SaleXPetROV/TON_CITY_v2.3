@@ -11,6 +11,8 @@ Owner's specification (15 Nov):
     higher gets the difference back at once.
   • market order: fills against the book from the best price on until the amount (or the money / the warehouse) runs
     out; what is not filled is not kept (IOC). Limit order: fills what crosses, the rest stays in the book (GTC).
+  • places (owner, 27 Dec): only an order that WAITS takes a place (sell — one per business, buy — MAX_BUY_ORDERS). With
+    every place taken a limit order still trades at once with what crosses it; the rest is not kept (`unplaced`).
 
 How it sits in the game (nothing of the old economy is lost):
   • a SELL order IS a lot of the players' market (`market_listings`): the City Market, its 48-h return, the guide's
@@ -369,6 +371,67 @@ async def _room_units(user: Dict[str, Any], resource: str, exclude_order: Option
     return max(0, (int(await _D["free_warehouse"](user)) - pending) // w)
 
 
+async def _take_asks(user: Dict[str, Any], res: str, units: int, limit_c: Optional[int] = None):
+    """Buy from the book right now, the best price first (up to `limit_c`), each part paid from the balance; no order
+    is created. Returns (trades, units not bought)."""
+    fills: List[Dict[str, Any]] = []
+    left = units
+    for lot in await _asks(res):
+        if left <= 0:
+            break
+        if lot.get("seller_id") == user["id"]:
+            continue
+        price_c = lot_cents(lot)
+        if limit_c is not None and price_c > limit_c:
+            break
+        take = min(left, int(lot.get("amount") or 0))
+        if take <= 0:
+            continue
+        cost = cents_to_ton(price_c * take)
+        me = await _db.users.find_one({"id": user["id"]}, {"_id": 0})
+        avail = await _D["tat_live"](me)
+        if avail + 1e-9 < cost:                         # what the money still covers at this price
+            take = int(Decimal(str(avail)) * CENTS_PER_TON // price_c) if price_c else 0
+            take = min(take, int(lot.get("amount") or 0))
+            if take <= 0:
+                break
+            cost = cents_to_ton(price_c * take)
+        deb = await _D["debit"]({"id": user["id"]}, cost)
+        if not deb.get("ok"):
+            break
+        tr = await _fill(lot, me, take, price_c, {"real": deb.get("from_real", 0.0), "bonus": deb.get("from_bonus", 0.0)}, None)
+        if not tr:
+            await _refund(user["id"], {"real": deb.get("from_real", 0.0), "bonus": deb.get("from_bonus", 0.0)})
+            continue
+        fills.append(tr)
+        left -= take
+    return fills, left
+
+
+async def _buy_without_slot(user: Dict[str, Any], res: str, units: int, limit_c: int) -> Dict[str, Any]:
+    """Every place for buy orders is taken: a limit order still buys at once what is offered at its price or cheaper.
+    What is not found is not kept (`unplaced`): there is no place for it to wait in."""
+    left = units
+    cost_c = 0
+    for lot in await _asks(res):
+        if left <= 0 or lot_cents(lot) > limit_c:
+            break
+        if lot.get("seller_id") != user["id"]:
+            take = min(left, int(lot.get("amount") or 0))
+            cost_c += lot_cents(lot) * take
+            left -= take
+    no_place = HTTPException(status_code=400, detail=f"buy_orders_limit:{MAX_BUY_ORDERS}")
+    if left == units:
+        raise no_place
+    me = await _db.users.find_one({"id": user["id"]}, {"_id": 0})
+    if (await _D["tat_live"](me)) + 1e-9 < cents_to_ton(cost_c):
+        raise await _D["insufficient"](me, cents_to_ton(cost_c))
+    fills, left = await _take_asks(user, res, units, limit_c)
+    if not fills:
+        raise no_place
+    return _result(None, fills, units, extra={"unplaced": left})
+
+
 async def place_buy(user: Dict[str, Any], data: OrderIn) -> Dict[str, Any]:
     res, units = data.resource_id, int(data.amount)
     if not await _owns_real_business(user):
@@ -379,34 +442,7 @@ async def place_buy(user: Dict[str, Any], data: OrderIn) -> Dict[str, Any]:
     fills: List[Dict[str, Any]] = []
     async with _BookLock(res):
         if data.order_type == "market":
-            left = units
-            for lot in await _asks(res):
-                if left <= 0:
-                    break
-                if lot.get("seller_id") == user["id"]:
-                    continue
-                price_c = lot_cents(lot)
-                take = min(left, int(lot.get("amount") or 0))
-                if take <= 0:
-                    continue
-                cost = cents_to_ton(price_c * take)
-                me = await _db.users.find_one({"id": user["id"]}, {"_id": 0})
-                avail = await _D["tat_live"](me)
-                if avail + 1e-9 < cost:                         # what the money still covers at this price
-                    take = int(Decimal(str(avail)) * CENTS_PER_TON // price_c) if price_c else 0
-                    take = min(take, int(lot.get("amount") or 0))
-                    if take <= 0:
-                        break
-                    cost = cents_to_ton(price_c * take)
-                deb = await _D["debit"]({"id": user["id"]}, cost)
-                if not deb.get("ok"):
-                    break
-                tr = await _fill(lot, me, take, price_c, {"real": deb.get("from_real", 0.0), "bonus": deb.get("from_bonus", 0.0)}, None)
-                if not tr:
-                    await _refund(user["id"], {"real": deb.get("from_real", 0.0), "bonus": deb.get("from_bonus", 0.0)})
-                    continue
-                fills.append(tr)
-                left -= take
+            fills, _ = await _take_asks(user, res, units)
             if not fills:
                 raise HTTPException(status_code=400, detail="nothing_to_buy")
             return _result(None, fills, units)
@@ -416,9 +452,9 @@ async def place_buy(user: Dict[str, Any], data: OrderIn) -> Dict[str, Any]:
         limit_c = to_cents(data.price)
         if limit_c <= 0:
             raise HTTPException(status_code=400, detail="bad_price")
-        if await _db.market_orders.count_documents({"user_id": user["id"], "side": "buy", "status": "active"}) >= MAX_BUY_ORDERS:
-            raise HTTPException(status_code=400, detail=f"buy_orders_limit:{MAX_BUY_ORDERS}")
         await market_commit.validate_price(_db, res, cents_to_ton(limit_c))
+        if await _db.market_orders.count_documents({"user_id": user["id"], "side": "buy", "status": "active"}) >= MAX_BUY_ORDERS:
+            return await _buy_without_slot(user, res, units, limit_c)
         need = cents_to_ton(limit_c * units)
         me = await _db.users.find_one({"id": user["id"]}, {"_id": 0})
         if (await _D["tat_live"](me)) + 1e-9 < need:
@@ -481,6 +517,30 @@ async def _close_buy(order_id: str, status: str) -> None:
             await _refund(o["user_id"], {"real": max(0.0, esc - bon), "bonus": max(0.0, bon)})
 
 
+async def _list_lot(req: Any, current_user: Any, **kw) -> Dict[str, Any]:
+    """Put a lot up; the lot rules speak Russian: the app gets a code it translates."""
+    try:
+        return await _D["list_resource"](req, current_user, **kw)
+    except HTTPException as e:
+        import re as _re
+        d = str(e.detail or "")
+        m = _re.search(r"Лимит:\s*(\d+)", d)
+        if m:
+            raise HTTPException(status_code=400, detail=f"sell_slots:{m.group(1)}")
+        m = _re.search(r"Доступно:\s*(\d+)", d)
+        if m and "Недостаточно ресурсов" in d:
+            raise HTTPException(status_code=400, detail=f"not_enough_resource:{m.group(1)}")
+        raise
+
+
+async def _has_buyer(seller: Dict[str, Any], res: str, price_c: int) -> bool:
+    """Is there a waiting buy order (a player's or the City's) at this price or higher?"""
+    if any(b.get("user_id") != seller["id"] and int(b["price_cents"]) >= price_c for b in await _bids(res)):
+        return True
+    cb = await city_bid(seller, res)
+    return bool(cb and cb["amount"] > 0 and cb["price_cents"] >= price_c)
+
+
 async def place_sell(user: Dict[str, Any], current_user: Any, data: OrderIn) -> Dict[str, Any]:
     res, units = data.resource_id, int(data.amount)
     import zero_business as _zb
@@ -525,18 +585,15 @@ async def place_sell(user: Dict[str, Any], current_user: Any, data: OrderIn) -> 
             raise HTTPException(status_code=400, detail="bad_price")
         await market_commit.validate_price(_db, res, cents_to_ton(price_c))
         req = _D["listing_req"](resource_type=res, amount=units, price_per_unit=cents_to_ton(price_c))
+        instant = False
         try:
-            out = await _D["list_resource"](req, current_user)
-        except HTTPException as e:                     # the lot rules speak Russian: give the app a code it translates
-            import re as _re
-            d = str(e.detail or "")
-            m = _re.search(r"Лимит:\s*(\d+)", d)
-            if m:
-                raise HTTPException(status_code=400, detail=f"sell_slots:{m.group(1)}")
-            m = _re.search(r"Доступно:\s*(\d+)", d)
-            if m and "Недостаточно ресурсов" in d:
-                raise HTTPException(status_code=400, detail=f"not_enough_resource:{m.group(1)}")
-            raise
+            out = await _list_lot(req, current_user)
+        except HTTPException as e:
+            # every place for sell orders is taken: what a waiting buyer takes right now needs no place
+            if not str(e.detail).startswith("sell_slots") or not await _has_buyer(user, res, price_c):
+                raise
+            instant, no_place = True, e
+            out = await _list_lot(req, current_user, instant=True)
         lot = out["listing"]
         real_c = ton_to_cents(float(lot["price_per_unit"]))          # level 0: the system price replaced the typed one
         await _db.market_listings.update_one({"id": lot["id"]}, {"$set": {"initial_amount": units, "price_cents": real_c,
@@ -548,6 +605,16 @@ async def place_sell(user: Dict[str, Any], current_user: Any, data: OrderIn) -> 
         if left > 0:                                             # priced at or below the City's buy order: it buys now
             fills += await _sell_to_city(lot, user, real_c)
             left = int((await _db.market_listings.find_one({"id": lot["id"]}, {"_id": 0, "amount": 1}) or {}).get("amount") or 0)
+        if instant:
+            if left > 0:                                         # no place to wait in: the rest goes home
+                await _db.market_listings.update_one({"id": lot["id"], "status": "matching"}, {"$set": {"status": "active"}})
+                await _D["cancel_listing"](lot["id"], current_user)
+            else:
+                await _db.market_listings.update_one({"id": lot["id"], "status": "matching"},
+                                                     {"$set": {"status": "sold", "sold_at": _iso()}})
+            if not fills:
+                raise no_place
+            return _result(None, fills, units, extra={"unplaced": left, "city_skip": lot.get("_city_skip")})
         return _result(lot["id"], fills, units, rest=left, extra={"credit_estimate": out.get("credit_estimate"),
                                                                     "city_skip": lot.get("_city_skip")})
 

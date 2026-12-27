@@ -326,7 +326,8 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
 - Ves el precio, cuánto se ha ejecutado y qué está congelado (dinero o bienes).
 - **«Cancelar»** retira la orden: vuelve el resto del dinero o de los bienes.
 - El botón a la derecha de «Órdenes» — tu historial de operaciones.
-- Órdenes de venta: una por cada negocio (una sin negocio); de compra: hasta 10.""",
+- Órdenes de venta: una por cada negocio (una sin negocio); de compra: hasta 10.
+- Solo ocupa un lugar la orden que espera en el libro. Si todos los lugares están ocupados pero hay una orden que coincide, la operación se hace igualmente al momento; lo que no se compró o vendió no queda en el libro.""",
         show=['Tus órdenes: progreso y «Cancelar».'],
     ),
     "city-market": dict(

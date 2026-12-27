@@ -5909,6 +5909,12 @@ NO_BUSINESS_LOT_CAP = 30   # a player without a (non-tutorial) business: at most
 @api_router.post("/market/list-resource")
 async def list_resource_for_sale(data: ResourceListingRequest, current_user: User = Depends(get_current_user)):
     """Выставить ресурсы на продажу (из ресурсов пользователя)"""
+    return await _list_resource(data, current_user)
+
+
+async def _list_resource(data: ResourceListingRequest, current_user: User, instant: bool = False):
+    """instant (only the spot order book passes it, never a request): the goods meet a waiting buyer right now, so the
+    lot takes no slot; it stays in the status «matching», unseen by the others, and the caller closes it."""
     db = _trade_db()
     # Tutorial-reward variants (`<res>_tutorial`) are never sellable.
     if isinstance(data.resource_type, str) and data.resource_type.endswith("_tutorial"):
@@ -5982,7 +5988,7 @@ async def list_resource_for_sale(data: ResourceListingRequest, current_user: Use
     if max_listings < 1:
         max_listings = 1
     existing_listings = await db.market_listings.count_documents({"seller_id": user_id, "status": "active"})
-    if existing_listings >= max_listings:
+    if not instant and existing_listings >= max_listings:
         raise HTTPException(
             status_code=400,
             detail=f"Лимит: {max_listings} активных листингов на продажу ресурсов. "
@@ -6049,11 +6055,11 @@ async def list_resource_for_sale(data: ResourceListingRequest, current_user: Use
         "initial_amount": amount,                 # the order book shows how much of the order is filled
         "price_per_unit": price,
         "total_price": round(amount * price, 9),
-        "status": "active",
+        "status": "matching" if instant else "active",
         "created_at": datetime.now(timezone.utc).isoformat()
     }
     
-    await market_commit.list_stock(db, listing, max_listings)
+    await market_commit.list_stock(db, listing, None if instant else max_listings)
 
     logger.info(f"Resource listing created: {amount} {data.resource_type} @ {price} GRAM by {user.get('username')}")
     # Daily activity: listing resources for sale counts as the seller's sell action.
@@ -16476,7 +16482,7 @@ async def _spot_tax_rate(user_id: str, tier: int) -> float:
 
 import spot_market  # noqa: E402
 spot_market.init(
-    db, settle=_settle_market_purchase, list_resource=list_resource_for_sale, listing_req=ResourceListingRequest,
+    db, settle=_settle_market_purchase, list_resource=_list_resource, listing_req=ResourceListingRequest,
     cancel_listing=cancel_listing, free_warehouse=_get_buyer_free_warehouse, tat_live=_tat_live,
     insufficient=_insufficient_funds, debit=lambda match, amount: debit_user_split(match, amount),
     businesses_query=get_businesses_query, owner_keys=lambda uid: resolve_owner_keys(db, uid),

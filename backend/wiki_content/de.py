@@ -326,7 +326,8 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
 - Du siehst Preis, ausgeführte Menge und was eingefroren ist (Geld oder Ware).
 - **„Abbrechen“** nimmt die Order heraus: der Rest an Geld oder Ware kommt zurück.
 - Die Taste rechts von „Orders“ — dein Handelsverlauf.
-- Verkaufsorders: eine pro Geschäft (ohne Geschäft eine); Kauforders: bis zu 10.""",
+- Verkaufsorders: eine pro Geschäft (ohne Geschäft eine); Kauforders: bis zu 10.
+- Nur eine Order, die im Buch wartet, belegt einen Platz. Sind alle Plätze belegt, aber eine passende Gegenorder ist da, geht der Handel trotzdem sofort durch; was nicht gekauft oder verkauft wurde, bleibt nicht im Buch.""",
         show=['Deine Orders: Fortschritt und „Abbrechen“.'],
     ),
     "city-market": dict(

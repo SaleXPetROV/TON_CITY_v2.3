@@ -326,7 +326,8 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
 - Vous voyez le prix, la part exécutée et ce qui est gelé (argent ou biens).
 - **« Annuler »** retire l’ordre : le reste de l’argent ou des biens revient.
 - Le bouton à droite de « Ordres » — l’historique de vos transactions.
-- Ordres de vente : un par entreprise (un sans entreprise) ; d’achat : jusqu’à 10.""",
+- Ordres de vente : un par entreprise (un sans entreprise) ; d’achat : jusqu’à 10.
+- Seul un ordre qui attend dans le carnet occupe une place. Si toutes les places sont prises mais qu’un ordre correspondant existe, l’échange se fait quand même tout de suite ; ce qui n’a pas été acheté ou vendu ne reste pas dans le carnet.""",
         show=['Vos ordres : progression et « Annuler ».'],
     ),
     "city-market": dict(

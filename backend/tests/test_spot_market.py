@@ -3,6 +3,8 @@ import asyncio
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fastapi import HTTPException  # noqa: E402
 from mongomock_motor import AsyncMongoMockClient  # noqa: E402
@@ -169,4 +171,202 @@ def test_no_self_trade_and_the_tape():
         assert b["last"] == "4.00" and b["best_bid"] == "5.00"                                 # s1's own bid still waits
         t = await sm.my_trades(await _u(db, "b1"))
         assert t[0]["side"] == "buy" and t[0]["amount"] == 10 and t[0]["price_per_item"] == "4.00"
+    asyncio.run(go())
+
+
+def test_with_every_buy_place_taken_a_crossing_order_still_trades_at_once():
+    async def go():
+        db, settled = await _setup()
+        await sm.place_sell(await _u(db, "s1"), _CU("s1"), _o(side="sell", amount=30, price="4.00"))
+        await sm.place_sell(await _u(db, "s2"), _CU("s2"), _o(side="sell", amount=50, price="4.50"))
+        for _ in range(sm.MAX_BUY_ORDERS):
+            await sm.place_buy(await _u(db, "b1"), _o(side="buy", amount=1, price="3.00"))
+        before = (await _u(db, "b1"))["balance_ton"]
+        # nothing at this price: there is no place to wait in
+        with pytest.raises(HTTPException) as e:
+            await sm.place_buy(await _u(db, "b1"), _o(side="buy", amount=5, price="3.50"))
+        assert e.value.detail == f"buy_orders_limit:{sm.MAX_BUY_ORDERS}"
+        # fully matched: at the seller's price, no order
+        r = await sm.place_buy(await _u(db, "b1"), _o(side="buy", amount=20, price="4.20"))
+        assert r["status"] == "filled" and r["filled"] == 20 and r["unplaced"] == 0 and r["order_id"] is None
+        # partly matched: the lot above the limit is not touched, the rest is neither kept nor paid for
+        r = await sm.place_buy(await _u(db, "b1"), _o(side="buy", amount=25, price="4.20"))
+        assert (r["filled"], r["unplaced"], r["rest"], r["status"]) == (10, 15, 0, "partial")
+        assert abs(before - (await _u(db, "b1"))["balance_ton"] - 30 * 0.004) < 1e-9
+        assert await db.market_orders.count_documents({"user_id": "b1"}) == sm.MAX_BUY_ORDERS
+        assert (await db.market_listings.find_one({"seller_id": "s2"}))["amount"] == 50
+        assert [x[2] for x in settled] == [20, 10]
+    asyncio.run(go())
+
+
+def test_with_every_buy_place_taken_short_money_and_own_lots():
+    async def go():
+        db, settled = await _setup()
+        await sm.place_sell(await _u(db, "b1"), _CU("b1"), _o(side="sell", amount=30, price="4.00"))      # my own lot
+        for _ in range(sm.MAX_BUY_ORDERS):
+            await sm.place_buy(await _u(db, "b1"), _o(side="buy", amount=1, price="3.00"))
+        with pytest.raises(HTTPException) as e:
+            await sm.place_buy(await _u(db, "b1"), _o(side="buy", amount=5, price="4.20"))
+        assert e.value.detail.startswith("buy_orders_limit")
+        await sm.place_sell(await _u(db, "s1"), _CU("s1"), _o(side="sell", amount=30, price="4.10"))
+        await db.users.update_one({"id": "b1"}, {"$set": {"balance_ton": 0.05}})
+        with pytest.raises(HTTPException) as e:
+            await sm.place_buy(await _u(db, "b1"), _o(side="buy", amount=30, price="4.20"))
+        assert e.value.detail == "insufficient" and settled == [] and (await _u(db, "b1"))["balance_ton"] == 0.05
+    asyncio.run(go())
+
+
+@pytest.fixture(autouse=True)
+def _server_wiring_comes_back():
+    """`_setup` puts fakes into the module: the next tests (here and in other files) need the server's own functions."""
+    import server                                                                                # noqa: F401
+    db, wired = sm._db, dict(sm._D)
+    yield
+    sm._db = db
+    sm._D.clear()
+    sm._D.update(wired)
+
+
+@pytest.fixture
+def real(monkeypatch):
+    """The server's own lot rules (places, stock, returns) on a throw-away database of the local replica set."""
+    if not os.getenv("GRAM_TEST_MONGO"):
+        pytest.skip("set GRAM_TEST_MONGO to an isolated local replica set")
+    from test_fix_a_money import isolated, market
+    from core import atomic
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    import httpx
+
+    def run(scenario):
+        async def go(db):
+            s, _ = await market(db, monkeypatch)
+            monkeypatch.setattr(sm, "_db", atomic.Database(db))
+            monkeypatch.setattr(sm, "_room_units", AsyncMock(return_value=100000))
+            monkeypatch.setattr(sm, "city_bid", AsyncMock(return_value=None))
+            monkeypatch.setattr(s.quest_engine, "fire", lambda *a, **k: None)
+            await db.users.delete_many({})
+            await db.businesses.delete_many({})
+            await db.users.insert_many([{"id": u, "username": u, "email": f"{u}@x", "balance_ton": 100.0, "bonus_balance": 0.0,
+                                         "resources": {"energy": 1000}} for u in ("s", "b", "b2")])
+            await db.businesses.insert_many([{"id": f"biz-{u}", "owner": u, "level": 1, "business_type": "helios"}
+                                             for u in ("s", "b", "b2")])
+            n = iter(range(1000))
+
+            async def order(uid, **kw):
+                app = FastAPI()
+                app.include_router(sm.create_router(lambda: SimpleNamespace(id=uid, username=uid, display_name=uid, email=f"{uid}@x",
+                                                                            wallet_address=None, language="ru")))
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as api:
+                    return await api.post("/market/order", json={"resource_id": "energy", "order_type": "limit",
+                                                                 "request_id": f"r{next(n)}", **kw})
+            await scenario(db, order)
+        isolated(go)
+    return run
+
+
+def test_real_rules_a_seller_with_no_free_place_sells_at_once(real):
+    async def go(db, order):
+        energy = lambda u: db.users.find_one({"id": u})                                          # noqa: E731
+        r = await order("s", side="sell", amount=100, price="5.00")                               # one business → one place
+        assert r.status_code == 200 and r.json()["status"] == "open", r.text
+        r = await order("s", side="sell", amount=50, price="3.00")                                # no buyer, no place
+        assert r.status_code == 400 and r.json()["detail"] == "sell_slots:1"
+        assert (await energy("s"))["resources"]["energy"] == 900
+        assert (await order("b", side="buy", amount=60, price="3.10")).status_code == 200
+        r = await order("s", side="sell", amount=50, price="3.00")                                # all of it, at the buyer's price
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert (d["filled"], d["unplaced"], d["avg_price"], d["order_id"]) == (50, 0, "3.10", None)
+        r = await order("s", side="sell", amount=40, price="3.00")                                # 10 sold, 30 go home
+        d = r.json()
+        assert r.status_code == 200 and (d["filled"], d["unplaced"]) == (10, 30), r.text
+        s, b = await energy("s"), await energy("b")
+        assert s["resources"]["energy"] == 900 - 60 and b["resources"]["energy"] == 1060
+        assert s["balance_ton"] > 100 and abs(b["balance_ton"] - (100 - 60 * 0.0031)) < 1e-9
+        lots = await db.market_listings.find({"seller_id": "s"}).to_list(10)
+        assert sorted(x["status"] for x in lots) == ["active", "cancelled", "sold"]
+        assert next(x for x in lots if x["status"] == "active")["amount"] == 100
+        # not more than there is in the warehouse, with a buyer waiting
+        assert (await order("b", side="buy", amount=60, price="3.10")).status_code == 200
+        r = await order("s", side="sell", amount=5000, price="3.00")
+        assert r.status_code == 400 and r.json()["detail"] == "not_enough_resource:840"
+        assert (await energy("s"))["resources"]["energy"] == 840
+    real(go)
+
+
+def test_real_rules_a_sale_broken_off_half_way_leaves_nothing(real, monkeypatch):
+    async def go(db, order):
+        assert (await order("s", side="sell", amount=100, price="5.00")).status_code == 200
+        assert (await order("b", side="buy", amount=60, price="3.10")).status_code == 200
+        fill = sm._fill
+
+        async def breaks(*a, **k):
+            await fill(*a, **k)
+            raise HTTPException(status_code=503, detail="broken off")
+        monkeypatch.setattr(sm, "_fill", breaks)
+        assert (await order("s", side="sell", amount=50, price="3.00")).status_code == 503
+        monkeypatch.setattr(sm, "_fill", fill)
+        s = await db.users.find_one({"id": "s"})
+        assert s["resources"]["energy"] == 900 and s["balance_ton"] == 100                    # goods home, no money moved
+        assert await db.market_listings.count_documents({"status": "matching"}) == 0
+        assert (await db.market_orders.find_one({"user_id": "b"}))["remaining_amount"] == 60
+        r = await order("s", side="sell", amount=50, price="3.00")
+        assert r.status_code == 200 and r.json()["filled"] == 50, r.text
+    real(go)
+
+
+def test_real_rules_a_free_place_works_as_before(real):
+    async def go(db, order):
+        assert (await order("b", side="buy", amount=20, price="3.10")).status_code == 200
+        r = await order("s", side="sell", amount=50, price="3.00")
+        d = r.json()
+        assert r.status_code == 200 and (d["filled"], d["rest"]) == (20, 30) and d["order_id"], r.text
+        lot = await db.market_listings.find_one({"seller_id": "s", "status": "active"})
+        assert lot["amount"] == 30 and lot["initial_amount"] == 50
+        r = await order("b2", side="buy", amount=30, price="3.00")                                # takes it, leaves no order
+        assert r.json()["status"] == "filled"
+        assert await db.market_orders.count_documents({"status": "active"}) == 0
+        assert await db.market_listings.count_documents({"status": "active"}) == 0
+    real(go)
+
+
+def test_the_place_rule_cannot_be_skipped_from_a_request():
+    import inspect
+    import server
+    assert "instant" not in inspect.signature(server.list_resource_for_sale).parameters
+
+
+def test_with_every_sell_place_taken_the_city_buys_and_the_rest_goes_home(monkeypatch):
+    async def go():
+        import market_maker
+        db, _ = await _setup()
+        put = sm._D["list_resource"]
+
+        async def full(req, cu, instant=False):                     # every place is taken
+            if not instant:
+                raise HTTPException(status_code=400, detail="Лимит: 3 активных листингов")
+            out = await put(req, cu)
+            await db.market_listings.update_one({"id": out["listing"]["id"]}, {"$set": {"status": "matching"}})
+            return {"listing": {**out["listing"], "status": "matching"}}
+
+        async def city(user, res):
+            return {"price": "2.00", "price_cents": 200, "amount": 15, "price_ton": 0.002}
+
+        async def buys(_db, _apply, only_listing=None, instant=False, **kw):
+            assert (await db.market_listings.find_one({"id": only_listing}))["status"] == "active"
+            await db.market_listings.update_one({"id": only_listing}, {"$inc": {"amount": -15}})
+
+        monkeypatch.setitem(sm._D, "list_resource", full)
+        monkeypatch.setitem(sm._D, "mm_apply_sale", object())
+        monkeypatch.setattr(sm, "city_bid", city)
+        monkeypatch.setattr(market_maker, "run_buy_side", buys)
+        with pytest.raises(HTTPException) as e:                      # dearer than the City pays
+            await sm.place_sell(await _u(db, "s1"), _CU("s1"), _o(side="sell", amount=40, price="2.50"))
+        assert e.value.detail == "sell_slots:3" and (await _u(db, "s1"))["resources"][RES] == 1000
+        r = await sm.place_sell(await _u(db, "s1"), _CU("s1"), _o(side="sell", amount=40, price="2.00"))
+        assert (r["filled"], r["unplaced"], r["order_id"]) == (15, 25, None)
+        assert (await _u(db, "s1"))["resources"][RES] == 985
+        assert await db.market_listings.count_documents({"status": {"$in": ["active", "matching"]}}) == 0
     asyncio.run(go())

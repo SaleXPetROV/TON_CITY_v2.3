@@ -326,7 +326,8 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
 - Terlihat harga, berapa yang terisi, dan apa yang dibekukan (uang atau barang).
 - **«Batal»** menarik order: sisa uang atau barang kembali.
 - Tombol di kanan «Order» — riwayat transaksi Anda.
-- Order jual: satu per bisnis (satu tanpa bisnis); order beli: hingga 10.""",
+- Order jual: satu per bisnis (satu tanpa bisnis); order beli: hingga 10.
+- Hanya order yang menunggu di buku yang memakai tempat. Jika semua tempat terisi tetapi ada order lawan yang cocok, transaksi tetap langsung terjadi; sisa yang tidak terbeli atau terjual tidak masuk ke buku.""",
         show=['Order Anda: progres dan «Batal».'],
     ),
     "city-market": dict(
