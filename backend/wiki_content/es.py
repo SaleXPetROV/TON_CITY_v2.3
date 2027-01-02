@@ -11,6 +11,18 @@ A = {
 5. Antes de que termine el alquiler, sube el negocio a nivel 1: será tuyo para siempre.
 > Abajo está la comprobación de tu cuenta: qué ya está hecho y qué viene después.""",
     ),
+    "account": dict(
+        t="Acceso y cuenta",
+        s="Cómo entrar, vincular otra forma de acceso y recuperarlo.",
+        b="""Entra como prefieras:
+- **Telegram**: un solo botón; dentro de Telegram el juego se abre al instante.
+- **Correo y contraseña**: puede hacer falta un código enviado por correo.
+- **Google**, una **billetera TON** o una **Passkey**, si la añadiste.
+- Vincula varias formas en Ajustes: correo, Telegram, billetera. Así no perderás el acceso y jugarás con una sola cuenta en el navegador y en Telegram.
+- ¿Olvidaste la contraseña? Usa el enlace de la pantalla de acceso: el código llega por correo.
+- El nombre, el avatar y el idioma se cambian en Ajustes. En la pantalla de seguridad puedes cerrar la sesión en todos los dispositivos a la vez.
+> Una segunda cuenta en el mismo dispositivo no da ventajas: las operaciones entre esas cuentas no cuentan para las ligas ni la temporada.""",
+    ),
     "balances": dict(
         t="Monedas y saldos",
         s="$CITY, GRAM y tres cuentas: principal, bonus y congelada.",
@@ -113,10 +125,12 @@ En el menú ☰ están la Wiki, Historial, Recompensas, Marketplace, Ajustes, Ay
     "districts": dict(
         t="Distritos y lugares en venta",
         s="Por qué no se puede comprar cualquier lugar del mapa.",
-        b="""La ciudad se abre por distritos. Solo puedes comprar un lugar de un distrito abierto y solo entre los que ya están a la venta.
-- Los distritos y lugares nuevos se abren poco a poco: sigue «En venta» y los anuncios.
+        b="""La ciudad se abre poco a poco. Solo puedes ocupar o comprar un lugar de un distrito abierto y solo entre los que ya están a la venta.
+- Los lugares se abren en tandas de {{wave_lots}}. En cuanto los jugadores ocupan el {{wave_pct}} % de los lugares abiertos, la siguiente tanda se abre sola.
+- Primero se abren los negocios de nivel 1; cuando se acaban, los de nivel 2 y después los de nivel 3. Los tipos de negocio y los distritos se abren por igual.
+- Todos los lugares abiertos están en la lista «En venta», abajo en el mapa.
 - Un distrito cerrado se ve en el mapa, pero allí aún no se puede comprar.
-- Cuando se ocupa el 80 % de todas las parcelas, la ciudad añade un nuevo bloque de 4 distritos con los mismos tipos de negocio, como máximo una vez al día.""",
+- El número de lugares del mapa es limitado. Cuando estén todos ocupados, solo podrás comprar un negocio a otro jugador, en el Marketplace.""",
     ),
     "tiers": dict(
         t="Niveles de negocio",
@@ -388,10 +402,13 @@ GRAM CITY pone a la venta el negocio embargado. La venta paga primero la deuda; 
         t="Recarga",
         s="Cómo poner GRAM en la cuenta principal.",
         b="""1. Toca el saldo → «Recargar».
-2. Conecta una billetera: Tonkeeper, Telegram Wallet u otra.
-3. Envía GRAM. **GRAM es la moneda TON: envía solo TON.**
-4. El dinero llega a la cuenta principal: 1 GRAM = {{city_per_gram}} $CITY.
-> Envía solo desde la billetera conectada a tu cuenta.""",
+2. Vincula una billetera en esa misma ventana: Tonkeeper, Telegram Wallet u otra.
+3. Indica la cantidad (desde {{deposit_min}} GRAM) y confirma la transferencia en la billetera. **GRAM es la moneda TON: envía solo TON.**
+4. El dinero llega solo a la cuenta principal, normalmente en unos minutos: 1 GRAM = {{city_per_gram}} $CITY.
+- El juego te reconoce por la billetera desde la que llegó la transferencia. Envía solo desde la billetera vinculada a tu cuenta.
+- ¿Enviaste antes de vincular la billetera? Vincúlala y la transferencia se acreditará sola.
+- ¿Tienes un código promocional? Introdúcelo en la misma ventana, en la pestaña de códigos.
+> ¿No llegó en 30 minutos? Escribe al [[support|soporte]] y envía el enlace de la transferencia.""",
         show=["Toca el saldo: ahí está «Recargar»."],
     ),
     "withdraw": dict(
@@ -449,7 +466,8 @@ Sin el código o la Passkey, el retiro no se hace.
 - Para reclamarla, cumple un objetivo del día.
 - También necesitas tu enlace de referido en la descripción de tu perfil de Telegram: el bot lo comprueba al reclamar. El enlace está en la tarjeta de entrada diaria.
 - Si faltas un día, la racha empieza de nuevo. Un escudo de racha salva un día perdido.
-- Las recompensas van a la cuenta bonus.""",
+- Las recompensas van a la cuenta bonus.
+- ¿Llevas {{cb_days}} días o más sin entrar? En «Tareas» te espera un regalo de regreso: $CITY en la cuenta bonus y protección del almacén contra el deterioro. Tras {{cb_big_days}} días el regalo es mayor e incluye un escudo de racha.""",
         show=["La tarjeta de entrada diaria."],
     ),
     "quests": dict(
@@ -466,7 +484,8 @@ Sin el código o la Passkey, el retiro no se hace.
         s="Suscripciones y acciones con socios, a cambio de $CITY y aspectos.",
         b="""Tareas → «Socios»: suscribirse a un canal, abrir la app de un socio y más.
 - La recompensa es $CITY en la cuenta bonus y a veces un aspecto.
-- Algunas tareas requieren Telegram conectado.""",
+- Algunas tareas requieren Telegram conectado.
+- A veces en «Tareas» también hay tareas publicitarias: ver un vídeo o cumplir la tarea de un anunciante. La recompensa es $CITY en la cuenta bonus; el número por día es limitado.""",
         show=["La pestaña de tareas de socios."],
     ),
     "city-pass": dict(
@@ -486,7 +505,8 @@ Sin el código o la Passkey, el retiro no se hace.
         b="""El botón 👥 arriba en «Negocios» tiene tu enlace.
 - Un amigo juega con tu enlace: recibes el {{ref_pct}}% del importe de sus ventas en el mercado.
 - Sale del impuesto: tu amigo no pierde nada.
-- Ahí también está la lista de invitados y lo que aportaron.""",
+- Ahí también está la lista de invitados y lo que aportaron.
+- A veces hay un concurso de referidos: una recompensa por cada amigo activo y premios para los tres mejores. Las condiciones, la tabla y el tiempo restante están en la ventana del concurso, que se abre sola.""",
         show=["Toca 👥: se abren tu enlace y tus amigos."],
     ),
     "chat": dict(
@@ -579,7 +599,11 @@ El alquiler de {{lease_days}} días terminó sin mejora, u otro jugador lo compr
 # ¿Por qué no llegó mi premio semanal del juego?
 Los premios de los puestos 1–5 llegan el lunes a las 00:00 MSK al saldo de bonificación. El puesto N se paga solo si el ranking del juego tiene al menos 2×N jugadores. Cuenta tu mejor partida con intento; la práctica no cuenta. Más — [[games|Juegos]].
 # ¿Por qué una partida no dio XP?
-Solo las partidas con recompensa (con intento) dan XP; la práctica no. El XP de juegos por día es limitado: si ya lo alcanzaste, vuelve mañana.""",
+Solo las partidas con recompensa (con intento) dan XP; la práctica no. El XP de juegos por día es limitado: si ya lo alcanzaste, vuelve mañana.
+# ¿Por qué el juego dice que hay muchísimos jugadores?
+El servidor está ocupado. No se hizo ni se cobró nada: inténtalo de nuevo en unos segundos.
+# ¿Por qué no todos los lugares del mapa están a la venta?
+Se abren por tandas a medida que se ocupan los abiertos; mira [[districts|Distritos y lugares en venta]].""",
     ),
     "glossary": dict(
         t="Glosario",
@@ -609,8 +633,20 @@ Solo las partidas con recompensa (con intento) dan XP; la práctica no. El XP de
 - Primero responde **Willy GRAM**, un asistente que trabaja con la base de respuestas. Revisa tu cuenta y te envía el enlace al artículo.
 - Si hace falta, se une una persona.
 - Escribe en tu idioma: la respuesta llega en él.
+- ¿Tienes una idea para el juego? Menú ☰ → Hoja de ruta → «Sugerir una idea»: la verá el equipo.
 > El soporte nunca pide códigos ni la frase semilla.""",
         show=["El menú ☰: ahí está «Ayuda»."],
+    ),
+    "season": dict(
+        t="Temporada",
+        s="Una competición de varias semanas con fondo de premios.",
+        b="""Mientras hay temporada, en «Negocios» aparece el botón «Temporada». Ahí están la tabla, tu puesto, los premios y el tiempo restante.
+- **Los puntos** vienen de acciones pagadas con la cuenta **principal**: comprar recursos, vender recursos a jugadores, reparar, mejorar, comprar un negocio a la Ciudad, acelerar una entrega, un récord en los juegos. Qué cuenta en esta temporada y cuántos puntos da está en «Reglas de la temporada».
+- Lo pagado con la cuenta bonus y las ventas a la Ciudad no dan puntos.
+- **El fondo de premios** crece con los pagos de los jugadores durante la temporada. Cada puesto premiado recibe su parte del fondo en la cuenta principal; algunos reciben además un aspecto.
+- Para un premio hace falta un mínimo de puntos, indicado en las reglas.
+- **Amigos.** Si la temporada lo incluye, también recibes puntos por los invitados que cumplieron las condiciones.
+> Las operaciones entre cuentas de un mismo dispositivo no cuentan. Al terminar, la administración revisa los resultados y después llegan los premios.""",
     ),
     "blackout": dict(
         t='Apagón de la isla',

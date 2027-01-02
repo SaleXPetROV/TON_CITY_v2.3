@@ -22,6 +22,7 @@ import logging
 import time
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,7 @@ def _from_cloudflare(ip: Optional[str]) -> bool:
     return any(a.version == n.version and a in n for n in _cf_nets)
 
 
+@lru_cache(4096)
 def _valid(c: Optional[str]) -> Optional[str]:
     c = (c or "").strip()
     try:
@@ -124,6 +126,7 @@ class ClientIPMiddleware:
         return await self.app(scope, receive, send)
 
 
+@lru_cache(4096)
 def _public(ip: str) -> bool:
     try:
         a = ipaddress.ip_address(ip)

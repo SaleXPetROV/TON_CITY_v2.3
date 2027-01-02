@@ -76,7 +76,7 @@ def test_round_trip_does_not_create_cash_and_same_key_is_safe(cash):
 
 
 def test_api_resends_receipt_and_suppresses_duplicate_side_effects(monkeypatch):
-    import server
+    from server_parts import server
     import core.sale_notify
     async def run(db):
         monkeypatch.setattr(server,"db",db)
@@ -101,7 +101,7 @@ def test_api_resends_receipt_and_suppresses_duplicate_side_effects(monkeypatch):
 
 def test_city_never_pays_real_for_goods(monkeypatch):
     """Owner's rule (20 Dec 2026): everything the City buys is paid in bonus; asking for a real payout is refused."""
-    import server
+    from server_parts import server
     from fastapi import HTTPException
 
     async def run(db):
@@ -117,7 +117,7 @@ def test_city_never_pays_real_for_goods(monkeypatch):
 
 @pytest.mark.parametrize("balance",["bonus"])
 def test_city_selected_asset_is_preserved_in_wallet_and_fee(monkeypatch, balance):
-    import server
+    from server_parts import server
     import core.sale_notify
     async def run(db):
         monkeypatch.setattr(server,"db",db)

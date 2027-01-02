@@ -549,20 +549,6 @@ const STEP_TEMPLATES = {
 export const TUTORIAL_UI = { en: ui_en, ru: ui_ru, es: ui_es, zh: ui_zh, fr: ui_fr, de: ui_de, ja: ui_ja, ko: ui_ko };
 export const TUTORIAL_STEP_TEXTS = STEP_TEMPLATES;
 
-export function getUiText(lang, key) {
-  const l = TUTORIAL_UI[lang] ? lang : 'en';
-  return (TUTORIAL_UI[l] && TUTORIAL_UI[l][key]) || TUTORIAL_UI.en[key] || key;
-}
-
-export function getStepText(lang, stepId, key) {
-  const l = (STEP_TEMPLATES[stepId] && STEP_TEMPLATES[stepId][lang]) ? lang : 'en';
-  return (STEP_TEMPLATES[stepId] && STEP_TEMPLATES[stepId][l] && STEP_TEMPLATES[stepId][l][key])
-    || (STEP_TEMPLATES[stepId] && STEP_TEMPLATES[stepId].en && STEP_TEMPLATES[stepId].en[key])
-    || '';
-}
-
-export default { TUTORIAL_UI, TUTORIAL_STEP_TEXTS, getUiText, getStepText, TUTORIAL_LANGUAGES };
-
 // --- Indonesian (id) — auto-added ---
 if (!TUTORIAL_LANGUAGES.includes('id')) TUTORIAL_LANGUAGES.push('id');
 TUTORIAL_UI.id = {

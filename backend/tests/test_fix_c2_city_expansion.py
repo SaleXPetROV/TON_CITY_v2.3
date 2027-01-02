@@ -43,6 +43,7 @@ def test_settings_ignore_bad_values():
 async def _seed(db, owned):
     island = build_city_island()
     await db.islands.insert_one(island)
+    await db.admin_settings.insert_one({"type": "city_expansion", "enabled": True})
     await db.plots.insert_many([{"island_id": "ton_island", "x": c["x"], "y": c["y"], "owner": f"u{i}"}
                                 for i, c in enumerate(island["cells"][:owned])])
 
@@ -76,7 +77,7 @@ def test_below_threshold_or_disabled_nothing_opens():
         assert await ce.ensure_capacity(db) is None
         await db.plots.insert_many([{"island_id": "ton_island", "x": 1000 + i, "y": 0, "owner": f"w{i}"}
                                     for i in range(100)])
-        await db.admin_settings.insert_one({"type": "city_expansion", "enabled": False})
+        await db.admin_settings.delete_one({"type": "city_expansion"})       # off by default: the map is finite
         assert await ce.ensure_capacity(db) is None
         state = await ce.status(db)
         assert state["blocks"] == 0 and state["lots_until_next"] == 0

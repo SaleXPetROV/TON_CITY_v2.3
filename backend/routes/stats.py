@@ -4,13 +4,19 @@ Split out of server.py (was lines 6901-6948).
 """
 from fastapi import APIRouter
 
+from core.ttl_cache import ready
+
 
 def create_stats_router(db):
     router = APIRouter(prefix="/api", tags=["stats"])
 
     @router.get("/stats")
     async def get_game_stats():
-        """Get overall game statistics (combined old collections + GRAM Island)."""
+        """Get overall game statistics (combined old collections + GRAM Island): the same for everybody, counted at
+        most every 15 seconds."""
+        return await ready("game_stats", 15, count_game_stats, owner=db)
+
+    async def count_game_stats():
         owned_plots_old = await db.plots.count_documents({"is_available": False})
         total_businesses_old = await db.businesses.count_documents({})
 

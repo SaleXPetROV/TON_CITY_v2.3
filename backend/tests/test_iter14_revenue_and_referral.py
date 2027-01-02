@@ -2,6 +2,8 @@
 and that referral_income tx type + Russian mapping is available.
 """
 import os
+import io  # noqa: E402
+from server_parts import source  # noqa: E402
 import pytest
 import requests
 
@@ -35,7 +37,7 @@ def test_revenue_stats_exposes_resource_sales_fields(admin_token):
 
 def test_treasury_wiring_exists_in_code():
     """Static check that /api/market/buy writes both market_tax AND resource_sales_tax."""
-    with open("/app/backend/server.py") as f:
+    with io.StringIO(source()) as f:
         src = f.read()
     # Find market/buy handler section
     buy_idx = src.find('resource_sales_tax": admin_tax')
@@ -46,7 +48,7 @@ def test_treasury_wiring_exists_in_code():
 
 def test_referral_income_transaction_type_russian_mapping():
     """Ensure frontend translation file has referral_income mapped in all 8 languages."""
-    with open("/app/frontend/src/lib/translationsExtra.js") as f:
+    with open("/app/frontend/src/lib/translationsExtraTexts.js") as f:
         src = f.read()
     assert "referral_income:" in src, "referral_income key missing from transactionTypeI18n"
     # Check that ru+en+es+zh+fr+de+ja+ko are present on the same line

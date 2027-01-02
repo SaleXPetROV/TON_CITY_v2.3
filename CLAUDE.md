@@ -1,7 +1,7 @@
 # GRAM CITY (TON_CITY_v2.3) — как работать с проектом
 
 Экономическая игра-город на TON: веб + Telegram Mini App.
-- `backend/` — FastAPI + MongoDB (motor), точка входа `server.py`.
+- `backend/` — FastAPI + MongoDB (motor), точка входа `server.py` (только сборка), маршруты — `api/` и `routes/`; карта файлов — `backend/ARCHITECTURE.md`.
 - `frontend/` — React (CRA + craco), алиас `@/` = `frontend/src`.
 - `documentation/` — справочник игрока; синхронизируется с GitBook (Git Sync, ветка main).
 

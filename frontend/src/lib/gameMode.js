@@ -66,12 +66,11 @@ export function showDemoBlockedToast() {
   _lastDemoToast = now;
   Promise.all([
     import('@/components/ui/sonner'),
-    import('@/lib/translations'),
-  ]).then(([{ toast }, { translations }]) => {
-    let lang = 'en';
-    try { lang = localStorage.getItem('ton_city_lang') || 'en'; } catch (e) { /* ignore */ }
-    const dict = translations[lang] || translations.en;
-    toast.error(dict.demoBlockedToast || translations.en.demoBlockedToast);
+    import('@/lib/lang'),
+  ]).then(async ([{ toast }, { loadLanguage, storedLanguage, textOf }]) => {
+    const lang = storedLanguage() || 'en';
+    await loadLanguage(lang);
+    toast.error(textOf(lang, 'demoBlockedToast'));
   }).catch(() => { /* ignore */ });
 }
 

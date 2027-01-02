@@ -55,6 +55,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from core import bus
+
 logger = logging.getLogger(__name__)
 
 SETTINGS_TYPE = "founder_pass"
@@ -521,10 +523,18 @@ PERK_TTL = 60.0
 
 
 def invalidate_perks(user_id: Optional[str] = None) -> None:
+    _forget_perks(user_id)
+    bus.publish("perks.changed", user_id)
+
+
+def _forget_perks(user_id: Optional[str]) -> None:
     if user_id:
         _perk_cache.pop(user_id, None)
     else:
         _perk_cache.clear()
+
+
+bus.subscribe("perks.changed", _forget_perks)
 
 
 async def user_perks(db, user_id: str) -> Dict[str, Any]:
@@ -557,6 +567,8 @@ async def user_perks(db, user_id: str) -> Dict[str, Any]:
         out["investor"] = True
         out["active"] = True
         out["share_active"] = any(h.get("status") == "active" for h in holds)
+    if len(_perk_cache) > 50_000:
+        _perk_cache.clear()
     _perk_cache[user_id] = (time.monotonic(), out)
     return out
 

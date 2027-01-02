@@ -81,7 +81,7 @@ def test_repair_after_wear_change_is_repriced_not_lost(monkeypatch):
 # ───────────────────────── M3 ─────────────────────────
 
 def test_absolute_resource_overwrite_endpoint_is_retired(monkeypatch):
-    import server
+    from server_parts import server
 
     async def go(db):
         monkeypatch.setattr(server, "db", db)
@@ -126,7 +126,7 @@ def test_spoilage_takes_at_most_what_is_left():
 # ───────────────────────── M10: published sinks ─────────────────────────
 
 def test_economy_config_publishes_only_live_sinks(monkeypatch):
-    import server
+    from server_parts import server
     import warehouse_spoilage
     from business_config import get_business_full_stats
 
@@ -318,7 +318,7 @@ def test_bind_contract_checks_owner_and_recipe():
 # ───────────────────────── H4 ─────────────────────────
 
 def test_land_buy_missing_listing_is_404_sold_is_409(monkeypatch):
-    import server
+    from server_parts import server
 
     async def go(db):
         monkeypatch.setattr(server, "db", db)

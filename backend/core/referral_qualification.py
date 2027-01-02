@@ -268,8 +268,6 @@ async def process(db, now=None, limit=200):
             try:
                 event = await evaluate(db, row["id"], moment)
                 if event:
-                    from promo_service import invalidate_leaderboard_cache
-                    invalidate_leaderboard_cache()
                     from routes.partner_programs import check_partner_conditions
                     await check_partner_conditions(db, event["user_id"])
             except Exception:

@@ -43,8 +43,25 @@ rm -rf build.prev
 if [ -d build ]; then mv build build.prev; fi
 mv build.next build
 
+# Небольшие библиотеки для скорости (uvloop, httptools, redis). Сервер работает и без них, только медленнее,
+# поэтому ошибка установки обновление не останавливает. Своё окружение Python: VENV=/путь/к/venv deploy/update.sh
+VENV="${VENV:-}"
+for d in "$ROOT/backend/venv" "$ROOT/backend/.venv" "$ROOT/venv" "$ROOT/.venv"; do
+  if [ -z "$VENV" ] && [ -x "$d/bin/python" ]; then VENV="$d"; fi
+done
+if [ -n "$VENV" ]; then
+  echo "→ библиотеки Python для скорости ($VENV)"
+  grep -E '^(uvloop|httptools|redis)==' "$ROOT/backend/requirements.txt" > "$ROOT/backend/.speed-requirements.tmp"
+  "$VENV/bin/python" -m pip install -q -r "$ROOT/backend/.speed-requirements.tmp" || echo "! не установились — сервер будет работать без них"
+  rm -f "$ROOT/backend/.speed-requirements.tmp"
+else
+  echo "! окружение Python не найдено: поставьте библиотеки сами (deploy/UPDATE.md, «Скорость»)"
+fi
+
 echo "→ перезапуск бэкенда: $RESTART_BACKEND"
 cd "$ROOT"
 $RESTART_BACKEND
+# отдельная служба фоновых задач (если она установлена: deploy/gram-jobs.service)
+if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled --quiet gram-jobs 2>/dev/null; then sudo systemctl restart gram-jobs; fi
 if command -v nginx >/dev/null 2>&1; then sudo nginx -t && sudo nginx -s reload; fi
 echo "✓ готово. Предыдущая сборка — frontend/build.prev (вернуть: mv frontend/build frontend/build.bad && mv frontend/build.prev frontend/build)"

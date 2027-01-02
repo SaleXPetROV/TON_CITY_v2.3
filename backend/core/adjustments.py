@@ -1,4 +1,11 @@
-"""Two-person approvals. A ticket identifies one immutable change, even after a lost response."""
+"""Balance and warehouse corrections by the admin. A ticket identifies one immutable change, even after a lost response.
+
+One admin is enough (owner's decision, 1 Jan 2027): the change is applied at once, guarded by the finance role, 2FA, a
+reason and the journal. ADMIN_TWO_PERSON=1 brings back the second admin. Founder Pass payouts always need two.
+
+Money given this way comes from ISSUE, an account that may go below zero: its balance with a minus sign is exactly how
+much the administration has put into the game by hand, so both sides of every posting still add up."""
+import os
 from decimal import Decimal
 from fastapi import HTTPException
 from business_config import RESOURCE_TYPES
@@ -6,7 +13,14 @@ from core import atomic, deposits, wallet
 from core.money import micros, number
 
 
-def validate(asset, delta, reason, ticket):
+ISSUE = "issue:admin"
+
+
+def two_person(kind="admin_adjustment"):
+    return kind=="founder_payout" or os.getenv("ADMIN_TWO_PERSON","").strip().lower() in ("1","true","yes")
+
+
+def validate(asset, delta, reason, ticket, kind="admin_adjustment"):
     if not isinstance(reason,str) or not 8 <= len(reason.strip()) <= 300:
         raise HTTPException(422,"reason_required")
     wallet.identifier(ticket,80)
@@ -17,7 +31,8 @@ def validate(asset, delta, reason, ticket):
         if not n.is_finite() or not n or abs(n)>1000000:
             raise ValueError()
         if asset in ("real","bonus"):
-            micros(abs(n))
+            if kind != "manual_deposit_reconciliation":       # a payment has the 9 decimals of the chain
+                micros(abs(n))
             return float(n)
         if int(n)!=n:
             raise ValueError()
@@ -30,7 +45,7 @@ async def propose(db, actor, target, payload, kind="admin_adjustment", reference
     if not target or actor == target:
         raise HTTPException(403,"self_adjustment")
     ticket, asset, reason = (payload.get(k) for k in ("ticket","asset","reason"))
-    delta = validate(asset,payload.get("delta"),reason,ticket)
+    delta = validate(asset,payload.get("delta"),reason,ticket,kind)
     key = wallet.key("adjustment",ticket)
     spec = dict(ticket=ticket,operator=actor,target=target,asset=asset,delta=delta,
                 reason=reason.strip(),kind=kind,reference=reference)
@@ -58,7 +73,9 @@ async def approve(db, actor, key):
         if not spec:
             raise HTTPException(404,"ticket_missing")
         target,asset,delta = spec["target"],spec["asset"],spec["delta"]
-        if actor in (target,spec["operator"]):
+        if actor==target:
+            raise HTTPException(403,"self_adjustment")
+        if actor==spec["operator"] and two_person(spec["kind"]):
             raise HTTPException(403,"second_admin_required")
         if spec["status"]=="completed":
             return spec["receipt"]
@@ -85,7 +102,7 @@ async def approve(db, actor, key):
             if not await deposits.credit(store,ref["event"],review):
                 raise HTTPException(409,"deposit_processed")
         elif asset in ("real","bonus"):
-            fund = "pool:founder" if kind=="founder_payout" else "pool:adjustments"
+            fund = "pool:founder" if kind=="founder_payout" else "pool:adjustments" if two_person() else ISSUE
             if kind=="founder_payout":
                 await founder(store, detail)
             src,dst = fund,wallet.user(target)
@@ -110,6 +127,23 @@ async def approve(db, actor, key):
         await store.admin_adjustments.update_one({"_id":key},{"$set":{"status":"completed","receipt":detail}})
         return detail
     return await atomic.run(db,work)
+
+
+async def apply(db, actor, target, payload, kind="admin_adjustment", reference=None):
+    """The admin's button: register the change and, when one admin is enough, carry it out in the same request.
+    A repeated request with the same ticket returns the receipt of the first one."""
+    row = await propose(db, actor, target, payload, kind, reference)
+    if two_person(kind):
+        return row
+    try:
+        receipt = await approve(db, actor, row["id"])
+    except HTTPException as exc:
+        # refused (not enough money, for example): nothing was applied, so no request may stay behind that could be
+        # approved later by accident. A failure of the server (5xx) keeps it: the same ticket can be sent again.
+        if exc.status_code < 500:
+            await db.admin_adjustments.delete_one({"_id":row["id"],"status":"pending","operator":actor})
+        raise
+    return {"id":row["id"],"status":"completed",**{k:receipt[k] for k in ("before","delta","after")}}
 
 
 async def founder(store, detail):

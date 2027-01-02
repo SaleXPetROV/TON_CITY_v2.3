@@ -5,7 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { CityMapEngine } from '@/engine/CityMapEngine';
-import { mapStore } from '@/engine/IsometricMapEngine';
+import { mapStore } from '@/engine/mapStore';
 import { Button } from '@/components/ui/button';
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-react';
 

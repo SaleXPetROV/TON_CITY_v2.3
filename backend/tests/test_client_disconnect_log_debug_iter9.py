@@ -45,7 +45,7 @@ class TestSourceLevelChange:
 
     def test_middleware_class_exists(self):
         src = SERVER_PY.read_text()
-        assert "class ClientDisconnectGuardMiddleware(BaseHTTPMiddleware):" in src
+        assert "class ClientDisconnectGuardMiddleware:" in src
 
     def test_disconnect_log_is_debug_not_info(self):
         """The disconnect message must be emitted at DEBUG level, not INFO."""

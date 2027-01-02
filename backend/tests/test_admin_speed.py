@@ -7,6 +7,7 @@ delivery inline.
     cd backend && python -m pytest tests/test_admin_speed.py -q
 """
 import asyncio
+import json
 import time
 
 import pytest
@@ -21,6 +22,7 @@ class _StuckSocket:
     """A client socket whose send never completes (half-dead connection)."""
     async def send_json(self, _msg):
         await asyncio.sleep(3600)
+    send_text = send_json
 
 
 class _FastSocket:
@@ -29,6 +31,9 @@ class _FastSocket:
 
     async def send_json(self, msg):
         self.got.append(msg)
+
+    async def send_text(self, text):
+        self.got.append(json.loads(text))
 
 
 def test_send_personal_does_not_hang_on_stuck_socket():

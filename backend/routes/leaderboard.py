@@ -1,5 +1,11 @@
 """Leaderboard endpoint. Split out of server.py (aggregate version)."""
+import asyncio
+
 from fastapi import APIRouter, Query
+
+from core.ttl_cache import ready
+
+KEEP_S = 20
 
 
 # tx_type values that count as "trading activity" across all user businesses
@@ -60,6 +66,73 @@ async def _compute_business_counts(db) -> dict:
     return {row["_id"]: int(row.get("count", 0)) for row in agg}
 
 
+async def _in_parts(cursor) -> list:
+    """Reads a long list without holding up the other requests."""
+    rows = []
+    async for row in cursor:
+        rows.append(row)
+        if len(rows) % 1000 == 0:
+            await asyncio.sleep(0)
+    return rows
+
+
+async def _all_players(db) -> list:
+    """Every player with the numbers of all the tables (no avatars: they are big and only the shown rows need them)."""
+    pipeline = [
+        # Exclude B2B partners — they should not compete on the leaderboard.
+        {"$match": {"b2b_is_partner": {"$ne": True}}},
+        {
+            "$project": {
+                "_id": 0,
+                "id": 1,
+                "username": 1,
+                "display_name": 1,
+                "wallet_address": 1,
+                "level": 1,
+                # FULL balance = real (withdrawable) + bonus (in-game) TON,
+                # matching the balance the admin panel shows for a player.
+                "balance_ton": {
+                    "$add": [
+                        {"$ifNull": ["$balance_ton", 0]},
+                        {"$ifNull": ["$bonus_balance", 0]},
+                    ]
+                },
+                "total_income": {"$ifNull": ["$total_income", 0]},
+                "total_turnover": {"$ifNull": ["$total_turnover", 0]},
+                "plots_count": {"$size": {"$ifNull": ["$plots_owned", []]}},
+            }
+        }
+    ]
+    # Trading metrics (sum of trades by wallet_address OR id); business counts from the `businesses` collection
+    # (same source as admin)
+    users, volumes, biz_counts = await asyncio.gather(
+        _in_parts(db.users.aggregate(pipeline, batchSize=1000)), _compute_trading_volumes(db, []), _compute_business_counts(db))
+    for i, u in enumerate(users):
+        if i % 2000 == 1999:
+            await asyncio.sleep(0)          # other requests go on meanwhile
+        tv, tc, bc = 0.0, 0, 0
+        for k in (u.get("wallet_address"), u.get("id")):
+            if not k:
+                continue
+            if k in volumes:
+                tv += volumes[k]["trading_volume"]
+                tc += volumes[k]["trades_count"]
+            bc += biz_counts.get(k, 0)
+        u["trading_volume"] = round(tv, 4)
+        u["trades_count"] = tc
+        u["businesses_count"] = bc
+    return users
+
+
+async def ranking(db, sort_field: str) -> list:
+    """All players in the order of this table. Counted for everybody at once, every KEEP_S seconds (less often
+    when there are so many players that it takes long)."""
+    async def load():
+        users = await ready("leaderboard:players", KEEP_S, lambda: _all_players(db), owner=db)
+        return sorted(users, key=lambda u: u.get(sort_field, 0) or 0, reverse=True)
+    return await ready(f"leaderboard:{sort_field}", KEEP_S, load, owner=db)
+
+
 def create_leaderboard_router(db):
     router = APIRouter(prefix="/api", tags=["leaderboard"])
 
@@ -88,72 +161,24 @@ def create_leaderboard_router(db):
             "plots": "plots_count",
             "trading": "trading_volume",
         }
-        sort_field = sort_field_map[sort_by]
-
-        pipeline = [
-            # Exclude B2B partners — they should not compete on the leaderboard.
-            {"$match": {"b2b_is_partner": {"$ne": True}}},
-            {
-                "$project": {
-                    "_id": 0,
-                    "id": 1,
-                    "username": 1,
-                    "display_name": 1,
-                    "avatar": 1,
-                    "wallet_address": 1,
-                    "level": 1,
-                    # FULL balance = real (withdrawable) + bonus (in-game) TON,
-                    # matching the balance the admin panel shows for a player.
-                    "balance_ton": {
-                        "$add": [
-                            {"$ifNull": ["$balance_ton", 0]},
-                            {"$ifNull": ["$bonus_balance", 0]},
-                        ]
-                    },
-                    "total_income": {"$ifNull": ["$total_income", 0]},
-                    "total_turnover": {"$ifNull": ["$total_turnover", 0]},
-                    "plots_count": {"$size": {"$ifNull": ["$plots_owned", []]}},
-                }
-            }
-        ]
-        users = await db.users.aggregate(pipeline).to_list(1000)
-
-        # Enrich with trading metrics (sum of trades by wallet_address OR id)
-        volumes = await _compute_trading_volumes(db, [])
-        # Business counts from the `businesses` collection (same source as admin)
-        biz_counts = await _compute_business_counts(db)
-        for u in users:
-            keys = [u.get("wallet_address"), u.get("id")]
-            tv = 0.0
-            tc = 0
-            bc = 0
-            for k in keys:
-                if not k:
-                    continue
-                if k in volumes:
-                    tv += volumes[k]["trading_volume"]
-                    tc += volumes[k]["trades_count"]
-                if k in biz_counts:
-                    bc += biz_counts[k]
-            u["trading_volume"] = round(tv, 4)
-            u["trades_count"] = tc
-            u["businesses_count"] = bc
-
-        # Sort and slice
-        users.sort(key=lambda u: u.get(sort_field, 0) or 0, reverse=True)
-        # Assign a 1-based rank to every user across the FULL sorted list.
-        for i, u in enumerate(users):
-            u["rank"] = i + 1
-        players = users[:limit]
+        users = await ranking(db, sort_field_map[sort_by])
+        players = [{**u, "rank": i} for i, u in enumerate(users[:limit], 1)]
 
         # Resolve the current user's own row + rank (so the UI can show a pinned
         # "your position" bar when they're outside the visible top slice).
         me = None
         if me_id:
-            for u in users:
+            for i, u in enumerate(users, 1):
                 if u.get("id") == me_id or (u.get("wallet_address") and u.get("wallet_address") == me_id):
-                    me = u
+                    me = {**u, "rank": i}
                     break
+
+        shown = players + ([me] if me else [])
+        pictures = {u["id"]: u for u in await db.users.find(
+            {"id": {"$in": [u["id"] for u in shown if u.get("id")]}}, {"_id": 0, "id": 1, "avatar": 1}).to_list(None)}
+        for u in shown:
+            if "avatar" in pictures.get(u.get("id"), {}):
+                u["avatar"] = pictures[u["id"]]["avatar"]
 
         return {
             "players": players,

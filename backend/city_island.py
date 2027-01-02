@@ -9,7 +9,7 @@ buy / claim / level-0 / plot code keeps working because it addresses cells by x,
 import json
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from map_config import CITY_BUSINESSES, ton_to_city, ZONE_CONFIG
 
@@ -57,3 +57,22 @@ def build_city_island() -> Dict:
             "parks": [f"{p[0]},{p[1]}" if isinstance(p, (list, tuple)) else str(p) for p in lay["parks"]],
             "zone_stats": zone_stats, "business_stats": biz_stats,
             "zones": ZONE_CONFIG, "businesses": CITY_BUSINESSES, "city_rate": 1000}
+
+
+async def ensure_island(db) -> Dict:
+    """The island document. A fresh database starts with this map, whoever asks for it first."""
+    island = await db.islands.find_one({"id": "ton_island"}, {"_id": 0})
+    if not island:
+        await db.islands.update_one({"id": "ton_island"}, {"$setOnInsert": build_city_island()}, upsert=True)
+        island = await db.islands.find_one({"id": "ton_island"}, {"_id": 0})
+    return island
+
+
+async def island_cell(db, x: int, y: int) -> Optional[Dict]:
+    """One lot of the map (only this lot is sent by the database, not the whole island)."""
+    one = {"_id": 0, "id": 1, "cells": {"$elemMatch": {"x": x, "y": y}}}
+    island = await db.islands.find_one({"id": "ton_island"}, one)
+    if not island:
+        await ensure_island(db)
+        island = await db.islands.find_one({"id": "ton_island"}, one)
+    return next(iter((island or {}).get("cells") or []), None)

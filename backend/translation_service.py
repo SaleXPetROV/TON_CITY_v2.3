@@ -17,6 +17,8 @@ import logging
 import httpx
 from fastapi import HTTPException
 
+from core.overload import outside
+
 logger = logging.getLogger(__name__)
 
 # Supported project languages -> English names (used by the LLM fallback prompt).
@@ -40,7 +42,7 @@ async def _translate_libre(text: str, target_lang: str, source_lang: str) -> str
     api_key = os.environ.get("LIBRETRANSLATE_API_KEY")
     if api_key:
         payload["api_key"] = api_key
-    async with httpx.AsyncClient(timeout=30) as client:
+    async with outside(), httpx.AsyncClient(timeout=30) as client:
         r = await client.post(f"{url}/translate", json=payload)
         r.raise_for_status()
         data = r.json()

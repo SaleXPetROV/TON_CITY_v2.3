@@ -1,120 +1,126 @@
-# GRAM City Builder - Backend Architecture
+# Архитектура бэкенда GRAM City
 
-## Текущая структура
+FastAPI + MongoDB (motor). MongoDB должна работать как replica set: деньги двигаются только в транзакциях.
 
-Проект использует гибридную структуру: основной функционал в `server.py`, с модулями в `core/` для новых компонентов.
+## Где что лежит
 
-### Структура файлов
+| Место | Что там |
+|---|---|
+| `server.py` | Только сборка: приложение, подключение частей, промежуточные проверки, запуск и остановка |
+| `run_site.py` | Запуск нескольких процессов сайта (`--workers` или `WORKERS`, по умолчанию сам выбирает число) |
+| `jobs.py` | Отдельный процесс фоновых задач: производство, платежи, рассылки |
+| `api/` | Маршруты API, по одному файлу на тему (таблица ниже) |
+| `routes/` | Маршруты, которые и раньше жили отдельно: карта, тендеры, вход, справочник и другие |
+| `core/` | Правила игры и денег без маршрутов: `wallet.py` (транзакции), `deposits.py`, `production_tick.py`, `balance.py` |
+| `security/` | 2FA, passkey |
+| `city_waves.py` | Открытие участков карты волнами по 60 |
+| `payment_monitor.py` | Поиск пополнений в блокчейне |
+| `tests/` | Тесты; `server_parts.py` даёт тестам доступ к частям API под одним именем `server` |
 
-```
-/app/backend/
-├── server.py              <- Главный файл (8600+ строк, все API routes)
-├── core/                  <- Модули ядра (новая структура)
-│   ├── __init__.py        <- Экспорты
-│   ├── database.py        <- MongoDB подключение
-│   ├── config.py          <- Константы и конфигурация
-│   ├── models.py          <- Pydantic модели
-│   ├── helpers.py         <- Вспомогательные функции
-│   ├── dependencies.py    <- FastAPI dependencies (auth)
-│   └── websocket.py       <- WebSocket manager
-├── routes/                <- Модули роутов (для новых features)
-│   ├── __init__.py
-│   └── withdrawal.py      <- Пример модульного роута
-├── security/              <- 2FA и безопасность
-│   ├── security_router.py
-│   ├── totp_handler.py
-│   ├── passkey_handler.py
-│   └── withdrawal_handler.py
-├── auth_handler.py        <- Email/Wallet аутентификация
-├── business_config.py     <- Конфигурация бизнесов V2.0
-├── business_model.py      <- Финансовая модель
-├── business_system.py     <- Система бизнесов
-├── game_systems.py        <- Игровые системы
-├── ton_island.py          <- Генератор карты
-├── ton_integration.py     <- TON блокчейн интеграция
-├── chat_handler.py        <- Чат система
-├── transaction_history.py <- История транзакций
-├── background_tasks.py    <- Фоновые задачи
-├── payment_monitor.py     <- Мониторинг платежей
-└── contract_deployer.py   <- Деплоер контрактов
-```
+## Файлы `api/`
 
-## server.py - Навигация по секциям
+| Файл | Тема |
+|---|---|
+| `access.py` | кто обращается: игрок, админ, 2FA, права админа |
+| `admin_buyout.py` | админка: выкуп ресурсов с рынка |
+| `admin_contract.py` | админка: контракт распределения |
+| `admin_credits.py` | админка: кредиты, залоги, изъятые бизнесы |
+| `admin_data.py` | админка: панель данных |
+| `admin_players.py` | админка: бизнесы, ресурсы и выводы игрока |
+| `admin_settings.py` | админка: выключатели, комиссии, настройки производства |
+| `admin_stats.py` | админка: нагрузка сервера, автосбор, события |
+| `admin_telegram.py` | админка: Telegram-бот |
+| `admin_transactions.py` | админка: журнал операций, выгрузка, заявки на вывод |
+| `admin_users.py` | админка: игроки, блокировка, изменение баланса |
+| `admin_wallets.py` | админка: кошельки проекта, пополнения |
+| `alliances.py` | контракты патронов с игроками |
+| `announcements.py` | объявления и рассылки |
+| `banking.py` | мгновенный вывод и услуги банка |
+| `base.py` | окружение, база, журнал; сам ничего из проекта не импортирует |
+| `blackout.py` | событие «блэкаут» |
+| `bot_webhook.py` | вебхук Telegram |
+| `business.py` | строительство, улучшение, снос |
+| `business_sales.py` | продажа бизнеса: налог, доля пригласившего |
+| `business_work.py` | рабочая смена |
+| `catalog.py` | общие константы и мелкие помощники |
+| `cities.py` | города и их карты |
+| `contract_offers.py` | ответы на предложения контракта |
+| `cooperation.py` | торговые контракты и прямые сделки |
+| `credits.py` | кредиты |
+| `deliveries.py` | доставки по контрактам, окупаемость |
+| `economy.py` | налоги, склад, рынок NPC, сбор дохода |
+| `http_guards.py` | промежуточные проверки запроса: журнал админа, 2FA, cookie, CSRF |
+| `land_market.py` | продажа участков и бизнесов между игроками |
+| `manifest.py` | манифест TON Connect |
+| `map_sales.py` | что продаётся на карте: расписание и список открытых участков |
+| `marketplace.py` | рынок ресурсов |
+| `models.py` | модели запросов и документов |
+| `my_businesses.py` | «Мои бизнесы» |
+| `patron_offers.py` | предложения патронов |
+| `patrons.py` | патроны |
+| `plots.py` | старые маршруты покупки участков |
+| `promos.py` | промокоды |
+| `public_info.py` | открытые данные |
+| `realtime.py` | WebSocket: игра, чат, поддержка; кто онлайн |
+| `referrers.py` | кто пригласил игрока |
+| `resource_trade.py` | выставить ресурс, изменить, снять |
+| `spot.py` | связь биржи spot_market.py с остальным API |
+| `startup.py` | запуск и остановка: индексы, миграции, планировщик |
+| `startup_jobs.py` | разовые задачи при запуске, порядок в конце файла |
+| `telegram_link.py` | привязка Telegram |
+| `withdrawals.py` | заявки на вывод |
 
-| Строки | Раздел | Описание |
-|--------|--------|----------|
-| 1-100 | Импорты | Все зависимости и модули |
-| 100-210 | Инициализация | App, роутеры, WebSocket manager |
-| 210-470 | Константы | ZONES, BUSINESS_TYPES, RESOURCE_PRICES |
-| 470-670 | Модели | Pydantic модели |
-| 670-720 | Dependencies | get_current_user, get_admin_user |
-| 720-980 | Leaderboard | /api/leaderboard |
-| 980-1300 | Island Routes | /api/island, /api/island/buy, /api/island/build |
-| 1300-1500 | Business Info | /api/businesses/my, /api/businesses/{id} |
-| 1500-1700 | Patronage | Патронажная система |
-| 1700-1900 | Warehouse | Склад и хранение |
-| 1900-2150 | Banking | Банки, кредиты (2FA!) |
-| 2150-2700 | Cities | Управление городами |
-| 2700-3100 | Plots | Управление участками |
-| 3100-3500 | Businesses | Строительство, апгрейд |
-| 3500-4100 | Trade | Торговля ресурсами |
-| 4100-4700 | Marketplace | Маркетплейс |
-| 4700-4850 | Withdrawal | Вывод средств (2FA!) |
-| 4850-5400 | Stats | Статистика |
-| 5400-6100 | Economy V2 | Экономические эндпоинты |
-| 6100-6700 | Admin | Администрирование |
-| 6700-7600 | Contract | Деплоер контрактов |
-| 7600-8100 | Credit | Кредитная система |
-| 8100-8400 | Telegram | Telegram интеграция |
-| 8400-8650 | Startup | События и инициализация |
+## Скорость: процессы и общая память
 
-## 2FA Защита
+Сайт работает в нескольких процессах, фоновые задачи — в одном отдельном. Если службы `gram-jobs` нет, сайт сам запускает
+`jobs.py` и поднимает его снова после сбоя. `JOBS=inline` — как раньше, всё в одном процессе (удобно при разработке).
 
-Вывод средств защищён 2FA (TOTP). Проверка в:
-- `server.py:1940-1960` - Instant withdrawal
-- `server.py:4720-4740` - Standard withdrawal
-- `security/withdrawal_handler.py` - Модуль безопасности
+| Файл | Что делает |
+|---|---|
+| `core/db_indexes.py` | Все индексы базы в одном списке. Новый частый запрос — добавьте сюда его поля |
+| `core/mongo.py` | Одно подключение к базе на процесс |
+| `core/bus.py` | Сообщения между процессами: через Redis (`REDIS_URL`), а без него через MongoDB |
+| `core/shared_dict.py` | Короткие общие записи (коды входа, сбросы пароля) вместо словаря в памяти |
+| `core/presence.py` | Кто онлайн: записи копятся и уходят в базу пачкой |
+| `core/ttl_cache.py`, `core/seen.py` | Память процесса: настройки на несколько секунд, «это уже сделано»; `ready()` — тяжёлые отчёты и рейтинги отдаются сразу и пересчитываются в фоне |
+| `core/treasury.py` | Итоги казны: сделки пишут свою часть и не ждут друг друга, части складываются сразу после сделки |
+| `core/bot_token.py` | Новый токен бота из админки узнают все процессы |
+| `core/signed_in.py` | Запись игрока читается один раз за запрос; только для GET, изменения всегда читают заново |
+| `core/map_snapshot.py` | Карта готовится один раз для всех; страница получает только изменившиеся участки |
+| `core/production_tick.py` | Расчёт производства: пачки владельцев идут параллельно |
+| `core/route_index.py` | Поиск адреса по первым двум частям пути вместо перебора всех адресов |
+| `core/fast_json.py` | Быстрая запись больших ответов |
+| `core/overload.py` | Защита от перегрузки: лишние запросы ждут до 3 секунд, затем получают ответ 503 `overloaded`. Медленный запрос к чужому серверу — внутри `async with outside():`, он не занимает место |
+| `core/load_watch.py` | Следит за скоростью и сообщает админам (`core/admin_notice.py`) |
+| `core/long_jobs.py` | Очередь долгих задач (рассылки) |
+
+- **Память процесса не общая.** Словарь уровня модуля виден только одному процессу. Для общих данных —
+  `SharedDict` или база; чтобы сбросить кеш во всех процессах — `bus.publish` и `bus.subscribe`.
+- **Долгую работу** (рассылка всем игрокам) не делайте внутри запроса: `long_jobs.register` и `long_jobs.start`.
+- **Отказ по перегрузке** происходит до начала работы, поэтому повторить такой запрос безопасно.
+
+## Правила
+
+- **Кто кого импортирует.** `base.py` не импортирует ничего из проекта. Части `api/` могут импортировать друг друга, но без
+  кругов. `server.py` не импортирует никто, кроме запуска.
+- **Порядок маршрутов важен.** Выигрывает первый подходящий: `/api/ws/chat` должен стоять выше `/api/ws/{user_id}`.
+  Порядок подключения частей задан в `server.py`.
+- **Деньги** меняются через `core.wallet.transact` или `core.atomic`. Функция внутри может выполниться повторно, поэтому
+  уведомления отправляются после записи (`atomic.later`).
+- **Список открытых участков** (`admin_settings {type: "presale"}`) один на всю игру. Его дополняет `city_waves.py`.
+- **Ограничение частоты запросов** ставится на сам маршрут: `@limiter.limit("30/minute")`.
+
+## Как добавить маршрут
+
+В подходящий файл `api/`:
 
 ```python
-# Логика проверки 2FA
-is_2fa_enabled = user.get("is_2fa_enabled", False)
-has_passkey = bool(user.get("passkeys"))
-
-if not is_2fa_enabled and not has_passkey:
-    raise HTTPException(403, "Для вывода необходимо включить 2FA")
-
-if is_2fa_enabled and totp_secret:
-    if not totp.verify(totp_code, valid_window=3):
-        raise HTTPException(400, "Неверный код 2FA")
-```
-
-## Как добавлять новый функционал
-
-### 1. Для нового API endpoint:
-```python
-# В server.py добавить:
 @api_router.post("/new-feature")
 async def new_feature(current_user: User = Depends(get_current_user)):
-    # код
-    pass
+    ...
 ```
 
-### 2. Для модульного роута:
-```python
-# Создать routes/new_feature.py
-from fastapi import APIRouter, Depends
-from core.dependencies import get_current_user
-
-router = APIRouter(prefix="/api/new-feature", tags=["new-feature"])
-
-@router.get("/")
-async def get_feature(current_user = Depends(get_current_user)):
-    pass
-
-# В server.py добавить:
-from routes.new_feature import router as new_feature_router
-app.include_router(new_feature_router)
-```
+Новая тема: новый файл в `api/`, его имя добавить в `PARTS` в `server.py`.
 
 ## Тестовые пользователи
 
@@ -124,21 +130,3 @@ app.include_router(new_feature_router)
 | admin@test.com | test123 | Yes | 1000 TON |
 
 Создаются скриптом: `python create_test_users_v2.py`
-
-## Зависимости между модулями
-
-```
-server.py
-├── core/ (database, models, helpers)
-├── auth_handler.py
-├── security/
-├── business_config.py
-├── game_systems.py
-├── ton_island.py
-├── ton_integration.py
-├── chat_handler.py
-├── business_system.py
-├── transaction_history.py
-├── background_tasks.py
-└── payment_monitor.py
-```

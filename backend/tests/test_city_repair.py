@@ -74,3 +74,24 @@ def test_first_real_migration_is_not_undone(db):
     run(bk.insert_many([{"kind": "island", "doc": {"id": "ton_island"}},                 # the OLD map: a real move
                         {"kind": "business", "doc": {"id": "b9", "business_type": "bio_farm", "x": 3, "y": 4}}]))
     assert run(cr.repair(d))["restored_moves"] == 0
+
+
+def test_restart_keeps_a_rented_out_lot_with_its_owner(db):
+    d, slots = db
+    s = bio(slots)
+    run(d.businesses.insert_one({"id": "b1", "owner": "u2", "rental_owner": "u1", "rental_id": "r", "business_type": "bio_farm",
+                                 "x": s["x"], "y": s["y"], "city_slot_id": s["slot_id"], "city_island_id": "city_v1"}))
+    run(d.plots.update_one({"id": f"city_v1-{s['slot_id']}"}, {"$set": {"owner": "u1", "business_id": "b1"}}))
+    assert run(cr.repair(d))["plots_given_back"] == 0
+    assert run(d.plots.find_one({"business_id": "b1"}))["owner"] == "u1"       # used to go to the renter
+
+
+def test_lot_record_with_its_own_id_is_not_doubled(db):
+    d, slots = db
+    s = slots[70]                                                              # no free record was kept for it
+    run(d.plots.insert_one({"id": "own-id", "island_id": "ton_island", "x": s["x"], "y": s["y"], "owner": "u1", "business_id": "b1"}))
+    run(d.businesses.insert_one({"id": "b1", "owner": "u1", "business_type": s["business_type"], "x": s["x"], "y": s["y"],
+                                 "city_slot_id": s["slot_id"], "city_island_id": "city_v1"}))
+    rep = run(cr.repair(d))
+    assert rep["plots_created"] == rep["plots_given_back"] == 0
+    assert run(d.plots.count_documents({"x": s["x"], "y": s["y"]})) == 1

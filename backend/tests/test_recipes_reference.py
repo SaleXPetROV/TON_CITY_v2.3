@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 
 def test_all_recipes_api_tick_guide_willy():
-    import server
+    from server_parts import server
     from willy.seed import generated
     answers = {item["key"]: item["text"] for item in generated()}
     cfg = production.configuration({}, False)
@@ -46,7 +46,7 @@ def test_bad_admin_recipe_cannot_change_production(change):
 
 
 def test_payback_is_owner_only_and_independent_volume_limits_sales(monkeypatch):
-    import server
+    from server_parts import server
     from core import market_price_reference as ref
     import payback
     async def verify():

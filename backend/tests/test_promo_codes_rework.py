@@ -153,7 +153,7 @@ def test_invalid_amount(value):
 
 
 def test_api_body_query_and_finance_rbac(monkeypatch):
-    import server
+    from server_parts import server
 
     async def run(db):
         await migrate(db, apply=True)

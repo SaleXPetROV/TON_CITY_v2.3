@@ -114,14 +114,8 @@ class TestNoLegacyTgSentInSource:
         ), "telegram_sent $ne True filter missing"
 
     def test_index_uses_telegram_sent(self):
-        src_path = os.path.join(_BACKEND_DIR, "background_tasks.py")
-        with open(src_path, "r", encoding="utf-8") as fh:
-            source = fh.read()
-        # The (user_id, type, telegram_sent) index must reference the new field.
-        assert re.search(
-            r'\(\s*"user_id"\s*,\s*1\s*\)\s*,\s*\(\s*"type"\s*,\s*1\s*\)\s*,\s*\(\s*"telegram_sent"\s*,\s*1\s*\)',
-            source,
-        ), "notifications index should be (user_id, type, telegram_sent)"
+        from core.db_indexes import INDEXES
+        assert "user_id type telegram_sent" in INDEXES["notifications"]
 
 
 # ---------- UNIFY-FLAG-2: DB migration state ----------

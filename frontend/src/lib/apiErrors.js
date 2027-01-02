@@ -61,6 +61,17 @@ const CODE_I18N = {
     ko: '이 부지는 이미 다른 플레이어가 소유하고 있습니다.',
     id: 'Lahan ini sudah dimiliki pemain lain.',
   },
+  overloaded: {
+    ru: 'Сейчас очень много игроков. Действие не выполнено, ничего не списано — повторите через несколько секунд.',
+    en: 'The city is very busy right now. Nothing was done and nothing was charged — try again in a few seconds.',
+    es: 'Hay muchísimos jugadores ahora mismo. No se hizo ni se cobró nada: inténtalo de nuevo en unos segundos.',
+    zh: '当前玩家过多。操作未执行，也未扣款——请几秒后重试。',
+    fr: "Il y a énormément de joueurs en ce moment. Rien n'a été fait ni débité : réessayez dans quelques secondes.",
+    de: 'Gerade sind sehr viele Spieler da. Nichts wurde ausgeführt oder abgebucht – versuche es in ein paar Sekunden erneut.',
+    ja: '現在アクセスが集中しています。操作は実行されず、引き落としもありません。数秒後にもう一度お試しください。',
+    ko: '지금 플레이어가 매우 많습니다. 작업은 실행되지 않았고 차감도 없습니다. 몇 초 후 다시 시도하세요.',
+    id: 'Kota sedang sangat ramai. Tidak ada yang dijalankan atau dipotong — coba lagi beberapa detik lagi.',
+  },
   zero_trial_grant_failed: {
     ru: 'Не удалось выдать стартовый набор ресурсов. Попробуйте ещё раз.',
     en: 'Could not hand out the starter kit of resources. Please try again.',

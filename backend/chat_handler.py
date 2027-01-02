@@ -13,8 +13,10 @@ import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
-from motor.motor_asyncio import AsyncIOMotorClient
 import os
+
+from core import bus
+from core.websocket import send_to_all
 
 # Router
 chat_router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -182,36 +184,40 @@ class ConnectionManager:
         if city_id in self.city_subscribers:
             self.city_subscribers[city_id].discard(user_id)
     
+    # A message goes to the sockets of this process and, through the bus, to the other processes.
     async def broadcast_global(self, message: dict):
         """Send message to all connected users"""
-        for user_id in self.global_subscribers:
-            if user_id in self.active_connections:
-                try:
-                    await self.active_connections[user_id].send_json(message)
-                except Exception:
-                    pass
-    
+        bus.publish("chat.global", message)
+        await self._global_here(message)
+
+    async def _global_here(self, message: dict):
+        await send_to_all({u: w for u, w in self.active_connections.items() if u in self.global_subscribers}, message)
+
     async def broadcast_city(self, city_id: str, message: dict):
         """Send message to users subscribed to a city"""
-        if city_id not in self.city_subscribers:
-            return
-        for user_id in self.city_subscribers[city_id]:
-            if user_id in self.active_connections:
-                try:
-                    await self.active_connections[user_id].send_json(message)
-                except Exception:
-                    pass
-    
+        bus.publish("chat.city", [city_id, message])
+        await self._city_here([city_id, message])
+
+    async def _city_here(self, item):
+        city_id, message = item
+        subscribers = self.city_subscribers.get(city_id) or ()
+        await send_to_all({u: self.active_connections[u] for u in subscribers if u in self.active_connections}, message)
+
     async def send_private(self, user_id: str, message: dict):
         """Send private message to specific user"""
+        bus.publish("chat.private", [user_id, message])
+        await self._private_here([user_id, message])
+
+    async def _private_here(self, item):
+        user_id, message = item
         if user_id in self.active_connections:
-            try:
-                await self.active_connections[user_id].send_json(message)
-            except Exception:
-                pass
+            await send_to_all({user_id: self.active_connections[user_id]}, message)
 
 
 manager = ConnectionManager()
+bus.subscribe("chat.global", manager._global_here)
+bus.subscribe("chat.city", manager._city_here)
+bus.subscribe("chat.private", manager._private_here)
 
 
 # ==================== AUTH HELPER ====================

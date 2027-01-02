@@ -6,11 +6,16 @@
  * onCellClick, onCellHover}) · init() · destroy() · resize(w, h) · zoomIn() · zoomOut() ·
  * resetCamera() · applyInitialView() · setNightMode(on).  Data comes from mapStore.
  *
- * Light by design: plain Canvas 2D (no WebGL scene kept in memory), the frame is redrawn
- * ONLY when something changed (camera, data, an image finished loading), and only what
- * is on screen is drawn.
+ * Light by design: plain Canvas 2D (no WebGL scene kept in memory), a frame is drawn ONLY when something changed.
+ * A frame has two parts:
+ *   the scene   — ground, roads, parks, buildings, outlines: drawn once into an off-screen picture that is a little
+ *                 bigger than the screen (_renderScene), again only when the data / a picture / the zoom changed or
+ *                 the camera left the picture;
+ *   the overlay — the scene picture moved to the camera's place + trucks, price tags, plaques, the mini-map
+ *                 (_draw). Dragging and the pulsing beacons need nothing else.
+ * So: _invalidate() — something in the scene changed; _repaint() — only the camera or the overlay did.
  */
-import { mapStore } from './IsometricMapEngine';
+import { mapStore } from './mapStore';
 
 const TW = 32, TH = 16;                                // tile half-size at zoom 1
 const MIN_Z = 0.35, MAX_Z = 3.2;
@@ -19,6 +24,9 @@ const TO_SPRITE = { chip_factory: 'chips_factory', logistics: 'logistics_hub', r
 const DCOL = { 1: '#ff2bd6', 2: '#00f0ff', 3: '#ffd84d', 4: '#39ff88' };
 const DISPLAY = { '1x1': 0.92, '1x2': 0.94, '2x2': 0.8, '3x3': 0.72 };
 const fmt = (v) => Math.round(v || 0).toLocaleString('ru-RU');
+const SCENE_MAX_PX = 9e6;      // the off-screen picture: ≤ 36 MB
+const SCENE_MARGIN = 0.35;     // … and this much of the screen beyond each of its edges, if the limit allows
+const NIGHT = 'rgba(2,5,26,0.62)';
 const LIVE_ZOOM = 0.8;   // zoomed in at least this much: night lights, blackout and animated skins move
 const absUrl = (u) => (u && u.startsWith('/api/') ? `${process.env.REACT_APP_BACKEND_URL || ''}${u}` : u);
 const stageOf = (lvl) => (lvl <= 3 ? 1 : lvl <= 6 ? 2 : 3);
@@ -34,7 +42,11 @@ export class CityMapEngine {
     this.night = false;
     this.images = new Map();                           // url -> HTMLImageElement
     this.manifest = null; this.tuning = {};
-    this.dirty = true; this.raf = 0;
+    this.raf = 0;
+    this._scene = null; this._sceneDirty = true;       // the off-screen picture and the place it shows
+    this._sprites = new WeakMap();                     // lot / park square -> its picture and place (_sprite)
+    this._fits = { px: 0, n: 0, of: new Map() };
+    this._widths = new Map(); this._stamps = new Map();
     this._down = null; this._pointers = new Map(); this._pinch = null;
   }
 
@@ -46,7 +58,9 @@ export class CityMapEngine {
     this.canvas = c; this.ctx = c.getContext('2d');
     this._applySize();
     this._bind();
-    this._unsub = mapStore.subscribe(() => this._invalidate());
+    this._unsub = mapStore.subscribe((_, what) => {
+      if (what !== 'SET_SELECTED' && what !== 'SET_HOVERED') this._invalidate();   // these two are not drawn
+    });
     try {
       const [m, t] = await Promise.all([
         fetch(SPR + 'manifest.json').then((r) => r.json()),
@@ -57,12 +71,13 @@ export class CityMapEngine {
     } catch (e) { this.manifest = { types: {} }; }
     try { this.parkManifest = await fetch(SPR + 'parks/manifest.json').then((r) => (r.ok ? r.json() : null)); }   // park pictures 1x1 / 2x2
     catch (e) { this.parkManifest = null; }
+    this._parkLists = null;
     this.applyInitialView();
-    this._invalidate();
+    this._restyle();
   }
 
   destroy() {
-    cancelAnimationFrame(this.raf); clearTimeout(this._beaconTimer); clearTimeout(this._animTimer); clearInterval(this._nightTimer); clearInterval(this._boTimer); clearInterval(this._shipTimer); this._nightCache = null; this._deadCache = null;
+    cancelAnimationFrame(this.raf); clearTimeout(this._beaconTimer); clearTimeout(this._crispTimer); clearTimeout(this._loadTimer); clearTimeout(this._wakeTimer); this._gone = true; this._scene = null; this._stamps.clear(); clearTimeout(this._animTimer); clearInterval(this._nightTimer); clearInterval(this._boTimer); clearInterval(this._shipTimer); this._nightCache = null; this._deadCache = null;
     if (this._unsub) this._unsub();
     this._unbind();
     if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
@@ -78,13 +93,16 @@ export class CityMapEngine {
     this.overrides = t.overrides || {}; this.overridesAlt = t.overrides_alt || {};   // sprites replaced by the admin
     this.parkTuning = t.park_tuning || {}; this.parkOverrides = t.park_overrides || {}; this.parkExtra = t.park_extra || {};
     this._parkLists = null;
-    this._invalidate();
+    this._restyle();
   }
+
+  /** The pictures or their places changed: work every lot out again. */
+  _restyle() { this._sprites = new WeakMap(); this._invalidate(); }
 
   /** Admin editor: show a sprite «in its place». pv = {kind:'building', type, stage, tune, key} |
    *  {kind:'park', id, tune, key} | null. `key` = the lot / park square shown (highlighted; gets the
    *  sprite even if something else stands there). Every building of `type` uses `stage` and `tune`. */
-  setPreview(pv) { this.preview = pv || null; this._invalidate(); }
+  setPreview(pv) { this.preview = pv || null; this._restyle(); }
 
   /** Places where a sprite can be looked at: lots with this business (or empty lots of its size),
    *  park squares with this picture (or squares of its size). [{key, q, r, w, h, ghost}] */
@@ -191,7 +209,7 @@ export class CityMapEngine {
       }
     }, dt));
     const step = () => {
-      this._invalidate();
+      this._repaint();
       if (performance.now() - t0 < 4200) requestAnimationFrame(step); else this._fw = [];
     };
     requestAnimationFrame(step);
@@ -255,7 +273,7 @@ export class CityMapEngine {
     const step = (t) => {
       const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
       this.cam = { x: from.x + (x - from.x) * e, y: from.y + (y - from.y) * e, z: from.z + (z - from.z) * e };
-      this._invalidate(); if (k < 1) requestAnimationFrame(step);
+      this._repaint(); if (k < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   }
@@ -269,13 +287,14 @@ export class CityMapEngine {
     const core = this._model().centers[1];
     const [cx, cy] = core ? this._iso(core.x / core.n, core.y / core.n) : [(b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2];
     this.cam = { x: cx, y: cy - 30, z: Math.max(MIN_Z, Math.min(MAX_Z, fit * 1.9)) };
-    this._invalidate();
+    this._repaint();
   }
 
   _applySize() {
     if (!this.canvas) return;
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(this.w * this.dpr); this.canvas.height = Math.round(this.h * this.dpr);
+    this._scene = null;
   }
 
   // ───────────────────────── data ─────────────────────────
@@ -312,16 +331,25 @@ export class CityMapEngine {
       for (let i = 0; i < size; i++) for (let j = 0; j < size; j++) used.add(`${x + i},${y + j}`);
       parkBlocks.push({ q: x, r: y, w: size, h: size, park: true, seed: (x * 73856093) ^ (y * 19349663) });
     }
-    this._m = { cells, grid, cover, parks, parkBlocks, rank, centers, hasLayout: !!(st.layout && st.layout.parks) };
+    // what stands on the ground, back to front, sorted by the CENTRE of the lot.
+    // (Sorting by the front corner put a 2×2 park / a 3×3 building AFTER the 1×1 lot standing in front of it —
+    // same corner sum — so the park / big building was drawn over it. With lots that never overlap, the centre
+    // sum orders every pair correctly: checked on the whole city layout.)
+    const standing = [...cells, ...parkBlocks].map((c) => {
+      const w = c.w || 1, h = c.h || 1, [px, py] = this._iso(c.q + w / 2, c.r + h / 2);
+      return { c, px, py, k: 2 * c.q + w + 2 * c.r + h };
+    }).sort((a, b) => a.k - b.k || a.c.q - b.c.q);
+    this._m = { cells, grid, cover, parks, parkBlocks, rank, centers, standing, hasLayout: !!(st.layout && st.layout.parks) };
     this._modelCells = st.cellsVersion; this._modelVer = st.layoutVersion;
     return this._m;
   }
 
   _bounds() {
     const m = this._model(); if (!m.cells.length) return null;
+    if (m.bounds) return m.bounds;
     const n = m.hasLayout ? m.grid : Math.max(...m.cells.map((c) => Math.max(c.q, c.r))) + 2;
     const pts = [this._iso(0, 0), this._iso(n, 0), this._iso(n, n), this._iso(0, n)];
-    return { minX: Math.min(...pts.map((p) => p[0])), maxX: Math.max(...pts.map((p) => p[0])),
+    return m.bounds = { minX: Math.min(...pts.map((p) => p[0])), maxX: Math.max(...pts.map((p) => p[0])),
              minY: Math.min(...pts.map((p) => p[1])), maxY: Math.max(...pts.map((p) => p[1])) };
   }
 
@@ -334,10 +362,18 @@ export class CityMapEngine {
     let im = this.images.get(url);
     if (!im) {
       im = new Image(); im.decoding = 'async';
-      im.onload = () => this._invalidate();
+      im.onload = () => {
+        const ready = () => { im.ready = true; this._imageReady(); };
+        if (im.decode) im.decode().then(ready, ready); else ready();      // unpacked beforehand, not during a frame
+      };
       im.src = url; this.images.set(url, im);
     }
-    return im.complete && im.naturalWidth ? im : null;
+    return im.ready && im.naturalWidth ? im : null;
+  }
+
+  _imageReady() {                                      // pictures come in bursts: show them together, ≤ 8 times a second
+    if (this._loadTimer || this._gone) return;
+    this._loadTimer = setTimeout(() => { this._loadTimer = 0; this._restyle(); }, 120);
   }
 
   // is a free lot open for sale (zone schedule + district settings)?
@@ -380,8 +416,16 @@ export class CityMapEngine {
     return { view, mirror: !!sv.mirror };
   }
 
+  /** The picture of a lot and its place on the map; worked out once (until _restyle). */
+  _sprite(c) { return this._once(c, () => this._placeSprite(c)); }
+  _once(key, make) {
+    let s = this._sprites.get(key);
+    if (!s) { s = make(); if (s && !s.pending) this._sprites.set(key, s); }
+    return s;
+  }
+
   // sprite placement — the same math as the admin preview (CitySpritesPanel)
-  _sprite(c) {
+  _placeSprite(c) {
     const pv = this.preview && this.preview.kind === 'building' ? this.preview : null;
     let b = c.building;
     if (pv && pv.key === `${c.q},${c.r}` && !(b && (TO_SPRITE[b.type] || b.type) === pv.type)) b = { type: pv.type, level: 1 };   // shown on this lot
@@ -488,8 +532,7 @@ export class CityMapEngine {
       g.globalAlpha = alpha;
       for (let i = 0; i < 12; i++) {
         const a = (i / 12) * Math.PI * 2, ox = Math.cos(a) * r, oy = Math.sin(a) * r;
-        if (!s.mirror) g.drawImage(sil, s.x + ox, s.y + oy, s.dw, s.dh);
-        else { g.save(); g.translate(2 * s.cx, 0); g.scale(-1, 1); g.drawImage(sil, 2 * s.cx - s.x - s.dw - ox, s.y + oy, s.dw, s.dh); g.restore(); }
+        this._drawSprite(g, { ...s, im: sil, x: s.x + ox, y: s.y + oy });
       }
     };
     ring(t * 2.4, 0.22 * halo);                        // halo
@@ -498,7 +541,32 @@ export class CityMapEngine {
   }
 
   /** Draw a building sprite (mirrored ones are flipped around their anchor). */
-  _drawSprite(g, s) { this._blit(g, s, s.im, null, s.x, s.y, s.dw, s.dh); }
+  _drawSprite(g, s) {
+    const f = this._px ? this._fit(s) : null;
+    if (f) g.drawImage(f, this._snap(s.x, this._ox), this._snap(s.y, this._oy), f.width / this._px, f.height / this._px);
+    else this._blit(g, s, s.im, null, s.x, s.y, s.dw, s.dh);
+  }
+
+  /** The picture already brought to its size on the screen (and flipped if mirrored). The same few dozen pictures stand
+   *  on hundreds of lots: each is shrunk once per zoom, and the lots are filled with exact copies, pixel to pixel. */
+  _fit(s) {
+    const W = Math.round(s.dw * this._px), H = Math.round(s.dh * this._px);
+    if (W < 1 || H < 1 || W > 420 || H > 420) return null;             // big ones are few: drawn directly
+    if (this._fits.px !== this._px || this._fits.n > 500) this._fits = { px: this._px, n: 0, of: new Map() };
+    let sizes = this._fits.of.get(s.im);
+    if (!sizes) this._fits.of.set(s.im, sizes = new Map());
+    const key = `${W}x${H}${s.mirror ? 'm' : ''}`;
+    let cv = sizes.get(key);
+    if (!cv) {
+      cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      const x = cv.getContext('2d');
+      if (s.mirror) { x.translate(W, 0); x.scale(-1, 1); }
+      x.drawImage(s.im, 0, 0, W, H);
+      sizes.set(key, cv); this._fits.n += 1;
+    }
+    return cv;
+  }
+  _snap(v, from) { return Math.round((v - from) * this._px) / this._px + from; }
 
   /** Draw `im` (or the `src` [x, y, w, h] part of it) at x, y, w, h; a mirrored sprite flipped around its anchor. */
   _blit(g, s, im, src, x, y, w, h) {
@@ -583,8 +651,7 @@ export class CityMapEngine {
 
   /** Warm light on the roads at night: a pool at every crossing and every third tile of a straight road,
    *  each one breathing a little on its own. Additive, drawn before the buildings (they cover it). */
-  _drawStreetLight(g, m, n, vis) {
-    const isRoad = (x, y) => x >= 0 && y >= 0 && x < n && y < n && !m.cover.has(`${x},${y}`) && !m.parks.has(`${x},${y}`);
+  _drawStreetLight(g, lamps, vis) {
     const t = this._nightT || 0;
     let pool = this._lampPool;                         // one warm light pool, drawn once, then stamped
     if (!pool) {
@@ -595,11 +662,8 @@ export class CityMapEngine {
       x.fillStyle = gr; x.fillRect(0, 0, 128, 128);
     }
     g.save(); g.globalCompositeOperation = 'lighter';
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-      if (!isRoad(x, y)) continue;
-      const ex = isRoad(x - 1, y) || isRoad(x + 1, y), ey = isRoad(x, y - 1) || isRoad(x, y + 1), cross = ex && ey;
-      if (!cross && (x * 3 + y * 5) % 3) continue;
-      const [px, py] = this._iso(x + 0.5, y + 0.5); if (!vis(px, py)) continue;
+    for (const { x, y, px, py, cross } of lamps) {
+      if (!vis(px, py)) continue;
       const k = (cross ? 1 : 0.75) * (0.85 + 0.15 * Math.sin(t * 2 + x * 1.9 + y * 3.1)), R = TW * (cross ? 1.25 : 1);
       g.globalAlpha = k; g.drawImage(pool, px - R, py - R / 2, 2 * R, R);
     }
@@ -632,7 +696,8 @@ export class CityMapEngine {
     return list[Math.abs(p.seed) % list.length];
   }
 
-  _parkSprite(p) {                                     // park picture placed like a building on its square
+  _parkSprite(p) { return this._once(p, () => this._placePark(p)); }
+  _placePark(p) {                                      // park picture placed like a building on its square
     const v = this._parkVariant(p); if (!v) return null;
     const im = this._img(v.url); if (!im) return { pending: true };
     const fm = v.fm, pv = this.preview;
@@ -645,9 +710,14 @@ export class CityMapEngine {
   }
 
   // ───────────────────────── drawing ─────────────────────────
-  _invalidate() {
+  /** Something in the scene changed: draw it again in the next frame. */
+  _invalidate() { this._sceneDirty = true; this._repaint(); }
+
+  /** Only the camera moved or the overlay changed: the scene picture stays. */
+  _repaint() {
     if (this._viewPending && this._state().cells.size) this.applyInitialView();
-    this.dirty = true; if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; if (this.dirty) this._draw(); }); }
+    if (!this.raf) this.raf = requestAnimationFrame(() => { this.raf = 0; this._draw(); });
+  }
 
   _poly(pts, fill, stroke, lw = 1) {
     const g = this.ctx; g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
@@ -659,79 +729,151 @@ export class CityMapEngine {
     return [this._iso(c.q + inset, c.r + inset), this._iso(c.q + w - inset, c.r + inset), this._iso(c.q + w - inset, c.r + h - inset), this._iso(c.q + inset, c.r + h - inset)];
   }
 
-  _draw() {
-    this.dirty = false;
-    const g = this.ctx, m = this._model(), st = this._state(), z = this.cam.z;
+  /** The ground as ready shapes (built once per layout): lots, parks, kerbs, zebras, centre lines, lamps. */
+  _ground(m) {
+    if (m.ground) return m.ground;
+    const n = m.grid, P = () => new Path2D();
+    const G = { all: P(), lots: [P(), P()], lotEdges: P(), parks: [P(), P()], parkEdges: P(), kerbs: P(), zebras: P(), lines: P(), edge: P(), lamps: [] };
+    const poly = (path, pts) => { pts.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y))); path.closePath(); };
+    const line = (path, ax, ay, bx, by) => { path.moveTo(...this._iso(ax, ay)); path.lineTo(...this._iso(bx, by)); };
+    const kind = new Uint8Array(n * n);                 // 0 road, 1 lot, 2 park
+    for (const c of m.cells) for (let i = 0; i < (c.w || 1); i++) for (let j = 0; j < (c.h || 1); j++) if (c.q + i < n && c.r + j < n) kind[(c.r + j) * n + c.q + i] = 1;
+    for (const p of m.parkBlocks) for (let i = 0; i < p.w; i++) for (let j = 0; j < p.h; j++) { const at = (p.r + j) * n + p.q + i; if (!kind[at]) kind[at] = 2; }
+    const isRoad = (x, y) => x >= 0 && y >= 0 && x < n && y < n && !kind[y * n + x];
+    poly(G.all, [this._iso(0, 0), this._iso(n, 0), this._iso(n, n), this._iso(0, n)]);
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      const what = kind[y * n + x];
+      if (what) {
+        const pts = [this._iso(x, y), this._iso(x + 1, y), this._iso(x + 1, y + 1), this._iso(x, y + 1)];
+        poly(what === 1 ? G.lots[(x + y) % 2] : G.parks[(x * 7 + y * 3) % 3 ? 1 : 0], pts);
+        poly(what === 1 ? G.lotEdges : G.parkEdges, pts);
+        continue;
+      }
+      const ex = isRoad(x - 1, y) || isRoad(x + 1, y), ey = isRoad(x, y - 1) || isRoad(x, y + 1), cross = ex && ey;
+      // kerbs: a light edge where the road meets a lot or a park
+      if (!isRoad(x, y - 1)) line(G.kerbs, x, y, x + 1, y);
+      if (!isRoad(x + 1, y)) line(G.kerbs, x + 1, y, x + 1, y + 1);
+      if (!isRoad(x, y + 1)) line(G.kerbs, x, y + 1, x + 1, y + 1);
+      if (!isRoad(x - 1, y)) line(G.kerbs, x, y, x, y + 1);
+      if (cross) {                                       // crossing: zebra (the street lamps were removed on request)
+        for (let k = 0; k < 3; k++) { const a = this._iso(x + 0.2 + k * 0.25, y + 0.06), b = this._iso(x + 0.3 + k * 0.25, y + 0.06); G.zebras.rect(a[0] - 1, a[1] - 1, Math.max(2, b[0] - a[0]), 2.2); }
+      } else if (ex) line(G.lines, x, y + 0.5, x + 1, y + 0.5);   // dashed yellow centre line
+      else line(G.lines, x + 0.5, y, x + 0.5, y + 1);
+      if (cross || !((x * 3 + y * 5) % 3)) { const [px, py] = this._iso(x + 0.5, y + 0.5); G.lamps.push({ x, y, px, py, cross }); }
+    }
+    // island edge (raised)
+    [this._iso(0, n), this._iso(n, n), this._iso(n, 0)].forEach(([x, y], i) => (i ? G.edge.lineTo(x, y + 10) : G.edge.moveTo(x, y + 10)));
+    return m.ground = G;
+  }
+
+  _drawGround(g, m, z) {
+    const G = this._ground(m);
+    const fill = (path, color) => { g.fillStyle = color; g.fill(path); };
+    const stroke = (path, color, width) => { g.strokeStyle = color; g.lineWidth = width; g.stroke(path); };
+    fill(G.all, '#2a3044');                              // asphalt everywhere, the rest on top of it: no seams
+    fill(G.lots[0], '#3f4a68'); fill(G.lots[1], '#434f6e'); stroke(G.lotEdges, '#353f5c', 1);
+    fill(G.parks[0], '#2c744f'); fill(G.parks[1], '#2f7d55'); stroke(G.parkEdges, '#28684a', 1);
+    stroke(G.kerbs, 'rgba(190,205,230,0.55)', 1.4 / Math.max(z, 0.5));
+    if (z >= 0.6) {                                      // street details only when close enough to read them
+      fill(G.zebras, 'rgba(235,240,250,0.55)');
+      g.setLineDash([4, 4]); stroke(G.lines, 'rgba(255,214,90,0.75)', 1.3 / Math.max(z, 0.7)); g.setLineDash([]);
+    }
+    stroke(G.edge, 'rgba(0,240,255,0.6)', 2 / z);
+  }
+
+  /** What the scene picture has to show for this camera: the part of the island on the screen (world units). */
+  _view(margin = 0) {
+    const b = this._bounds(), hw = this.w / 2 / this.cam.z, hh = this.h / 2 / this.cam.z, mx = 2 * hw * margin, my = 2 * hh * margin;
+    const v = { x0: this.cam.x - hw - mx, y0: this.cam.y - hh - my, x1: this.cam.x + hw + mx, y1: this.cam.y + hh + my };
+    if (!b) return v;
+    // nothing is drawn beyond the island (+ tall buildings at its far edge)
+    return { x0: Math.max(v.x0, b.minX - 120), y0: Math.max(v.y0, b.minY - 320), x1: Math.min(v.x1, b.maxX + 120), y1: Math.min(v.y1, b.maxY + 120) };
+  }
+
+  /** Is the scene picture good for the camera as it is now? While the zoom is moving, a stretched picture will do;
+   *  the sharp one is drawn as soon as it stops. */
+  _sceneFits() {
+    const s = this._scene; if (!s || this._sceneDirty) return false;
+    const v = this._view(), e = 1;
+    if (v.x1 > v.x0 && v.y1 > v.y0 && (v.x0 < s.x0 - e || v.y0 < s.y0 - e || v.x1 > s.x1 + e || v.y1 > s.y1 + e)) return false;
+    const k = this.cam.z / s.z;
+    if (Math.abs(k - 1) < 1e-4) return true;
+    if (k < 0.6 || k > 1.7 || this._crisp) return false;
+    clearTimeout(this._crispTimer);
+    this._crispTimer = setTimeout(() => { this._crisp = true; this._repaint(); }, 120);
+    return true;
+  }
+
+  _renderScene() {
+    this._sceneDirty = false; this._crisp = false; clearTimeout(this._crispTimer);
+    const m = this._model(), st = this._state(), z = this.cam.z, scale = z * this.dpr;
     const bo = !!(this.blackout && this.blackout.active), night = this.night || bo;
     this._nightBuilt = 0; this._nightMore = false; this._nightT = performance.now() / 1000; this._animT = performance.now(); this._animNext = Infinity;
-    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    const sea = g.createLinearGradient(0, 0, 0, this.h);
-    if (night) { sea.addColorStop(0, '#061a33'); sea.addColorStop(1, '#010612'); }
-    else { sea.addColorStop(0, '#0a3f63'); sea.addColorStop(1, '#041a2e'); }
-    g.fillStyle = sea; g.fillRect(0, 0, this.w, this.h);
-    g.save();
-    g.translate(this.w / 2, this.h / 2); g.scale(z, z); g.translate(-this.cam.x, -this.cam.y);
-    // visible world rectangle (+ margin for tall buildings)
-    const [vx0, vy0] = this._toWorld(-60, -200), [vx1, vy1] = this._toWorld(this.w + 60, this.h + 60);
-    const vis = (x, y) => x > vx0 - 140 && x < vx1 + 140 && y > vy0 - 40 && y < vy1 + 260;
-
-    // 1) ground: lots, roads, parks (tiles drawn directly, culled)
-    const n = m.hasLayout ? m.grid : 0;
-    if (n) {
-      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-        const [px, py] = this._iso(x + 0.5, y + 0.5); if (!vis(px, py)) continue;
-        const key = `${x},${y}`, lot = m.cover.get(key);
-        const pts = [this._iso(x, y), this._iso(x + 1, y), this._iso(x + 1, y + 1), this._iso(x, y + 1)];
-        if (lot) this._poly(pts, (x + y) % 2 ? '#434f6e' : '#3f4a68', '#353f5c');
-        else if (m.parks.has(key)) this._poly(pts, (x * 7 + y * 3) % 3 ? '#2f7d55' : '#2c744f', '#28684a');
-        else this._poly(pts, '#2a3044', null);           // asphalt
-      }
-      // street details (only when close enough to read them)
-      const isRoad = (x, y) => x >= 0 && y >= 0 && x < n && y < n && !m.cover.has(`${x},${y}`) && !m.parks.has(`${x},${y}`);
-      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-        if (!isRoad(x, y)) continue;
-        const [px, py] = this._iso(x + 0.5, y + 0.5); if (!vis(px, py)) continue;
-        const ex = isRoad(x - 1, y) || isRoad(x + 1, y), ey = isRoad(x, y - 1) || isRoad(x, y + 1);
-        // curbs: a light edge where the road meets a lot or a park
-        g.strokeStyle = 'rgba(190,205,230,0.55)'; g.lineWidth = 1.4 / Math.max(z, 0.5); g.beginPath();
-        const edge = (ax, ay, bx, by) => { const p1 = this._iso(ax, ay), p2 = this._iso(bx, by); g.moveTo(p1[0], p1[1]); g.lineTo(p2[0], p2[1]); };
-        if (!isRoad(x, y - 1)) edge(x, y, x + 1, y);
-        if (!isRoad(x + 1, y)) edge(x + 1, y, x + 1, y + 1);
-        if (!isRoad(x, y + 1)) edge(x, y + 1, x + 1, y + 1);
-        if (!isRoad(x - 1, y)) edge(x, y, x, y + 1);
-        g.stroke();
-        if (z < 0.6) continue;
-        if (ex && ey) {                                  // crossing: zebra (the street lamps were removed on request)
-          g.fillStyle = 'rgba(235,240,250,0.55)';
-          for (let k = 0; k < 3; k++) { const a = this._iso(x + 0.2 + k * 0.25, y + 0.06), b = this._iso(x + 0.3 + k * 0.25, y + 0.06); g.fillRect(a[0] - 1, a[1] - 1, Math.max(2, b[0] - a[0]), 2.2); }
-        } else {                                         // dashed yellow centre line
-          g.strokeStyle = 'rgba(255,214,90,0.75)'; g.lineWidth = 1.3 / Math.max(z, 0.7); g.setLineDash([4, 4]); g.beginPath();
-          const a = ex ? this._iso(x, y + 0.5) : this._iso(x + 0.5, y), b = ex ? this._iso(x + 1, y + 0.5) : this._iso(x + 0.5, y + 1);
-          g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); g.setLineDash([]);
-        }
-      }
-      // island edge (raised)
-      const e = [this._iso(0, n), this._iso(n, n), this._iso(n, 0)];
-      g.strokeStyle = 'rgba(0,240,255,0.6)'; g.lineWidth = 2 / z;
-      g.beginPath(); g.moveTo(e[0][0], e[0][1] + 10); g.lineTo(e[1][0], e[1][1] + 10); g.lineTo(e[2][0], e[2][1] + 10); g.stroke();
-    } else {
-      for (const c of m.cells) this._poly(this._lot(c), '#3f4a68', '#353f5c');
+    // a moving scene (night lights) is drawn anew several times a second: only the screen itself then
+    const live = night && z >= LIVE_ZOOM && !this._down && !this._pinch;
+    const room = (Math.sqrt(SCENE_MAX_PX / Math.max(1, this.canvas.width * this.canvas.height)) - 1) / 2;
+    const R = this._view(live ? 0.02 : Math.max(0.05, Math.min(SCENE_MARGIN, room)));
+    const W = Math.max(1, Math.ceil((R.x1 - R.x0) * scale)), H = Math.max(1, Math.ceil((R.y1 - R.y0) * scale));
+    const cv = (this._scene && this._scene.cv) || document.createElement('canvas');
+    if (cv.width < W || cv.height < H || cv.width > W + 512 || cv.height > H + 512) { cv.width = Math.ceil(W / 128) * 128; cv.height = Math.ceil(H / 128) * 128; }
+    const g = cv.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
+    this._scene = { cv, W, H, z, x0: R.x0, y0: R.y0, x1: R.x1, y1: R.y1 };
+    const screen = this.ctx; this.ctx = g;                // the drawing helpers below draw into the picture
+    this._px = scale; this._ox = R.x0; this._oy = R.y0;
+    try {
+      g.setTransform(scale, 0, 0, scale, -R.x0 * scale, -R.y0 * scale);
+      this._paintScene(g, m, st, z, R, night, bo);
+    } finally { this.ctx = screen; this._px = 0; }
+    this._tagItems = null; this._miniDirty = true;
+    this._wakeUp(m, st);
+    if (this._nightMore) this._invalidate();              // more night pictures still to build: next frame
+    // animated skins on screen: redraw when their next frame is due, at most ~12 times a second (nothing animated
+    // in view: no timer). A hidden tab or a drag only checks back later.
+    if (this._animNext < Infinity && !this._animTimer) {
+      const tick = () => {
+        this._animTimer = 0;
+        if (document.hidden || this._down) { this._animTimer = setTimeout(tick, 500); return; }
+        this._invalidate();
+      };
+      this._animTimer = setTimeout(tick, Math.max(80, this._animNext));
     }
+  }
 
-    // night: the ground goes dark, warm pools of street light lie on the roads (no lamp posts — only their light)
+  /** The picture changes by itself at known moments — sales open in a zone, my shift ends: draw it again then. */
+  _wakeUp(m, st) {
+    clearTimeout(this._wakeTimer);
+    const now = Date.now(), times = Object.values(st.trading || {});
+    for (const c of m.cells) if (c.building && c.building.shiftEndsAt && this._mine(c)) times.push(c.building.shiftEndsAt);
+    const next = Math.min(...times.map((t) => (t ? new Date(t).getTime() : NaN)).filter((t) => t > now));
+    if (Number.isFinite(next)) this._wakeTimer = setTimeout(() => this._invalidate(), Math.min(next - now + 500, 3600e3));
+  }
+
+  _paintScene(g, m, st, z, area, night, bo) {
+    // visible world rectangle (+ margin for tall buildings)
+    const vis = (x, y) => x > area.x0 - 200 && x < area.x1 + 200 && y > area.y0 - 80 && y < area.y1 + 320;
+    const n = m.hasLayout ? m.grid : 0;
+
+    // 1) ground: lots, roads, parks
+    if (n) this._drawGround(g, m, z);
+    else for (const c of m.cells) this._poly(this._lot(c), '#3f4a68', '#353f5c');
+
+    // night: the ground goes dark (the sea — in _draw), warm pools of street light lie on the roads
+    // (no lamp posts — only their light)
     if (night) {
-      g.fillStyle = 'rgba(2,5,26,0.62)'; g.fillRect(vx0 - 500, vy0 - 500, vx1 - vx0 + 1000, vy1 - vy0 + 1000);
-      if (n) this._drawStreetLight(g, m, n, bo ? (x, y) => vis(x, y) && !this._boDark(this._tileDistrict(m, ...this._fromIsoTile(x, y))) : vis);
+      g.save(); g.globalCompositeOperation = 'source-atop'; g.fillStyle = NIGHT; g.fillRect(area.x0 - 10, area.y0 - 10, area.x1 - area.x0 + 20, area.y1 - area.y0 + 20); g.restore();
+      if (n) this._drawStreetLight(g, this._ground(m).lamps, bo ? (x, y) => vis(x, y) && !this._boDark(this._tileDistrict(m, ...this._fromIsoTile(x, y))) : vis);
     }
 
     // 1b) the roads of my deliveries, on the asphalt
     this._drawShipRoads(vis);
 
     // 2) lot outlines: mine (gold), for sale (green)
-    for (const c of m.cells) {
-      const [px, py] = this._iso(c.q + (c.w || 1) / 2, c.r + (c.h || 1) / 2); if (!vis(px, py)) continue;
+    const wanted = (c) => { if (!this.hl || !c.building) return false; const sale = this.saleInfo(c); return !!(sale && this.hl(c, sale)); };
+    for (const { c, px, py } of m.standing) {
+      if (c.park || !vis(px, py)) continue;
       if (this._mine(c)) this._poly(this._lot(c, 0.05), 'rgba(255,213,74,0.20)', '#ffd54a', 2.5 / Math.max(z, 0.6));
-      else if (this.hl && c.building && this.saleInfo(c) && this.hl(c, this.saleInfo(c))) this._poly(this._lot(c, 0.05), 'rgba(255,43,58,0.20)', '#ff2b3a', 2.6 / Math.max(z, 0.6));
+      else if (wanted(c)) this._poly(this._lot(c, 0.05), 'rgba(255,43,58,0.20)', '#ff2b3a', 2.6 / Math.max(z, 0.6));
       else if (this._available(c)) this._poly(this._lot(c, 0.06), null, 'rgba(57,255,136,0.85)', 2 / Math.max(z, 0.6));
     }
 
@@ -746,32 +888,26 @@ export class CityMapEngine {
       }
     }
 
-    // 4) buildings and parks, depth-sorted by the CENTRE of the lot, culled.
-    // (Sorting by the front corner put a 2×2 park / a 3×3 building AFTER the 1×1 lot standing in front of it —
-    // same corner sum — so the park / big building was drawn over it. With lots that never overlap, the centre
-    // sum orders every pair correctly: checked on the whole city layout.)
+    // 4) buildings and parks, back to front (m.standing), culled
     const pvKey = this.preview ? this.preview.key : null;
-    const depth = (o) => 2 * o.q + (o.w || 1) + 2 * o.r + (o.h || 1);
-    const order = m.cells.filter((c) => c.building || (pvKey && this.preview.kind === 'building' && pvKey === `${c.q},${c.r}`)).map((c) => ({ c, k: depth(c), x: c.q }))
-      .concat((n && this.parkManifest ? m.parkBlocks : []).map((p) => ({ c: p, k: depth(p), x: p.q })))
-      .sort((a, b) => a.k - b.k || a.x - b.x);
     this._hit = [];
-    for (const { c } of order) {
+    for (const { c, px, py } of m.standing) {
+      if (!vis(px, py)) continue;
       if (c.park) {                                    // parks are drawn in depth order but are not clickable
         const ps = this._parkSprite(c); if (!ps || ps.pending) continue;
-        if (ps.x + ps.dw > vx0 - 50 && ps.x < vx1 + 50 && ps.y + ps.dh > vy0 - 50 && ps.y < vy1 + 50) {
+        if (ps.x + ps.dw > area.x0 && ps.x < area.x1 && ps.y + ps.dh > area.y0 && ps.y < area.y1) {
           // a park never spills sideways onto the lot next to it: clip the picture to its own column
           // (left..right corner of its square); trees may still rise above it, the front edge stays whole
           const L = this._iso(c.q, c.r + c.h), R = this._iso(c.q + c.w, c.r);
           g.save(); g.beginPath(); g.rect(L[0], ps.y - 10, R[0] - L[0], ps.dh + 20); g.clip();
-          if (bo && this._boDark(this._tileDistrict(m, c.q, c.r))) { const dead = this._deadOf(ps.im); g.drawImage(dead || ps.im, ps.x, ps.y, ps.dw, ps.dh); }
-          else if (night) this._drawNight(g, ps, c.q * 0.7 + c.r * 1.3, true); else g.drawImage(ps.im, ps.x, ps.y, ps.dw, ps.dh);
+          if (bo && this._boDark(this._tileDistrict(m, c.q, c.r))) this._drawSprite(g, { ...ps, im: this._deadOf(ps.im) || ps.im });
+          else if (night) this._drawNight(g, ps, c.q * 0.7 + c.r * 1.3, true); else this._drawSprite(g, ps);
           g.restore();
         }
         continue;
       }
       const s = this._sprite(c); if (!s || s.pending) continue;
-      if (!(s.x + s.dw > vx0 - 50 && s.x < vx1 + 50 && s.y + s.dh > vy0 - 50 && s.y < vy1 + 50)) continue;
+      if (!(s.x + s.dw > area.x0 && s.x < area.x1 && s.y + s.dh > area.y0 && s.y < area.y1)) continue;
       // own buildings: a golden edge · buildings matching the map filter (and on sale): a red edge
       if (this._mine(c)) this._outline(g, s, '#ffd54a', 1);
       else if (this.hl) { const sale = this.saleInfo(c); if (sale && this.hl(c, sale)) this._outline(g, s, '#ff2b3a', 1.5, 3); }
@@ -794,7 +930,36 @@ export class CityMapEngine {
       }
     }
 
-    // 4c) fireworks over a district that just lit up
+    // 5) locked districts
+    if (st.districts && st.districts.unlocked) {
+      for (const c of m.cells) if (this._closed(c)) this._poly(this._lot(c), 'rgba(4,6,14,0.62)');
+    }
+  }
+
+  _draw() {
+    if (!this._sceneFits()) this._renderScene();
+    const g = this.ctx, m = this._model(), st = this._state(), z = this.cam.z, s = this._scene;
+    const night = this.night || !!(this.blackout && this.blackout.active);
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    const sea = g.createLinearGradient(0, 0, 0, this.h);
+    if (night) { sea.addColorStop(0, '#061a33'); sea.addColorStop(1, '#010612'); }
+    else { sea.addColorStop(0, '#0a3f63'); sea.addColorStop(1, '#041a2e'); }
+    g.fillStyle = sea; g.fillRect(0, 0, this.w, this.h);
+    if (night) { g.fillStyle = NIGHT; g.fillRect(0, 0, this.w, this.h); }
+
+    // the scene, moved to where the camera is; at its own zoom — pixel to pixel, so it stays sharp
+    const scale = z * this.dpr, same = Math.abs(z / s.z - 1) < 1e-4, k = same ? 1 : z / s.z;
+    let sx = (s.x0 - this.cam.x) * scale + this.canvas.width / 2, sy = (s.y0 - this.cam.y) * scale + this.canvas.height / 2;
+    if (same) { sx = Math.round(sx); sy = Math.round(sy); }
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.drawImage(s.cv, 0, 0, s.W, s.H, sx, sy, s.W * k, s.H * k);
+    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+
+    // what moves by itself on the map: fireworks over a district that just lit up, trucks on the roads
+    const [vx0, vy0] = this._toWorld(-60, -200), [vx1, vy1] = this._toWorld(this.w + 60, this.h + 60);
+    const vis = (x, y) => x > vx0 - 140 && x < vx1 + 140 && y > vy0 - 40 && y < vy1 + 260;
+    g.save();
+    g.translate(this.w / 2, this.h / 2); g.scale(z, z); g.translate(-this.cam.x, -this.cam.y);
     if (this._fw && this._fw.length) {
       g.save(); g.globalCompositeOperation = 'lighter';
       for (const p of this._fw) {
@@ -804,52 +969,52 @@ export class CityMapEngine {
       }
       g.restore();
     }
-
-    // 4b) trucks on the roads
     this._drawShipRoutesTop(vis);
     this._drawTrucks(vis);
-
-    // 5) locked districts
-    if (st.districts && st.districts.unlocked) {
-      for (const [d, open] of Object.entries(st.districts.unlocked)) {
-        if (open !== false) continue;
-        for (const c of m.cells) if (String(c.district) === d) this._poly(this._lot(c), 'rgba(4,6,14,0.62)');
-      }
-    }
     g.restore();
     if (night) {                                       // a soft dark vignette around the screen edges
       const v = g.createRadialGradient(this.w / 2, this.h / 2, Math.min(this.w, this.h) * 0.35, this.w / 2, this.h / 2, Math.max(this.w, this.h) * 0.75);
       v.addColorStop(0, 'rgba(0,0,10,0)'); v.addColorStop(1, 'rgba(0,0,10,0.45)'); g.fillStyle = v; g.fillRect(0, 0, this.w, this.h);
-      if (this._nightMore) this._invalidate();          // more night pictures still to build: next frame
     }
 
-    // 6) screen-space overlay: tags, district plaques, locks
+    // screen-space overlay: tags, district plaques, locks, the mini-map
     this._drawTags(m, st);
     this._drawDistricts(m, st);
     this._drawBlackout(m);
     this._drawMinimap(m);
-    // animated skins on screen: redraw when their next frame is due, at most ~12 times a second (nothing animated
-    // in view: no timer). A hidden tab or a drag (it redraws anyway) only checks back later.
-    if (this._animNext < Infinity && !this._animTimer) {
-      const tick = () => {
-        this._animTimer = 0;
-        if (document.hidden || this._down) { this._animTimer = setTimeout(tick, 500); return; }
-        this._invalidate();
-      };
-      this._animTimer = setTimeout(tick, Math.max(80, this._animNext));
+  }
+
+  /** Width of a text (measured once). */
+  _textW(text, font) {
+    const key = font + '|' + text; let w = this._widths.get(key);
+    if (w == null) {
+      if (this._widths.size > 4000) this._widths.clear();
+      this.ctx.font = font; w = this.ctx.measureText(text).width; this._widths.set(key, w);
     }
+    return w;
+  }
+
+  /** A small drawing used in many frames (a glow), drawn once: `draw(g)` around the centre (0, 0) of a w × h picture. */
+  _stamp(key, w, h, draw) {
+    let cv = this._stamps.get(key);
+    if (!cv) {
+      if (this._stamps.size > 300) this._stamps.clear();
+      cv = document.createElement('canvas'); cv.width = Math.ceil(w * this.dpr); cv.height = Math.ceil(h * this.dpr);
+      const g = cv.getContext('2d'); g.scale(this.dpr, this.dpr); g.translate(w / 2, h / 2); draw(g);
+      this._stamps.set(key, cv);
+    }
+    return cv;
   }
 
   _pill(cx, cy, text, bg, fg, border, font = '800 12px "Segoe UI", Arial') {
-    const g = this.ctx; g.font = font;
-    const w = g.measureText(text).width + 18, h = 22;
+    const g = this.ctx, w = this._textW(text, font) + 18, h = 22; g.font = font;
     g.fillStyle = bg; this._rr(cx - w / 2, cy - h, w, h, 11); g.fill();
     if (border) { g.strokeStyle = border; g.lineWidth = 1.5; g.stroke(); }
     g.beginPath(); g.moveTo(cx - 5, cy); g.lineTo(cx + 5, cy); g.lineTo(cx, cy + 6); g.closePath(); g.fill();
     g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, cx, cy - h / 2 + 1);
     return { x: cx - w / 2 - 3, y: cy - h - 3, w: w + 6, h: h + 10 };
   }
-  _rr(x, y, w, h, r) { const g = this.ctx; g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+  _rr(x, y, w, h, r, g = this.ctx) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
 
   _drawTags(m, st) {
     const g = this.ctx, near = this.cam.z >= 1.05, viewer = st.viewer || 'level1';
@@ -864,7 +1029,7 @@ export class CityMapEngine {
     const tryPill = (sx, sy, full, compact, bg, fg, border) => {
       for (const [text, font] of [[full, '800 12px "Segoe UI", Arial'], [compact, '800 10px "Segoe UI", Arial']]) {
         if (!text) continue;
-        g.font = font; const w = g.measureText(text).width + 16, h = font.startsWith('800 12') ? 22 : 18;
+        const w = this._textW(text, font) + 16, h = font.startsWith('800 12') ? 22 : 18;
         const box = { x: sx - w / 2 - 2, y: sy - h - 2, w: w + 4, h: h + 8 };
         if (hit(box)) continue;
         placed.push(this._pill(sx, sy, text, bg, fg, border, font)); return true;
@@ -873,7 +1038,7 @@ export class CityMapEngine {
     };
     const rentOf = (c) => (st.rentOffers && !this._mine(c) && !this._closed(c) ? st.rentOffers[`${c.q},${c.r}`] : null);
     const size = (c) => (c.w || 1) * (c.h || 1);
-    const items = (this._hit || []).filter((h) => this._mine(h.c) || this._available(h.c) || (this.saleOnly && (this._listing(h.c) || rentOf(h.c))))
+    const items = this._tagItems = this._tagItems || (this._hit || []).filter((h) => this._mine(h.c) || this._available(h.c) || (this.saleOnly && (this._listing(h.c) || rentOf(h.c))))
       .sort((a, b) => (this._mine(b.c) - this._mine(a.c)) || (size(b.c) - size(a.c)));
     const far = [];
     for (const h of items) {
@@ -907,7 +1072,7 @@ export class CityMapEngine {
       const full = c.price || 0;
       if (viewer === 'newbie') {                       // crossed upgrade price + level-0 price
         g.font = '800 12px "Segoe UI", Arial';
-        const a = fmt(full), b = '0 $CITY', wa = g.measureText(a).width, wb = g.measureText(b).width;
+        const a = fmt(full), b = '0 $CITY', wa = this._textW(a, g.font), wb = this._textW(b, g.font);
         const w = wa + wb + 26, box = { x: sx - w / 2 - 3, y: sy - 36, w: w + 6, h: 42 };
         if (hit(box)) { tryPill(sx, sy, null, `0 $CITY`, '#0d2a1d', '#39ff88', '#39ff88'); continue; }
         placed.push(box);
@@ -937,24 +1102,27 @@ export class CityMapEngine {
       if (k) { k.list.push(f); k.sx = (k.sx * (k.list.length - 1) + f.sx) / k.list.length; k.sy = (k.sy * (k.list.length - 1) + f.sy) / k.list.length; }
       else cl.push({ sx: f.sx, sy: f.sy, list: [f] });
     }
-    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 380);
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 380), F = '800 11px "Segoe UI", Arial';
+    // the glow is a ready picture (a live shadow is the slowest thing a canvas can draw); only its strength breathes
+    const glow = (key, w, h, x, y, shape) => {
+      const W = w + 60, H = h + 60;
+      const cv = this._stamp(key, W, H, (q) => { q.shadowColor = 'rgba(57,255,136,0.95)'; q.shadowBlur = 18 * this.dpr; q.fillStyle = '#1fd17a'; shape(q); q.fill(); });
+      g.globalAlpha = 0.45 + 0.55 * pulse; g.drawImage(cv, x - W / 2, y - H / 2, W, H); g.globalAlpha = 1;
+    };
     for (const k of cl) {
       if (k.list.length === 1) {
         const c = k.list[0].c;
-        g.font = '800 11px "Segoe UI", Arial';
         const text = viewer === 'newbie' ? '● 0 $CITY' : viewer === 'zero' ? `🔒 ${short(c.price || 0)}` : `● ${short(c.price || 0)}`;
-        g.save(); g.shadowColor = 'rgba(57,255,136,0.9)'; g.shadowBlur = 8 + 8 * pulse;
-        const box = this._pill(k.sx, k.sy, text, '#1fd17a', '#032313', '#d6ffe9', '800 11px "Segoe UI", Arial');
-        g.restore();
+        const w = Math.round(this._textW(text, F) + 18), h = 22;
+        glow(`pill${w}`, w, h, k.sx, k.sy - h / 2, (q) => { q.beginPath(); q.rect(-w / 2 + 6, -h / 2, w - 12, h); });
+        const box = this._pill(k.sx, k.sy, text, '#1fd17a', '#032313', '#d6ffe9', F);
         this._tagHits.push({ ...box, c });
         continue;
       }
       const n = k.list.length, r = 14 + Math.min(8, n);
-      g.save();
-      g.shadowColor = 'rgba(57,255,136,0.95)'; g.shadowBlur = 10 + 10 * pulse;
+      glow(`dot${r}`, 2 * r, 2 * r, k.sx, k.sy - r, (q) => { q.beginPath(); q.arc(0, 0, r, 0, 7); });
       g.fillStyle = '#1fd17a'; g.beginPath(); g.arc(k.sx, k.sy - r, r, 0, 7); g.fill();
-      g.restore();
-      g.strokeStyle = '#d6ffe9'; g.lineWidth = 2; g.beginPath(); g.arc(k.sx, k.sy - r, r, 0, 7); g.stroke();
+      g.strokeStyle = '#d6ffe9'; g.lineWidth = 2; g.stroke();
       g.fillStyle = '#032313'; g.font = `900 ${n > 99 ? 11 : 13}px "Segoe UI", Arial`; g.textAlign = 'center'; g.textBaseline = 'middle';
       g.fillText(String(n), k.sx, k.sy - r + 1);
       const [wx, wy] = this._toWorld(k.sx, k.sy);
@@ -962,7 +1130,8 @@ export class CityMapEngine {
     }
     // a soft breathing glow: redraw a few times a second only while beacons are on screen
     clearTimeout(this._beaconTimer);
-    this._beaconTimer = setTimeout(() => this._invalidate(), 120);
+    const again = () => { if (document.hidden) this._beaconTimer = setTimeout(again, 1000); else this._repaint(); };
+    this._beaconTimer = setTimeout(again, 120);
   }
 
   /** Every building that can be bought right now: by the city (presale), from a player, or rented. */
@@ -1003,10 +1172,25 @@ export class CityMapEngine {
 
   _drawMinimap(m) {
     if (!m.hasLayout) return;
-    const g = this.ctx, n = m.grid, W = 112, H = 58, x0 = 10, y0 = this.h - H - 96;
+    const g = this.ctx, n = m.grid, W = 112, H = 58, x0 = 10, y0 = this.h - H - 96, B = 6;
     this._mm = { x0, y0, W, H, n };
-    const P = (gx, gy) => [x0 + W / 2 + (gx - gy) * (W / 2 / n), y0 + (gx + gy) * (H / 2 / n)];
-    g.fillStyle = 'rgba(5,10,22,0.78)'; this._rr(x0 - 4, y0 - 4, W + 8, H + 8, 8); g.fill();
+    const at = (left, top) => (gx, gy) => [left + W / 2 + (gx - gy) * (W / 2 / n), top + (gx + gy) * (H / 2 / n)];
+    if (this._miniDirty) { this._miniDirty = false; this._stamps.delete('mini'); }
+    const mini = this._stamp('mini', W + 2 * B, H + 2 * B, (q) => { q.translate(-W / 2, -H / 2); this._paintMinimap(q, m, W, H, at(0, 0)); });
+    g.drawImage(mini, x0 - B, y0 - B, W + 2 * B, H + 2 * B);
+    const P = at(x0, y0);
+    // visible area
+    const [wx0, wy0] = this._toWorld(0, 0), [wx1, wy1] = this._toWorld(this.w, this.h);
+    const toMM = (wx, wy) => { const gx = (wx / TW + wy / TH) / 2, gy = (wy / TH - wx / TW) / 2; return P(gx, gy); };
+    const c4 = [toMM(wx0, wy0), toMM(wx1, wy0), toMM(wx1, wy1), toMM(wx0, wy1)];
+    g.save(); this._rr(x0 - 4, y0 - 4, W + 8, H + 8, 8); g.clip();
+    g.strokeStyle = '#ffffff'; g.lineWidth = 1.2; g.beginPath(); c4.forEach(([a, b], i) => (i ? g.lineTo(a, b) : g.moveTo(a, b))); g.closePath(); g.stroke();
+    g.restore();
+  }
+
+  _paintMinimap(g, m, W, H, P) {                       // everything except the camera's frame
+    const n = m.grid;
+    g.fillStyle = 'rgba(5,10,22,0.78)'; this._rr(-4, -4, W + 8, H + 8, 8, g); g.fill();
     g.strokeStyle = 'rgba(0,240,255,0.35)'; g.lineWidth = 1; g.stroke();
     const d = [P(0, 0), P(n, 0), P(n, n), P(0, n)];
     g.beginPath(); d.forEach(([a, b], i) => (i ? g.lineTo(a, b) : g.moveTo(a, b))); g.closePath();
@@ -1026,13 +1210,6 @@ export class CityMapEngine {
       const [a, b] = P(c.q + (c.w || 1) / 2, c.r + (c.h || 1) / 2);
       g.fillStyle = '#ffd84d'; g.fillRect(a - 1.6, b - 1.6, 3.2, 3.2);
     }
-    // visible area
-    const [wx0, wy0] = this._toWorld(0, 0), [wx1, wy1] = this._toWorld(this.w, this.h);
-    const toMM = (wx, wy) => { const gx = (wx / TW + wy / TH) / 2, gy = (wy / TH - wx / TW) / 2; return P(gx, gy); };
-    const c4 = [toMM(wx0, wy0), toMM(wx1, wy0), toMM(wx1, wy1), toMM(wx0, wy1)];
-    g.save(); this._rr(x0 - 4, y0 - 4, W + 8, H + 8, 8); g.clip();
-    g.strokeStyle = '#ffffff'; g.lineWidth = 1.2; g.beginPath(); c4.forEach(([a, b], i) => (i ? g.lineTo(a, b) : g.moveTo(a, b))); g.closePath(); g.stroke();
-    g.restore();
   }
 
   _miniTap(sx, sy) {                                  // tap inside the mini-map -> move the camera there
@@ -1111,7 +1288,7 @@ export class CityMapEngine {
     this.shipOthers = ((data && data.others) || []).map((r) => prep(r, false)).filter(Boolean);
     const any = this.shipMine.length + this.shipOthers.length > 0;
     if (any && !this._shipTimer) {
-      this._shipTimer = setInterval(() => { if (!document.hidden && !this._down && this._shipOnScreen) this._invalidate(); }, 1000);
+      this._shipTimer = setInterval(() => { if (!document.hidden && !this._down && this._shipOnScreen) this._repaint(); }, 1000);
     }
     if (!any && this._shipTimer) { clearInterval(this._shipTimer); this._shipTimer = 0; }
     this._invalidate();
@@ -1277,7 +1454,7 @@ export class CityMapEngine {
         if (this._down) {
           const dx = e.clientX - this._down.x, dy = e.clientY - this._down.y;
           if (Math.abs(dx) + Math.abs(dy) > 6) this._down.moved = true;
-          if (this._down.moved) { this.cam.x = this._down.cx - dx / this.cam.z; this.cam.y = this._down.cy - dy / this.cam.z; this._clamp(); this._invalidate(); }
+          if (this._down.moved) { this.cam.x = this._down.cx - dx / this.cam.z; this.cam.y = this._down.cy - dy / this.cam.z; this._clamp(); this._repaint(); }
         } else if (e.pointerType === 'mouse' && this.opts.onCellHover) {
           this.opts.onCellHover(this._pick(e.clientX - r.left, e.clientY - r.top));
         }
@@ -1322,7 +1499,7 @@ export class CityMapEngine {
     const [wx, wy] = this._toWorld(sx, sy);
     this.cam.z = Math.max(MIN_Z, Math.min(MAX_Z, this.cam.z * f));
     this.cam.x = wx - (sx - this.w / 2) / this.cam.z; this.cam.y = wy - (sy - this.h / 2) / this.cam.z;
-    this._clamp(); this._invalidate();
+    this._clamp(); this._repaint();
   }
   _clamp() {
     const b = this._bounds(); if (!b) return;

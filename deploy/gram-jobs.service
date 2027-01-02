@@ -1,0 +1,18 @@
+# Фоновые задачи GRAM City (производство, платежи, рассылки) отдельной службой: они работают, даже когда сайт
+# перезапускается. Установка — deploy/UPDATE.md, «Скорость».
+# Замените User, WorkingDirectory и путь к python на те же, что в службе сайта (systemctl cat gram-backend).
+[Unit]
+Description=GRAM City background jobs
+After=network-online.target mongod.service
+Wants=network-online.target
+
+[Service]
+User=www-data
+WorkingDirectory=/path/to/TON_CITY_v2.3/backend
+ExecStart=/path/to/venv/bin/python jobs.py
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

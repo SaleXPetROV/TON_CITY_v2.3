@@ -37,6 +37,9 @@ from pydantic import BaseModel
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from core import bus, signed_in
+from core.fast_json import ready
+
 logger = logging.getLogger(__name__)
 
 MSK = timezone(timedelta(hours=3))
@@ -197,12 +200,38 @@ async def _ensure_indexes() -> None:
         logger.warning(f"quests: index creation failed: {e}")
 
 
+def _forget_templates(_=None) -> None:
+    _tpl_cache["items"] = []
+
+
+def templates_changed() -> None:
+    """Every process reads the quest templates again."""
+    _forget_templates()
+    bus.publish("quests.templates", None)
+
+
+bus.subscribe("quests.templates", _forget_templates)
+_tpl_loading: Optional[asyncio.Task] = None
+
+
 async def get_templates(force: bool = False) -> List[Dict[str, Any]]:
-    """Templates from DB (seeded from QUEST_DEFAULTS, admin edits preserved)."""
-    global _seeded
-    now = asyncio.get_event_loop().time()
-    if not force and _tpl_cache["items"] and now - _tpl_cache["ts"] < 30:
+    """Templates from DB (seeded from QUEST_DEFAULTS, admin edits preserved), kept for 30 s. Requests that come while
+    they are being read wait for that one read instead of repeating it."""
+    global _tpl_loading
+    loop = asyncio.get_running_loop()
+    if force:
+        return await _load_templates()
+    if _tpl_cache["items"] and loop.time() - _tpl_cache["ts"] < 30:
         return _tpl_cache["items"]
+    task = _tpl_loading
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = _tpl_loading = loop.create_task(_load_templates())
+    return await asyncio.shield(task)
+
+
+async def _load_templates() -> List[Dict[str, Any]]:
+    global _seeded
+    now = asyncio.get_running_loop().time()
     await _ensure_indexes()
     if not _seeded:
         for d in QUEST_DEFAULTS:
@@ -293,8 +322,8 @@ async def _has_business(uid: str) -> bool:
     no daily goals at all."""
     from core.helpers import owner_businesses_query
     keys = set(await _owner_ids(uid) or []) | _REQ_KEYS.get(uid, set())
-    u = await _DB.users.find_one({"id": uid}, {"_id": 0, "telegram_id": 1, "telegram_chat_id": 1, "telegram_user_id": 1,
-                                               "raw_address": 1}) or {}
+    u = signed_in.look(_DB, uid) or await _DB.users.find_one(
+        {"id": uid}, {"_id": 0, "telegram_id": 1, "telegram_chat_id": 1, "telegram_user_id": 1, "raw_address": 1}) or {}
     for f in ("telegram_id", "telegram_chat_id", "telegram_user_id", "raw_address"):
         v = u.get(f)
         if v not in (None, ""):
@@ -451,13 +480,7 @@ async def quest_event(user_ref: Any, event: str, amount: int = 1, unique: Option
         analytics.mark_active_bg(uid)
         _milestone = {"shift_start": "first_shift", "market_sell": "first_sale", "collect": "first_collect"}.get(event)
         if _milestone:
-            async def _once(u=uid, m=_milestone):
-                try:
-                    if not await _DB.analytics_events.find_one({"user_id": u, "event": m}, {"_id": 1}):
-                        await analytics.track(u, m)
-                except Exception:
-                    pass
-            t = asyncio.get_event_loop().create_task(_once())
+            t = asyncio.get_event_loop().create_task(analytics.track_first(uid, _milestone))
             _bg.add(t); t.add_done_callback(_bg.discard)
     except Exception:
         pass
@@ -476,15 +499,12 @@ async def quest_event(user_ref: Any, event: str, amount: int = 1, unique: Option
     tpls = [t for t in await get_templates() if t.get("event") in events and t.get("active", True)]
     if not tpls:
         return
-    has_biz: Optional[bool] = None
     assigned: Dict[str, List[str]] = {}
     for t in tpls:
         kind = t["kind"]
         if kind in ("daily", "weekly"):
             if kind not in assigned:
-                if has_biz is None:
-                    has_biz = await _has_business(uid)
-                assigned[kind] = await ensure_assignment(uid, kind, has_biz)
+                assigned[kind] = await ensure_assignment(uid, kind)   # asks «has a business» only for a new list
             if t["id"] not in assigned[kind]:
                 continue
         await _bump(uid, t, amount)
@@ -511,7 +531,7 @@ async def sale_event(seller_ref: Any, buyer_ref: Any, amount: int, unique: Optio
     `ton` = the sale's value (what the buyer paid) — it feeds the league (points, «Продано, ед.», «Продажи, GRAM»)
     and, for sales to PLAYERS, the City Pass sale XP. `earned` = what the seller got after the sale tax — the league
     rating «Продажи, GRAM» (ton_sold) counts this, as the seller sees it in his history.
-    `city` = the City bought (the City Market / a buyout by the administration — server._admin_buyout_apply_sale):
+    `city` = the City bought (the City Market / a buyout by the administration — api.admin_buyout._admin_buyout_apply_sale):
     no buyer account; it counts for the league like a sale to a player, not for City Pass XP."""
     s_uid = await _resolve_uid(seller_ref)
     b_uid = None if city else await _resolve_uid(buyer_ref)
@@ -734,6 +754,7 @@ async def admin_complete_onboarding(uid: str, reward_received: bool = False) -> 
 async def onboarding_stats() -> Dict[str, Any]:
     """A/B comparison for the admin: funnel per onboarding group."""
     out: Dict[str, Any] = {"mode": onboarding_mode(), "groups": {}}
+    owners = set(await _DB.businesses.distinct("owner"))
     for g in ("quests", "tutorial", "legacy"):
         users = await _DB.users.find({"onboarding_group": g}, {"_id": 0, "id": 1, "wallet_address": 1, "email": 1}).to_list(100000)
         ids = [u["id"] for u in users if u.get("id")]
@@ -742,13 +763,13 @@ async def onboarding_stats() -> Dict[str, Any]:
             out["groups"][g] = {"users": 0}
             continue
         owner_keys = [k for u in users for k in (u.get("id"), u.get("wallet_address"), u.get("email")) if k]
-        with_biz = len(set(await _DB.businesses.distinct("owner", {"owner": {"$in": owner_keys}})))
+        with_biz = len(owners.intersection(owner_keys))
 
         async def reached(qid: str) -> int:
             return len(set(await _DB.user_quests.distinct("user_id", {"user_id": {"$in": ids}, "quest_id": qid,
                                                                       "status": {"$in": ["ready", "claimed"]}})))
         first_sale = await reached("ob_first_sale")
-        completed = await _DB.users.count_documents({"id": {"$in": ids}, "onboarding_completed_at": {"$exists": True}})
+        completed = await _DB.users.count_documents({"onboarding_group": g, "onboarding_completed_at": {"$exists": True}})
         out["groups"][g] = {
             "users": n,
             "has_business_pct": round(100.0 * min(with_biz, n) / n, 1),
@@ -831,7 +852,7 @@ async def translate_templates(langs: Optional[List[str]] = None, ids: Optional[L
                     stats["translated"] += 1
                     changed = True
     if changed:
-        _tpl_cache["items"] = []
+        templates_changed()
     return stats
 
 
@@ -943,7 +964,7 @@ async def daily_counts() -> Dict[str, int]:
 async def _daily_cap(uid: str) -> Dict[str, int]:
     cfg = await _DB.tasks_config.find_one({"key": "quest_limits"}, {"_id": 0}) or {}
     cap = int(cfg.get("daily_bonus_cap_city", DEFAULT_DAILY_BONUS_CAP_CITY) or 0)
-    u = await _DB.users.find_one({"id": uid}, {"_id": 0, "quest_bonus_today": 1}) or {}
+    u = signed_in.look(_DB, uid) or await _DB.users.find_one({"id": uid}, {"_id": 0, "quest_bonus_today": 1}) or {}
     qb = u.get("quest_bonus_today") or {}
     used = int(qb.get("city", 0) or 0) if qb.get("date") == period_key("daily") else 0
     return {"cap_city": cap, "used_city": used}
@@ -1032,7 +1053,8 @@ async def build_overview(uid: str, lang: str) -> Dict[str, Any]:
                next((x for x in out["daily"]["items"] if x["status"] == "active"), None)
         if cand:
             nxt = {**cand, "action": "go"}
-    u = await _DB.users.find_one({"id": uid}, {"_id": 0, "tutorial_t3_reward_granted": 1, "onboarding_group": 1}) or {}
+    u = signed_in.look(_DB, uid) or await _DB.users.find_one(
+        {"id": uid}, {"_id": 0, "tutorial_t3_reward_granted": 1, "onboarding_group": 1}) or {}
     ob_completed = bool(onboarding) and ob_done == len(onboarding)
     return {
         "onboarding": {"items": onboarding, "done": ob_done, "total": len(onboarding),
@@ -1202,7 +1224,7 @@ def create_quests_router(db, get_current_user, get_current_admin) -> APIRouter:
         one, so quests are never shown in Russian to a player whose app is in English."""
         keys = [k for k in (getattr(current_user, "id", None), getattr(current_user, "wallet_address", None),
                             getattr(current_user, "email", None)) if k]
-        u = await db.users.find_one({"$or": [{"id": k} for k in keys] + [{"wallet_address": k} for k in keys]
+        u = signed_in.look(db, getattr(current_user, "id", None)) or await db.users.find_one({"$or": [{"id": k} for k in keys] + [{"wallet_address": k} for k in keys]
                                      + [{"email": k} for k in keys]}, {"_id": 0, "id": 1, "language": 1}) if keys else None
         if not u:
             raise HTTPException(status_code=404, detail="User not found")
@@ -1213,7 +1235,7 @@ def create_quests_router(db, get_current_user, get_current_admin) -> APIRouter:
     @router.get("")
     async def my_quests(lang: str = "", current_user=Depends(get_current_user)):
         uid, lang = await _uid_lang(current_user, lang)
-        return await build_overview(uid, lang)
+        return ready(await build_overview(uid, lang))
 
     @router.get("/next")
     async def next_quest(lang: str = "", current_user=Depends(get_current_user)):
@@ -1268,7 +1290,8 @@ def create_quests_router(db, get_current_user, get_current_admin) -> APIRouter:
 
     @admin.get("/onboarding-stats")
     async def admin_onboarding_stats(_=Depends(get_current_admin)):
-        return await onboarding_stats()
+        from core import ttl_cache
+        return await ttl_cache.ready("quests:onboarding_stats", 60, onboarding_stats, owner=db)
 
     @admin.get("/templates")
     async def admin_templates(_=Depends(get_current_admin)):
@@ -1334,7 +1357,7 @@ def create_quests_router(db, get_current_user, get_current_admin) -> APIRouter:
         r = await db.quest_templates.update_one({"id": quest_id}, op)
         if r.matched_count == 0:
             raise HTTPException(status_code=404, detail="Quest not found")
-        _tpl_cache["items"] = []
+        templates_changed()
         if retranslate and _lt_configured():
             _schedule_translation(None)
         return {"ok": True, "retranslating": bool(retranslate and _lt_configured())}
@@ -1380,7 +1403,7 @@ def create_quests_router(db, get_current_user, get_current_admin) -> APIRouter:
         if body.kind == "daily":
             doc["difficulty"] = body.difficulty
         await db.quest_templates.insert_one(dict(doc))
-        _tpl_cache["items"] = []
+        templates_changed()
         if _lt_configured():
             _schedule_translation(None)          # the other languages — via LibreTranslate
         return {"ok": True, "template": doc}
@@ -1394,7 +1417,7 @@ def create_quests_router(db, get_current_user, get_current_admin) -> APIRouter:
         if not cur.get("custom"):
             raise HTTPException(status_code=400, detail="Встроенную цель нельзя удалить — выключите её")
         await db.quest_templates.delete_one({"id": quest_id})
-        _tpl_cache["items"] = []
+        templates_changed()
         return {"ok": True}
 
     @admin.put("/settings")

@@ -1,10 +1,10 @@
-import './lib/i18nAuto'; // fill missing translations (LibreTranslate, see scripts/i18n-autofill.cjs)
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "@/index.css";
 import App from "@/App";
 import ErrorBoundary from "@/components/ErrorBoundary";
 import { bootstrapLanguage } from "@/lib/languageBootstrap";
+import { loadLanguage, storedLanguage } from "@/lib/lang";
 import axios from "axios";
 import { installGameModeFetch, isDemo, showDemoBlockedToast, isDemoBlockedResponse } from "@/lib/gameMode";
 import { installProgressBus } from '@/lib/progressBus';
@@ -119,6 +119,8 @@ console.error = (...args) => {
 
 // Global error handler for uncaught extension errors and cross-origin script errors
 window.addEventListener('error', (event) => {
+  // a file that did not load (a page, a language, a picture) is the business of whoever asked for it
+  if (event.target !== window) return undefined;
   if (event.filename?.includes('chrome-extension://') ||
       event.message?.includes('Cannot redefine property') ||
       event.message === 'Script error.' ||
@@ -144,14 +146,20 @@ window.addEventListener('unhandledrejection', (event) => {
 
 const root = ReactDOM.createRoot(document.getElementById("root"));
 
-// Render immediately; bootstrapLanguage runs in background.
-// (Awaiting bootstrapLanguage().finally() before render caused React to never mount
-// behind the preview proxy due to a hung module-init pattern.)
-root.render(
-  <React.StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
-bootstrapLanguage().catch(() => {});
+// The texts of the player's language are a file of their own (lib/lang/), already on its way since index.html. Drawing
+// starts when it is here; if it takes too long the app starts anyway and the texts appear when they arrive.
+let started = false;
+const start = () => {
+  if (started) return;
+  started = true;
+  root.render(
+    <React.StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+};
+loadLanguage(storedLanguage() || 'en').then(start);
+setTimeout(start, 30000);
+bootstrapLanguage().catch(() => {});          // in the background: it asks foreign servers for the country

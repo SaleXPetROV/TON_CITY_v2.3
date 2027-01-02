@@ -11,6 +11,18 @@ A = {
 5. Sebelum sewa berakhir, naikkan bisnis ke level 1 — bisnis jadi milik Anda selamanya.
 > Di bawah ada pengecekan akun Anda: apa yang sudah selesai dan apa berikutnya.""",
     ),
+    "account": dict(
+        t="Masuk dan akun",
+        s="Cara masuk, menautkan cara lain, dan memulihkan akses.",
+        b="""Masuk dengan cara apa pun:
+- **Telegram** — satu tombol; di dalam Telegram game langsung terbuka.
+- **Email dan kata sandi** — mungkin perlu kode dari email.
+- **Google**, **dompet TON**, atau **Passkey** jika sudah Anda tambahkan.
+- Tautkan beberapa cara di Pengaturan: email, Telegram, dompet. Anda tidak akan kehilangan akses dan bermain dengan satu akun di browser maupun Telegram.
+- Lupa kata sandi? Gunakan tautan di layar masuk — kodenya datang lewat email.
+- Nama, avatar, dan bahasa diubah di Pengaturan. Di layar keamanan Anda bisa keluar dari semua perangkat sekaligus.
+> Akun kedua di perangkat yang sama tidak memberi keuntungan: transaksi antar akun itu tidak dihitung untuk liga maupun musim.""",
+    ),
     "balances": dict(
         t="Mata uang dan saldo",
         s="$CITY, GRAM, dan tiga akun: utama, bonus, dan dibekukan.",
@@ -113,10 +125,12 @@ Menu ☰ berisi Wiki, Riwayat, Hadiah, Marketplace, Pengaturan, Bantuan, Aturan,
     "districts": dict(
         t="Distrik dan tempat yang dijual",
         s="Mengapa tidak semua tempat di peta bisa dibeli.",
-        b="""Kota dibuka per distrik. Anda hanya bisa membeli tempat di distrik yang terbuka, dan hanya yang sudah dijual.
-- Distrik dan tempat baru dibuka bertahap — pantau «Dijual» dan pengumuman.
+        b="""Kota dibuka bertahap. Anda hanya bisa menempati atau membeli tempat di distrik yang terbuka, dan hanya yang sudah dijual.
+- Tempat dibuka per {{wave_lots}}. Begitu pemain menempati {{wave_pct}}% dari tempat yang terbuka, gelombang berikutnya terbuka sendiri.
+- Bisnis tingkat 1 dibuka lebih dulu, setelah habis tingkat 2, lalu tingkat 3. Jenis bisnis dan distrik dibuka merata.
+- Semua tempat yang terbuka ada di daftar «Dijual» di bawah peta.
 - Distrik tertutup terlihat di peta, tetapi belum bisa dibeli.
-- Saat 80% dari semua petak terisi, kota menambah blok baru berisi 4 distrik dengan jenis bisnis yang sama — paling sering sekali sehari.""",
+- Jumlah tempat di peta terbatas. Jika semuanya terisi, bisnis hanya bisa dibeli dari pemain lain — di Marketplace.""",
     ),
     "tiers": dict(
         t="Tingkat bisnis",
@@ -387,11 +401,14 @@ Bisnis yang disita dijual oleh GRAM CITY. Hasil penjualan melunasi utang dulu; s
     "deposit": dict(
         t="Isi ulang",
         s="Cara memasukkan GRAM ke akun utama.",
-        b="""1. Ketuk saldo → «Isi ulang».
-2. Hubungkan dompet: Tonkeeper, Telegram Wallet, atau lainnya.
-3. Kirim GRAM. **GRAM adalah koin TON — kirim hanya TON.**
-4. Uang masuk ke akun utama: 1 GRAM = {{city_per_gram}} $CITY.
-> Kirim hanya dari dompet yang terhubung ke akun Anda.""",
+        b="""1. Ketuk saldo → «Isi saldo».
+2. Tautkan dompet langsung di jendela itu: Tonkeeper, Telegram Wallet, atau lainnya.
+3. Isi jumlahnya (mulai {{deposit_min}} GRAM) dan konfirmasi transfer di dompet. **GRAM adalah koin TON — kirim TON saja.**
+4. Uang masuk sendiri ke akun utama, biasanya dalam beberapa menit: 1 GRAM = {{city_per_gram}} $CITY.
+- Game mengenali Anda dari dompet pengirim. Kirim hanya dari dompet yang tertaut ke akun Anda.
+- Mengirim sebelum menautkan dompet? Tautkan dompetnya — transfer akan masuk sendiri.
+- Punya kode promo? Masukkan di jendela yang sama, di tab kode promo.
+> Belum masuk setelah 30 menit? Tulis ke [[support|dukungan]] dan kirim tautan transfernya.""",
         show=["Ketuk saldo — ada «Isi ulang»."],
     ),
     "withdraw": dict(
@@ -449,7 +466,8 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
 - Untuk mengklaimnya, selesaikan satu target harian.
 - Tautan referral Anda juga harus ada di bio profil Telegram: bot memeriksanya saat Anda mengklaim. Tautannya ada di kartu login harian.
 - Terlewat sehari, rangkaian mulai dari awal. Perisai rangkaian menyelamatkan satu hari yang terlewat.
-- Hadiah masuk ke akun bonus.""",
+- Hadiah masuk ke akun bonus.
+- Tidak masuk {{cb_days}} hari atau lebih? Di layar «Tugas» ada hadiah selamat kembali: $CITY ke akun bonus dan perlindungan gudang dari pembusukan. Setelah {{cb_big_days}} hari hadiahnya lebih besar dan disertai perisai rangkaian.""",
         show=["Kartu login harian."],
     ),
     "quests": dict(
@@ -466,7 +484,8 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
         s="Langganan dan aksi di mitra — untuk $CITY dan skin.",
         b="""Tugas → «Mitra»: berlangganan kanal, membuka aplikasi mitra, dll.
 - Hadiahnya $CITY ke akun bonus, kadang skin.
-- Beberapa tugas memerlukan Telegram yang terhubung.""",
+- Beberapa tugas memerlukan Telegram yang terhubung.
+- Kadang di layar «Tugas» juga ada tugas iklan: menonton video atau mengerjakan tugas pengiklan. Hadiahnya $CITY ke akun bonus; jumlah per hari terbatas.""",
         show=["Tab tugas mitra."],
     ),
     "city-pass": dict(
@@ -486,7 +505,8 @@ Tanpa kode atau Passkey, penarikan tidak akan berhasil.
         b="""Tombol 👥 di atas layar «Bisnis» berisi tautan Anda.
 - Teman bermain lewat tautan Anda — Anda mendapat {{ref_pct}}% dari jumlah penjualannya di pasar.
 - Itu bagian dari pajak: teman Anda tidak rugi.
-- Daftar yang diundang dan hasilnya juga ada di sana.""",
+- Daftar yang diundang dan hasilnya juga ada di sana.
+- Kadang ada kontes referral: hadiah untuk setiap teman aktif dan hadiah untuk tiga terbaik. Syarat, tabel, dan sisa waktu ada di jendela kontes yang terbuka sendiri.""",
         show=["Ketuk 👥 — tautan dan teman Anda terbuka."],
     ),
     "chat": dict(
@@ -579,7 +599,11 @@ Sewa {{lease_days}} hari berakhir tanpa peningkatan, atau pemain lain membelinya
 # Kenapa hadiah mingguan game tidak masuk?
 Hadiah peringkat 1–5 masuk Senin pukul 00:00 MSK ke saldo bonus. Peringkat N dibayar hanya jika peringkat game punya minimal 2×N pemain. Yang dihitung hasil terbaik dengan kesempatan — latihan tidak dihitung. Selengkapnya — [[games|Game]].
 # Kenapa game tidak memberi XP?
-Hanya game berhadiah (memakai kesempatan) yang memberi XP; latihan tidak. XP game per hari dibatasi — jika sudah tercapai, kembali besok.""",
+Hanya game berhadiah (memakai kesempatan) yang memberi XP; latihan tidak. XP game per hari dibatasi — jika sudah tercapai, kembali besok.
+# Kenapa game menulis bahwa kota sedang sangat ramai?
+Server sedang sibuk. Tidak ada yang dijalankan atau dipotong — coba lagi beberapa detik lagi.
+# Kenapa tidak semua tempat di peta dijual?
+Tempat dibuka bertahap seiring terisinya yang sudah terbuka — lihat [[districts|Distrik dan tempat yang dijual]].""",
     ),
     "glossary": dict(
         t="Glosarium",
@@ -609,8 +633,20 @@ Hanya game berhadiah (memakai kesempatan) yang memberi XP; latihan tidak. XP gam
 - Pertama menjawab **Willy GRAM** — asisten yang bekerja dengan basis jawaban. Ia memeriksa akun Anda dan mengirim tautan artikel.
 - Jika perlu, manusia mengambil alih.
 - Tulis dalam bahasa Anda — jawabannya datang dalam bahasa yang sama.
+- Punya ide untuk game? Menu ☰ → Peta jalan → «Sarankan ide»: tim akan melihatnya.
 > Dukungan tidak pernah meminta kode atau frasa seed.""",
         show=["Menu ☰ — ada «Bantuan»."],
+    ),
+    "season": dict(
+        t="Musim",
+        s="Kompetisi beberapa minggu dengan dana hadiah.",
+        b="""Selama musim berlangsung, tombol «Musim» muncul di layar «Bisnis». Di sana ada tabel, peringkat Anda, hadiah, dan sisa waktu.
+- **Poin** berasal dari aksi yang dibayar dari akun **utama**: membeli sumber daya, menjual sumber daya ke pemain, perbaikan, peningkatan, membeli bisnis dari Kota, mempercepat pengiriman, rekor di game. Apa yang dihitung musim ini dan berapa poinnya ada di «Aturan musim».
+- Yang dibayar dari akun bonus dan penjualan ke Kota tidak memberi poin.
+- **Dana hadiah** bertambah dari pembayaran pemain selama musim. Setiap peringkat berhadiah mendapat bagiannya ke akun utama; sebagian juga mendapat skin.
+- Hadiah butuh jumlah poin minimal — tertulis di aturan.
+- **Teman.** Jika diaktifkan di musim itu, Anda juga mendapat poin dari undangan yang memenuhi syarat.
+> Transaksi antar akun di satu perangkat tidak dihitung. Setelah berakhir, administrasi memeriksa hasil, lalu hadiah dikirim.""",
     ),
     "blackout": dict(
         t='Pemadaman pulau',

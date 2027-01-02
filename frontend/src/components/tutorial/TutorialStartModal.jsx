@@ -1,7 +1,7 @@
 import React, { useCallback, useRef } from 'react';
 import { useLanguage } from '@/context/LanguageContext';
 import { useTutorial } from '@/context/TutorialContext';
-import { getUiText } from '@/lib/tutorialTranslations';
+import { getUiText } from '@/lib/tutorialText';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden';

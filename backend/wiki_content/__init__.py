@@ -9,7 +9,7 @@ show.steps — «Показать на деле»: selectors of real buttons ({b
 """
 import importlib
 
-SEED_REV = 33
+SEED_REV = 34
 
 SECTIONS = [
     {"id": "start", "icon": "🚀", "t": {"ru": "Начало", "en": "Getting started", "es": "Primeros pasos", "zh": "入门", "fr": "Démarrer", "de": "Erste Schritte", "ja": "はじめに", "ko": "시작하기", "id": "Memulai"}},
@@ -38,6 +38,7 @@ BAL = ("[data-testid=header-city-balance]", "[data-testid=sidebar-balance-city]"
 ARTICLES = [
     # 🚀 Начало
     _a("quick-start", "start", "🚀", (), ("has_business", "shift_running", "sold_once", "biz_level1"), ("first-days", "earning", "balances")),
+    _a("account", "start", "🔑", ("settings", "security"), ("telegram_linked", "twofa"), ("security", "notifications", "support")),
     _a("balances", "start", "💳", ("history",), (), ("deposit", "withdraw", "history"), _B, [(BAL, False)]),
     _a("earning", "start", "💹", (), (), ("sell", "tenders", "rental")),
     _a("interface", "start", "🧭", (), (), ("notifications", "support"), _B,
@@ -107,6 +108,7 @@ ARTICLES = [
     _a("games", "rewards", "🎮", ("games",), (), ("city-pass", "boosters", "quests")),
     _a("referrals", "rewards", "👥", (), (), ("taxes", "earning"), _B, [(("[data-testid=header-referrals-btn]",), True)]),
     # ⚡ События
+    _a("season", "events", "🎄", (), (), ("leagues", "skins", "referrals")),
     _a("blackout", "events", "⚡", (), ("has_business",), ("tenders", "resources", "city-pass")),
     # 💬 Сообщество
     _a("chat", "community", "💬", ("chat", "community"), (), ("alliances", "safety"), "/chat", [(("[data-testid=chat-channels]",), False)]),

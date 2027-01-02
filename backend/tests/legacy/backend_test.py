@@ -309,7 +309,7 @@ async def test_4_link_token_persistence():
         # d) Simulate backend restart - wipe in-memory cache
         print("[TEST 4] Step d) Wipe in-memory cache")
         
-        from server import telegram_link_tokens
+        from api.telegram_link import telegram_link_tokens
         telegram_link_tokens.clear()
         
         print(f"[TEST 4] In-memory cache cleared, size: {len(telegram_link_tokens)}")

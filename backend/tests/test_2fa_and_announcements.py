@@ -5,6 +5,7 @@
    scheduled multi-language announcement publishes at scheduled time.
 """
 import os
+from server_parts import source  # noqa: E402
 import sys
 import time
 import asyncio
@@ -170,7 +171,7 @@ class Test2FAEncryption:
 class TestAnnouncements:
     def test_no_speaker_emoji_in_code(self):
         """Code-inspection: verify 📢 prefix removed from c_caption/tg_caption."""
-        src = (BACKEND_DIR / "server.py").read_text(encoding="utf-8")
+        src = source()
         assert "📢" not in src, "📢 emoji found in backend/server.py — must be removed"
 
     def test_publish_now_returns_published(self, admin_token):

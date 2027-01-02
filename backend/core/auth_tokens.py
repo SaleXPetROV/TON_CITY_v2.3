@@ -9,9 +9,13 @@ if it matches two different accounts (e.g. somebody's nickname equals somebody e
 instead of MongoDB picking one of them.
 """
 import logging
+import time
+from contextvars import ContextVar
 from typing import Any, Dict, Optional
 
 import jwt  # PyJWT
+
+from core import signed_in
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +28,23 @@ def is_access_payload(payload: Any) -> bool:
     return isinstance(payload, dict) and bool(payload.get("sub")) and not any(payload.get(k) for k in _NON_ACCESS_CLAIMS)
 
 
+_checked: ContextVar[Optional[tuple]] = ContextVar("checked_token", default=None)
+
+
+def decode(token: str, secret: str, algorithm: str = "HS256") -> Dict[str, Any]:
+    """`jwt.decode`; the guard and the handler of ONE request ask about the same token, its signature is checked once."""
+    known = _checked.get()
+    if known and known[0] == (token, secret, algorithm) and time.time() < known[2]:
+        return dict(known[1])
+    payload = jwt.decode(token, secret, algorithms=[algorithm])
+    # a moment, not longer: a task started by the request keeps its variables
+    _checked.set(((token, secret, algorithm), dict(payload), min(float(payload.get("exp") or 1e18), time.time() + 5)))
+    return payload
+
+
 def decode_access_token(token: str, secret: str, algorithm: str = "HS256") -> Dict[str, Any]:
     """Decode and check that this is a login token. Raises jwt.InvalidTokenError otherwise."""
-    payload = jwt.decode(token, secret, algorithms=[algorithm])
+    payload = decode(token, secret, algorithm)
     if not is_access_payload(payload):
         raise jwt.InvalidTokenError("not an access token")
     return payload
@@ -41,8 +59,12 @@ async def find_user_by_sub(db, sub: Optional[str], projection: Optional[Dict[str
     """The ONE account this subject names, or None (not found / ambiguous)."""
     if not sub or not isinstance(sub, str):
         return None
-    docs = await db.users.find(sub_query(sub, fields), projection).limit(2).to_list(2)
+    docs = signed_in.by_sub(db, sub) if projection is None and fields == SUB_FIELDS else None
+    if docs is None:
+        docs = await db.users.find(sub_query(sub, fields), projection).limit(2).to_list(2)
     if len(docs) == 1:
+        if projection is None:
+            signed_in.is_player(db, docs[0])
         return docs[0]
     if len(docs) > 1:
         logger.warning("[AUTH] token subject matches several accounts — refused (fix the colliding username)")

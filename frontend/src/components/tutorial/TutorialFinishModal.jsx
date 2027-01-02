@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useLanguage } from '@/context/LanguageContext';
 import { useTutorial } from '@/context/TutorialContext';
-import { getUiText } from '@/lib/tutorialTranslations';
+import { getUiText } from '@/lib/tutorialText';
 import { useTranslation } from '@/lib/translations';
 import { getResourceName, boosterName } from '@/lib/resourceConfig';
 import { T3_REWARD_OPTIONS, getT3BonusDescription, getT3Icon } from '@/lib/t3RewardInfo';

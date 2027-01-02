@@ -1,14 +1,15 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { lazy } from '@/lib/patientImport';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL || '';
 const API = `${BACKEND_URL}/api`;
 
 const TutorialContext = createContext(null);
 
-const TutorialTour = React.lazy(() => import('@/components/tutorial/TutorialTour'));
-const TutorialStartModal = React.lazy(() => import('@/components/tutorial/TutorialStartModal'));
-const finishComponent = (name) => React.lazy(() => import('@/components/tutorial/TutorialFinishModal')
+const TutorialTour = lazy(() => import('@/components/tutorial/TutorialTour'));
+const TutorialStartModal = lazy(() => import('@/components/tutorial/TutorialStartModal'));
+const finishComponent = (name) => lazy(() => import('@/components/tutorial/TutorialFinishModal')
   .then(module => ({ default: module[name] })));
 const TutorialFinishConfirm = finishComponent('TutorialFinishConfirm');
 const TutorialCompletedModal = finishComponent('TutorialCompletedModal');

@@ -80,7 +80,8 @@ def test_startup_guard_allows_dev(monkeypatch):
 
 def test_spot_trade_is_disabled_and_moves_no_money():
     """The old /trade/spot let one party debit the other's balance (and moved no resources)."""
-    import asyncio, server
+    import asyncio
+    from server_parts import server
     from fastapi import HTTPException
 
     class U:  # minimal current_user

@@ -12,7 +12,6 @@ import uuid
 import time
 from typing import Optional, Dict, Any
 from datetime import datetime, timezone, timedelta
-from motor.motor_asyncio import AsyncIOMotorClient
 from pathlib import Path as _Path
 from dotenv import load_dotenv as _load_dotenv
 
@@ -1470,7 +1469,7 @@ class TelegramBot:
     async def _is_link_token(self, token: str) -> bool:
         """Account-link tokens are issued by POST /api/telegram/link-token (memory cache + db.telegram_link_tokens)."""
         import sys as _sys
-        _srv = _sys.modules.get("server")
+        _srv = _sys.modules.get("api.telegram_link")
         if token in (getattr(_srv, "telegram_link_tokens", {}) if _srv else {}):
             return True
         try:
@@ -1514,13 +1513,12 @@ class TelegramBot:
     async def process_link_token(self, chat_id: str, username: str, token: str) -> Dict:
         """Process account linking via deep link token"""
         # Get token data from the in-process memory cache OR the database.
-        # In the standalone bot process `server` is NOT the running module, so
-        # doing `from server import telegram_link_tokens` would synchronously
-        # import the entire 13k-line server.py and FREEZE the bot's event loop.
-        # Only read the cache if server is ALREADY imported (API process);
+        # In the standalone bot process the API is not loaded: importing it here
+        # would load the whole server and FREEZE the bot's event loop.
+        # Only read the cache if it is ALREADY imported (API process);
         # otherwise fall back to the DB, which is the source of truth.
         import sys as _sys
-        _srv = _sys.modules.get("server")
+        _srv = _sys.modules.get("api.telegram_link")
         telegram_link_tokens = getattr(_srv, "telegram_link_tokens", {}) if _srv else {}
 
         # Load from MongoDB if not in memory (happens after every backend restart —

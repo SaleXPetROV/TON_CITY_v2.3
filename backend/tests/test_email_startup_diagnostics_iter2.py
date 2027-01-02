@@ -4,6 +4,7 @@ Modules under test: backend/email_service.py (_sender_domain, email_startup_diag
 backend/server.py startup_event wiring, POST /api/auth/request-password-reset.
 """
 import os
+from server_parts import source  # noqa: E402
 import re
 import sys
 import time
@@ -88,7 +89,7 @@ class TestStartupDiagnostics:
         assert "resend_key_set=False" in caplog.text
 
     def test_startup_event_invokes_diagnostics(self):
-        src = open("/app/backend/server.py", encoding="utf-8").read()
+        src = source()
         assert "email_startup_diagnostics()" in src
 
 

@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLanguage } from '@/context/LanguageContext';
 import { useTutorial } from '@/context/TutorialContext';
-import { getUiText, getStepText } from '@/lib/tutorialTranslations';
+import { getUiText, getStepText } from '@/lib/tutorialText';
 import { Button } from '@/components/ui/button';
 import {
   ChevronRight, MapPin, Target, SkipForward,

@@ -22,6 +22,7 @@ Covers:
 - F35 : .github/workflows/security.yml exists and is valid YAML
 """
 import base64
+from server_parts import source  # noqa: E402
 import io
 import os
 import time
@@ -341,7 +342,7 @@ class TestF33ExceptionHandler:
         from dotenv import load_dotenv
         load_dotenv("/app/backend/.env", override=True)
         # Importing server has side effects — only do it here.
-        import server  # noqa: F401
+        from server_parts import server  # noqa: F401
         handlers = server.app.exception_handlers
         assert Exception in handlers or any(
             cls is Exception for cls in handlers.keys()
@@ -585,7 +586,7 @@ class TestF10AtomicWithdraw:
     the real assertion is that we never get TWO 200s that both debit."""
 
     def test_atomic_code_pattern_present(self):
-        src = open("/app/backend/server.py").read()
+        src = source()
         # Endpoint /withdraw
         assert 'balance_ton": {"$gte":' in src, "atomic $gte pattern missing"
         assert "$inc" in src and "balance_ton" in src, "$inc/balance_ton missing"

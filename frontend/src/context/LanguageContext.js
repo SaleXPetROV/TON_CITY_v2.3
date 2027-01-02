@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { setResourceLang } from '@/lib/resourceConfig';
+import { hasLanguage, loadLanguage, storedLanguage, usePacks } from '@/lib/lang';
 
 const LanguageContext = createContext();
 
@@ -9,10 +10,8 @@ const SUPPORTED = ['en', 'ru', 'es', 'zh', 'fr', 'de', 'ja', 'ko', 'id'];
 // so by the time this provider mounts the resolved language is already in
 // localStorage — the first paint is in the correct language.
 function resolveInitialLang(user) {
-  try {
-    const stored = localStorage.getItem('ton_city_lang');
-    if (stored && SUPPORTED.includes(stored)) return stored;
-  } catch {}
+  const stored = storedLanguage();
+  if (stored) return stored;
   if (user?.language && SUPPORTED.includes(user.language)) return user.language;
   // Default is ENGLISH (not the browser/device locale). Geo-adaptation happens
   // in lib/languageBootstrap.js before mount and is already persisted above.
@@ -20,7 +19,15 @@ function resolveInitialLang(user) {
 }
 
 export const LanguageProvider = ({ children, user }) => {
-  const [lang, setLangState] = useState(() => resolveInitialLang(user));
+  const [lang, show] = useState(() => resolveInitialLang(user));
+  usePacks();                       // texts that came late: everything that reads the language is drawn again
+  const askedRef = useRef(lang);
+  // The screen changes its language once the texts are here, so it never shows half of one and half of another.
+  const setLangState = (next) => {
+    askedRef.current = next;
+    if (hasLanguage(next)) show(next);
+    else loadLanguage(next).then(() => { if (askedRef.current === next) show(next); });
+  };
   // Tracks whether we've already adopted the server-side language for this
   // session. After the first adoption, the user's local choice is authoritative
   // and we won't keep overwriting it just because /auth/me returns a stale

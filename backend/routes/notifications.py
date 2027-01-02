@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from typing import Optional
 
 from core.dependencies import get_current_user
+from core.fast_json import ready
 from core.models import User
 from core.helpers import get_user_identifiers as _helper_gui
 
@@ -42,11 +43,11 @@ def create_notifications_router(db):
         notifications = await cursor.to_list(limit)
         unread_count = await db.notifications.count_documents({"user_id": user_id, "read": False})
         total = await db.notifications.count_documents({"user_id": user_id})
-        return {
+        return ready({
             "notifications": notifications,
             "unread_count": unread_count,
             "total": total,
-        }
+        })
 
     @router.get("/notifications/unread_count")
     async def unread_count(current_user: User = Depends(get_current_user)):

@@ -1,3 +1,4 @@
+import { loadIsland } from '@/lib/islandData';
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
@@ -295,7 +296,7 @@ export default function MapPage({ user }) {
     try {
       const [citiesRes, islandRes] = await Promise.all([
         fetch(`${BACKEND_URL}/api/cities`).then(r => r.json()).catch(() => ({ cities: [] })),
-        fetch(`${BACKEND_URL}/api/island`).then(r => r.json()).catch(() => null),
+        loadIsland().then(({ head, lots }) => ({ ...head, cells: [...lots.values()] })).catch(() => null),
       ]);
       setCities(citiesRes.cities || []);
       setTonIslandData(islandRes);

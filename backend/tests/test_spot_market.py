@@ -219,7 +219,7 @@ def test_with_every_buy_place_taken_short_money_and_own_lots():
 @pytest.fixture(autouse=True)
 def _server_wiring_comes_back():
     """`_setup` puts fakes into the module: the next tests (here and in other files) need the server's own functions."""
-    import server                                                                                # noqa: F401
+    from server_parts import server                                                                                # noqa: F401
     db, wired = sm._db, dict(sm._D)
     yield
     sm._db = db
@@ -334,7 +334,7 @@ def test_real_rules_a_free_place_works_as_before(real):
 
 def test_the_place_rule_cannot_be_skipped_from_a_request():
     import inspect
-    import server
+    from server_parts import server
     assert "instant" not in inspect.signature(server.list_resource_for_sale).parameters
 
 

@@ -11,7 +11,9 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
 
+from core import signed_in
 from core.dependencies import get_current_user
+from core.fast_json import ready
 from frozen_tenders import effective_frozen_city
 from core.models import User
 from core.helpers import (
@@ -432,7 +434,7 @@ def create_auth_wallet_router(db):
         import time as _t
         _t0 = _t.monotonic()
         try:
-            return await _build_me_response(current_user)
+            return ready(await _build_me_response(current_user))
         except HTTPException:
             raise
         except Exception as e:
@@ -455,7 +457,8 @@ def create_auth_wallet_router(db):
         import time as _t
         _t0 = _t.monotonic()
         # Ищем пользователя по id (индекс, есть у каждого аккаунта); старые поля — только запасной путь
-        user_doc = await db.users.find_one({"id": current_user.id}) if getattr(current_user, "id", None) else None
+        user_doc = signed_in.take(db, current_user.id) or (
+            await db.users.find_one({"id": current_user.id}) if getattr(current_user, "id", None) else None)
         if not user_doc and current_user.wallet_address:
             user_doc = await db.users.find_one({"wallet_address": current_user.wallet_address})
         if not user_doc and current_user.email:
@@ -474,7 +477,7 @@ def create_auth_wallet_router(db):
         # каждом пути регистрации.
         try:
             from core.welcome import ensure_welcome_bonus, WELCOME_BONUS_TON
-            if user_doc.get("id") and await ensure_welcome_bonus(db, {"id": user_doc["id"]}):
+            if user_doc.get("id") and not user_doc.get("welcome_bonus_granted") and await ensure_welcome_bonus(db, {"id": user_doc["id"]}):
                 user_doc["bonus_balance"] = float(user_doc.get("bonus_balance") or 0) + WELCOME_BONUS_TON
         except Exception:
             pass

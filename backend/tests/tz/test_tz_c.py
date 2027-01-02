@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import jwt
+from core.db_indexes import ensure_tick
 import pytest
 from fastapi import FastAPI, HTTPException
 
@@ -61,7 +62,7 @@ def lot(key="L", seller="s", amount=10, price=0.003, resource="energy", business
 
 async def market_env(db, monkeypatch, buyers=None, *, seller_level=1):
     """Сервер на тестовой базе; продавец `s` (бизнес L1) и покупатели {id: (real, bonus)}."""
-    import server
+    from server_parts import server
     import core.sale_notify
     await db.operation_receipts.create_index([("actor", 1), ("created_at", -1)])
     monkeypatch.setattr(server, "db", db)
@@ -129,7 +130,7 @@ async def _hammer(app, method, path, n):
 @pytest.mark.tz("C1")
 def test_c1_legacy_income_urls_410_and_change_nothing_under_100_parallel(monkeypatch):
     async def run(db):
-        import server
+        from server_parts import server
         monkeypatch.setattr(server, "db", db)
         await _seed_player(db)
         before = await snapshot(db)
@@ -153,7 +154,7 @@ def test_c1_no_income_collector_and_no_client_links():
     for pattern in (r"collect-all", r"income/collect", r"income/pending", r"businesses/collect",
                     r"/business/\$\{[^}]+\}/collect", r"economy/trade"):
         assert not re.search(pattern, client), pattern
-    import server
+    from server_parts import server
     paths = server.app.openapi()["paths"]
     # /api/demo/* — песочница (demo_profiles), не трогает реальные балансы
     assert not any(("collect-all" in p or "income/" in p or p.endswith("/collect") and "business" in p)
@@ -166,12 +167,12 @@ def test_c2_legacy_resource_collect_410_then_tick_gives_exactly_one_interval(mon
     from core import production_batch as batch
 
     async def run(db):
-        import server
+        from server_parts import server
         monkeypatch.setattr(server, "db", db)
         monkeypatch.setattr(bt, "TELEGRAM_ENABLED", False)
         monkeypatch.setattr(bt, "_get_shared_db", lambda: db)
         monkeypatch.setattr(batch.smart_notify, "send_bg", lambda *a, **k: None)
-        await bt._ensure_economic_tick_indexes(db)
+        await ensure_tick(db)
         await db.users.insert_one({"id": "player", "wallet_address": "wallet", "xp": 40, "level": 2,
                                    "balance_ton": 1.0, "bonus_balance": 0.0, "resources": {"biomass": 30}})
         await db.businesses.insert_one(_biz("a", owner="player", xp=5))
@@ -194,7 +195,7 @@ def test_c2_legacy_resource_collect_410_then_tick_gives_exactly_one_interval(mon
 @pytest.mark.tz("C6")
 def test_c6_economy_trade_410_and_no_effect_under_100_parallel(monkeypatch):
     async def run(db):
-        import server
+        from server_parts import server
         monkeypatch.setattr(server, "db", db)
         await _seed_player(db)
         await db.market_listings.insert_one(lot(seller="other"))
@@ -247,7 +248,7 @@ async def _tick_env(db, monkeypatch):
     monkeypatch.setattr(bt, "TELEGRAM_ENABLED", False)
     monkeypatch.setattr(bt, "_get_shared_db", lambda: db)
     monkeypatch.setattr(batch.smart_notify, "send_bg", lambda *a, **k: None)
-    await bt._ensure_economic_tick_indexes(db)
+    await ensure_tick(db)
     return bt
 
 

@@ -33,6 +33,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from core import bus
+
 logger = logging.getLogger(__name__)
 
 API = os.environ.get("GITBOOK_API_URL", "https://api.gitbook.com/v1").rstrip("/")
@@ -87,7 +89,8 @@ async def _request(method: str, path: str, *, params: Optional[Dict[str, Any]] =
     if not configured():
         raise GitBookError("GITBOOK_API_TOKEN не задан")
     import httpx
-    async with httpx.AsyncClient(timeout=timeout) as cl:
+    from core.overload import outside
+    async with outside(), httpx.AsyncClient(timeout=timeout) as cl:
         r = await cl.request(method, API + path, params=params, json=body,
                              headers={"Authorization": f"Bearer {token()}", "Accept": "application/json"})
     if r.status_code >= 400:
@@ -718,6 +721,7 @@ async def _sync(db, force: bool) -> Dict[str, Any]:
                            "seconds": round(time.time() - t0, 1)})
     W.set_gitbook_sections(out_secs)
     W._CACHE["at"] = 0
+    bus.publish("wiki.synced", None)
     logger.info(f"gitbook wiki sync: {stats}")
     return {"ok": True, **stats}
 
@@ -738,6 +742,17 @@ async def load(db) -> None:
             W.set_gitbook_sections(st["sections"])
     except Exception as e:  # noqa: BLE001
         logger.debug(f"gitbook load: {e}")
+
+
+async def _told(_) -> None:
+    """Another process has synced (the background-jobs one does it by schedule): show the same here."""
+    import routes.wiki as W
+    from core.database import db
+    await load(db)
+    W._CACHE["at"] = 0
+
+
+bus.subscribe("wiki.synced", _told)
 
 
 async def status(db) -> Dict[str, Any]:
@@ -818,6 +833,7 @@ async def _stream(path: str, body: Dict[str, Any], deadline: float = 35.0) -> Li
         raise GitBookError("GITBOOK_API_TOKEN не задан")
     import asyncio
     import httpx
+    from core.overload import outside
     events: List[Dict[str, Any]] = []
 
     def take(block: str) -> None:
@@ -829,7 +845,7 @@ async def _stream(path: str, body: Dict[str, Any], deadline: float = 35.0) -> Li
                 pass
 
     async def read() -> None:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(deadline, connect=10.0)) as cl:
+        async with outside(), httpx.AsyncClient(timeout=httpx.Timeout(deadline, connect=10.0)) as cl:
             async with cl.stream("POST", API + path, params={"format": "markdown"}, json=body,
                                  headers={"Authorization": f"Bearer {token()}", "Accept": "text/event-stream"}) as r:
                 if r.status_code >= 400:

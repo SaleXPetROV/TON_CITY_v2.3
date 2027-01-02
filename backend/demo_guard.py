@@ -11,8 +11,9 @@ Demo actions have their OWN isolated endpoints under `/api/demo/*` which are
 always allowed. Read-only requests (GET/HEAD) are never blocked.
 """
 import logging
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
+
+from core.asgi import Guard, WRITES, header
 
 logger = logging.getLogger(__name__)
 
@@ -53,29 +54,14 @@ def _is_blocked(path: str) -> bool:
     return False
 
 
-class DemoGuardMiddleware(BaseHTTPMiddleware):
+class DemoGuardMiddleware(Guard):
+    def applies(self, scope):
+        path = scope["path"]
+        return (scope["method"].upper() in WRITES and path.startswith("/api/") and not path.startswith("/api/demo/")
+                and (header(scope, b"x-game-mode") or "").lower() == "demo" and _is_blocked(path))
+
     async def dispatch(self, request, call_next):
-        try:
-            path = request.url.path
-            method = request.method.upper()
-            if (
-                method in ("POST", "PUT", "PATCH", "DELETE")
-                and path.startswith("/api/")
-                and not path.startswith("/api/demo/")
-            ):
-                mode = (
-                    request.headers.get("x-game-mode")
-                    or request.headers.get("X-Game-Mode")
-                    or ""
-                ).lower()
-                if mode == "demo" and _is_blocked(path):
-                    return JSONResponse(
-                        status_code=403,
-                        content={
-                            "detail": "demo_mode_blocked",
-                            "message": "This action is not available in demo mode.",
-                        },
-                    )
-        except Exception as e:  # never break the request pipeline
-            logger.debug(f"[demo_guard] error: {e}")
-        return await call_next(request)
+        return JSONResponse(status_code=403, content={
+            "detail": "demo_mode_blocked",
+            "message": "This action is not available in demo mode.",
+        })

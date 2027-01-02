@@ -674,7 +674,7 @@ async def run_pool_live(db, manager, tick: float = 2.0) -> None:
             p = pool_ton(s)
             if last.get(s["id"]) != p:
                 if s["id"] in last:
-                    await manager.broadcast({"type": "season_pool", "season_id": s["id"], "pool_ton": p})
+                    await manager.broadcast_here({"type": "season_pool", "season_id": s["id"], "pool_ton": p})
                 last[s["id"]] = p
         except asyncio.CancelledError:
             raise

@@ -25,11 +25,11 @@ async def resource_sale_tax_rate(db, resource: str, *, session=None) -> float:
 
 
 async def seller_fee_rate(db, seller_id: str, base_rate: float) -> float:
-    """`base_rate` after the seller's buffs, as on the market (server._settle_market_purchase):
+    """`base_rate` after the seller's buffs, as on the market (api.marketplace._settle_market_purchase):
     Оффшорная зона and other `trade_tax_reduction` buffs take percentage points off, then
     Лицензия оптовика (`trade_fee_multiplier`) multiplies what is left."""
-    import server
-    buffs = await server.get_user_active_buffs_all(seller_id, _db=db)
-    reduction = server._buff_value_for(buffs, "trade_tax_reduction", 0.0)
-    mult = server._buff_value_for(buffs, "trade_fee_multiplier", 1.0)
+    from api import my_businesses
+    buffs = await my_businesses.get_user_active_buffs_all(seller_id, _db=db)
+    reduction = my_businesses._buff_value_for(buffs, "trade_tax_reduction", 0.0)
+    mult = my_businesses._buff_value_for(buffs, "trade_fee_multiplier", 1.0)
     return min(1.0, max(0.0, base_rate - reduction) * mult)

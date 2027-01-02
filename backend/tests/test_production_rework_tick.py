@@ -6,6 +6,7 @@ from statistics import median
 import time
 from uuid import uuid4
 
+from core.db_indexes import ensure_tick
 import pytest
 import mongomock_motor
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -43,7 +44,7 @@ def setup(monkeypatch, fn, *, real=False):
         try:
             if real:
                 assert (await client.admin.command("hello")).get("setName")
-            await bt._ensure_economic_tick_indexes(db)
+            await ensure_tick(db)
             await fn(db)
         finally:
             await client.drop_database(db.name)
@@ -237,7 +238,7 @@ def test_free_business_cannot_offer_a_supply_contract(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from fastapi import FastAPI
-    import server
+    from server_parts import server
 
     async def go(db):
         await db.businesses.insert_many([business("z", level=0, is_zero_business=True), business("b", owner="v")])

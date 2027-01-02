@@ -34,7 +34,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI
-from motor.motor_asyncio import AsyncIOMotorClient
 
 from telegram_bot import init_telegram_bot, get_telegram_bot
 
@@ -47,30 +46,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger("bot_webhook_server")
 
-# Dedicated MongoDB pool for the bot process.
-mongo_url = os.environ["MONGO_URL"]
-db_name = os.environ["DB_NAME"]
-client = AsyncIOMotorClient(
-    mongo_url,
-    maxPoolSize=100,
-    minPoolSize=10,
-    maxIdleTimeMS=60000,
-    waitQueueTimeoutMS=10000,
-    serverSelectionTimeoutMS=10000,
-    connectTimeoutMS=10000,
-    retryWrites=True,
-)
-db = client[db_name]
+from core.database import client, db  # noqa: E402  (after .env is loaded; one pool per process)
 
 
 async def _load_token_from_db() -> None:
     """Mirror the stored bot token into os.environ so send_message is fast."""
     try:
-        settings = await db.game_settings.find_one({"type": "telegram_settings"}, {"_id": 0})
-        token = (settings or {}).get("bot_token")
-        if not token:
-            alt = await db.admin_settings.find_one({"type": "telegram_bot"}, {"_id": 0})
-            token = (alt or {}).get("bot_token")
+        from core.bot_token import saved
+        token = await saved(db)
         if token:
             os.environ["TELEGRAM_BOT_TOKEN"] = token
             logger.info("✅ Bot token loaded from DB")
@@ -107,7 +90,7 @@ async def lifespan(app: FastAPI):
         logger.warning(f"support_handler init failed: {e}")
     logger.info("🤖 Independent bot webhook server started.")
     yield
-    client.close()
+    await client.close()
     logger.info("👋 Bot webhook server stopped.")
 
 

@@ -16,8 +16,8 @@ Solution
 Only the worker that holds a MongoDB lock document with `_id="scheduler_leader"`
 is allowed to run the scheduler. Other workers idle.
 
-The lock is renewed every 30 seconds; if the leader worker dies, the TTL index
-expires the document after 90 seconds and the next worker that polls becomes the
+The lock is renewed every 10 seconds; if the leader process dies, the lock expires
+after 45 seconds and the next process that polls becomes the
 new leader. So we trade a few seconds of background-task downtime on crash for a
 guarantee that exactly ONE worker runs each tick.
 
@@ -25,7 +25,7 @@ Public API
 ----------
 * `start_leader_loop(start_cb, stop_cb)` — call once at app startup.
   • Tries to grab the lock immediately. If we win, calls `start_cb()`.
-  • Spawns a background task that re-grabs the lock every 30 s.
+  • Spawns a background task that re-grabs the lock every 10 s.
   • If we LOSE the lock (e.g. clock skew), `stop_cb()` is invoked.
 * `is_leader()` — boolean, exposed for health endpoints.
 """
@@ -45,9 +45,9 @@ logger = logging.getLogger(__name__)
 # different PIDs, so this is unique per worker.
 _INSTANCE_ID = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
 
-# How often to renew / poll the lock. The TTL document expiry is 3×.
-RENEW_SECONDS = 30
-LOCK_TTL_SECONDS = 90
+# How often to renew / poll the lock. The lock expires after LOCK_TTL_SECONDS.
+RENEW_SECONDS = 10
+LOCK_TTL_SECONDS = 45
 
 _db = None
 _is_leader = False

@@ -83,7 +83,7 @@ def test_user_notification_has_newlines_and_payload(user_token):
     # For promo_announcement the body is client-rendered from i18n_key
     # (translations file contains real \n). Verify translations file has \n
     # in promoBroadcastBody entries so sanitizeHtml can convert them to <br>.
-    with open('/app/frontend/src/lib/translationsExtra.js', 'r', encoding='utf-8') as f:
+    with open('/app/frontend/src/lib/translationsExtraTexts.js', 'r', encoding='utf-8') as f:
         tr = f.read()
     import re
     matches = re.findall(r"promoBroadcastBody:\s*'([^']*)'", tr)

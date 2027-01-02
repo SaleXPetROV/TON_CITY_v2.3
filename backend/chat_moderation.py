@@ -2,13 +2,15 @@
 
 No external API (per user's choice): a word/phrase blocklist covering profanity
 and the most common crypto-scam / phishing lures, plus a simple auto-mute after
-repeated violations. Everything is in-memory and self-contained so it deploys via
-git with zero server/config changes.
+repeated violations. Self-contained, so it deploys via git with zero server/config
+changes.
 """
 import re
 import time
 import os
 from collections import defaultdict
+
+from core import bus
 
 # --- Blocklist -------------------------------------------------------------
 # Phrases are matched case-insensitively; word-boundary where it makes sense.
@@ -29,7 +31,7 @@ _PROFANITY = [
 _SCAM_RE = re.compile("|".join(_SCAM_PATTERNS), re.IGNORECASE)
 _PROFANITY_RE = re.compile("|".join(_PROFANITY), re.IGNORECASE)
 
-# --- Auto-mute state (in-memory) ------------------------------------------
+# --- Auto-mute state (every process counts the violations of all) ------------------------------------------
 _MUTE_THRESHOLD = int(os.environ.get("CHAT_MUTE_THRESHOLD", "5"))      # violations
 _MUTE_WINDOW = int(os.environ.get("CHAT_MUTE_WINDOW_SEC", "300"))       # count window
 _MUTE_DURATION = int(os.environ.get("CHAT_MUTE_DURATION_SEC", "600"))   # mute length
@@ -51,6 +53,12 @@ def _record_violation(user_id: str) -> bool:
     if not user_id:
         return False
     now = time.time()
+    bus.publish("chat.violation", [user_id, now])      # the next message may come to another process
+    return _count([user_id, now])
+
+
+def _count(item) -> bool:
+    user_id, now = item
     hits = [t for t in _violations[user_id] if now - t < _MUTE_WINDOW]
     hits.append(now)
     _violations[user_id] = hits
@@ -90,3 +98,6 @@ def moderate_message(content: str, user_id: str = "") -> dict:
                     "muted_for": _MUTE_DURATION}
         return {"allowed": True, "content": masked, "reason": "", "muted_for": 0}
     return {"allowed": True, "content": text, "reason": "", "muted_for": 0}
+
+
+bus.subscribe("chat.violation", _count)

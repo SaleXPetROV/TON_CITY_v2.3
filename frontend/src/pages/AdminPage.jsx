@@ -1798,7 +1798,7 @@ export default function AdminPage({ user }) {
 
         {/* Tabs */}
         <Tabs value={adminTab} onValueChange={setAdminTab} className="space-y-6">
-          <TabsList className="glass-panel border-grid-border flex-wrap">
+          <TabsList className="glass-panel border-grid-border h-auto flex-wrap">
             <TabsTrigger value="revenue" className="data-[state=active]:bg-cyber-cyan/10 data-[state=active]:text-cyber-cyan">
               <DollarSign className="w-4 h-4 mr-2" />
               Доходы

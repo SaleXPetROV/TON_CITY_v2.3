@@ -122,7 +122,7 @@ async def reconcile_plots(db) -> Dict[str, Any]:
     cache: Dict = {}
     by_slot: Dict[int, List[Dict]] = {}
     async for b in db.businesses.find({**OWNED_BIZ, "city_slot_id": {"$exists": True}},
-                                      {"_id": 0, "id": 1, "owner": 1, "city_slot_id": 1, "built_at": 1, "created_at": 1}):
+                                      {"_id": 0, "id": 1, "owner": 1, "rental_owner": 1, "city_slot_id": 1, "built_at": 1, "created_at": 1}):
         by_slot.setdefault(int(b["city_slot_id"]), []).append(b)
     freed = owned = created = 0
     conflicts = []
@@ -142,11 +142,16 @@ async def reconcile_plots(db) -> Dict[str, Any]:
         if len(bl) > 1:
             conflicts.append({"slot_id": sid, "businesses": [b["id"] for b in bl]})
         keep = bl[0]
-        u = await _user_of(db, keep["owner"], cache)
+        # a rented-out business names the renter as its owner; the lot stays with the one who rents it out
+        u = await _user_of(db, keep.get("rental_owner") or keep["owner"], cache)
         if not u:
             continue
         pid = f"{PREFIX}{sid}"
-        p = await db.plots.find_one({"id": pid}, {"_id": 0, "owner": 1, "business_id": 1})
+        fields = {"_id": 0, "id": 1, "owner": 1, "business_id": 1}
+        # a lot bought where no free record was kept has an id of its own: that record is the lot, no second one
+        p = (await db.plots.find_one({"island_id": ISLAND_ID, "x": s["x"], "y": s["y"], "archived": {"$ne": True},
+                                      "owner": {"$type": "string"}}, fields)
+             or await db.plots.find_one({"id": pid}, fields))
         if p is None:
             await db.plots.insert_one({"id": pid, "island_id": ISLAND_ID, "city_slot_id": sid, "slot_id": sid, "district": s["district"],
                                        "size": s["size"], "x": s["x"], "y": s["y"], "w": s["w"], "h": s["h"], "business_type": s["business_type"],
@@ -155,11 +160,11 @@ async def reconcile_plots(db) -> Dict[str, Any]:
                                        "purchased_at": keep.get("built_at") or keep.get("created_at") or _now()})
             created += 1
         elif p.get("owner") != u["id"] or p.get("business_id") != keep["id"]:
-            await db.plots.update_one({"id": pid}, {"$set": {"owner": u["id"], "owner_username": u.get("username"),
+            await db.plots.update_one({"id": p["id"]}, {"$set": {"owner": u["id"], "owner_username": u.get("username"),
                                                             "owner_avatar": u.get("avatar"), "business_id": keep["id"]}})
             owned += 1
         # the lot's free twin (an extra record without owner) never stays next to it
-        await db.plots.delete_many({"island_id": ISLAND_ID, "x": s["x"], "y": s["y"], "owner": None, "id": {"$ne": pid}})
+        await db.plots.delete_many({"island_id": ISLAND_ID, "x": s["x"], "y": s["y"], "owner": None, "id": {"$ne": (p or {}).get("id", pid)}})
     return {"plots_given_back": owned, "plots_created": created, "plots_freed": freed, "conflicts": conflicts}
 
 

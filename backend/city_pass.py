@@ -34,6 +34,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from core.seen import Seen
+
 import boosters
 
 logger = logging.getLogger(__name__)
@@ -284,8 +286,12 @@ async def save_config(db, patch: Dict[str, Any]) -> Dict[str, Any]:
 _idx = False
 
 
-async def _progress(db, uid: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
-    """Season progress; a Founder Pass investor with the «City Pass Premium» perk gets premium for free."""
+_storage_synced = Seen(50_000, ttl=60.0)
+
+
+async def _progress(db, uid: str, cfg: Dict[str, Any], opening: bool = True) -> Dict[str, Any]:
+    """Season progress; a Founder Pass investor with the «City Pass Premium» perk gets premium for free.
+    `opening=False` (XP of a game action): the warehouse perk is compared at most once a minute per player."""
     p = await _progress_raw(db, uid, cfg)
     try:
         import founder_pass as _fp
@@ -304,7 +310,10 @@ async def _progress(db, uid: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
     except Exception as e:
         logger.debug(f"city pass founder premium: {e}")
     try:
-        await _sync_storage(db, uid, cfg, bool(p.get("premium")))
+        key = (db.name, uid, cfg["season_id"], bool(p.get("premium")))
+        if opening or key not in _storage_synced:
+            await _sync_storage(db, uid, cfg, bool(p.get("premium")))
+            _storage_synced.add(key)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"city pass premium warehouse: {e}")
     return p
@@ -386,7 +395,7 @@ async def add_xp(db, uid: str, action: str, count: int = 1, ton: float = 0.0) ->
     now = _now()
     if not cfg["enabled"] or not (start <= now < end):
         return 0
-    p = await _progress(db, uid, cfg)
+    p = await _progress(db, uid, cfg, opening=False)
     day = _day()
     d = (p.get("daily") or {}).get(day, {})
     if action in ("onboarding", "quest", "arcade"):

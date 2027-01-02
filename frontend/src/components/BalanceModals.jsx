@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,6 +9,7 @@ import { Badge } from '@/components/ui/badge';
 import { ArrowDownToLine, ArrowUpFromLine, AlertCircle, Info, Clock, Zap, Building2, Lock, Wallet, MessageCircle, Copy, Check } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTonConnectUI, useTonWallet } from '@/lib/tonconnect-lazy';
+import { armProofConnect, hasProof, proofFields } from '@/lib/walletProof';
 import axios from 'axios';
 import { toUserFriendlyAddress, normalizeAddressForTonConnect, isSameTonAddress } from '@/lib/tonAddress';
 import { useLanguage } from '@/context/LanguageContext';
@@ -52,7 +52,6 @@ function GramIsTonNote({ language, testid }) {
 }
 
 export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, updateBalance }) {
-  const navigate = useNavigate();
   const [tonConnectUI] = useTonConnectUI();
   const wallet = useTonWallet();
   const { language } = useLanguage();
@@ -67,6 +66,10 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
   const [promoCode, setPromoCode] = useState('');
   const [isActivatingPromo, setIsActivatingPromo] = useState(false);
   const [userLinkedWallet, setUserLinkedWallet] = useState(null);
+  // A payment is credited by the sender's wallet, so nothing may be sent before the wallet is linked to the account.
+  const [linkChecked, setLinkChecked] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const linkInFlight = React.useRef(false);
   const [walletMismatch, setWalletMismatch] = useState(false);
   const [copiedField, setCopiedField] = useState(null);
 
@@ -85,8 +88,11 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
   
   // Load user's linked wallet address
   useEffect(() => {
+    let closed = false;
+    let timer = null;
     if (isOpen) {
-      const loadUserWallet = async () => {
+      // without an answer the buttons stay off, so a failed request (weak connection, busy server) is repeated
+      const loadUserWallet = async (pause = 2000) => {
         try {
           const token = localStorage.getItem('token');
           const res = await fetch(`${API}/auth/me`, {
@@ -94,12 +100,19 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
           });
           if (res.ok) {
             const data = await res.json();
-            setUserLinkedWallet(data.wallet_address);
+            if (closed) return;
+            setUserLinkedWallet(data.wallet_address || null);
+            setLinkChecked(true);
+            return;
           }
+          if (res.status === 401) return;              // signed out: repeating will not help
         } catch (e) { console.error('Failed to load user wallet:', e); }
+        if (!closed) timer = setTimeout(() => loadUserWallet(Math.min(pause * 2, 15000)), pause);
       };
+      setLinkChecked(false);
       loadUserWallet();
     }
+    return () => { closed = true; clearTimeout(timer); };
   }, [isOpen]);
   
   // Check wallet match when wallet changes
@@ -146,6 +159,38 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
     prevWalletRef.current = wallet;
   }, [wallet, userLinkedWallet, t]);
 
+  // The wallet connected with a signature and the account has none yet → link it right here.
+  useEffect(() => {
+    if (!isOpen || !linkChecked || userLinkedWallet || !hasProof(wallet) || linkInFlight.current) return;
+    linkInFlight.current = true;
+    setLinking(true);
+    (async () => {
+      try {
+        const res = await fetch(`${API}/auth/link-wallet`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token')}` },
+          body: JSON.stringify({ wallet_address: wallet.account.address, ...proofFields(wallet) }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          try { await tonConnectUI.disconnect(); } catch (_) { /* noop */ }
+          throw new Error(data.detail === 'wallet_already_linked' ? t('walletBusy') : (data.detail || t('walletConnectionError')));
+        }
+        setUserLinkedWallet(data.wallet_address || wallet.account.address);
+        toast.success(t('toastWalletLinked'));
+      } catch (e) { toast.error(e.message); }
+      finally { linkInFlight.current = false; setLinking(false); }
+    })();
+  }, [isOpen, linkChecked, userLinkedWallet, wallet, tonConnectUI, t]);
+
+  const handleLinkWallet = async () => {
+    try {
+      // linking needs a connection opened with a fresh ton_proof
+      if (!(await armProofConnect(tonConnectUI))) throw new Error('no_proof_payload');
+      await tonConnectUI.openModal();
+    } catch (_) { toast.error(t('walletConnectionError')); }
+  };
+
   const handleConnectWallet = async () => {
     try {
       // Проверяем, не подключен ли уже кошелёк
@@ -190,6 +235,11 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
       return;
     }
     
+    if (!userLinkedWallet) {
+      handleLinkWallet();
+      return;
+    }
+
     // Проверяем соответствие адреса кошелька
     if (walletMismatch) {
       toast.error(t('walletMismatchError'));
@@ -380,7 +430,7 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
               Состояние БД с TonConnect-сессией синхронизируется через
               useUnlinkOnTonConnectDisconnect (см. App.js). */}
 
-          {!wallet && (
+          {(!wallet || (linkChecked && !userLinkedWallet)) && (
             <Alert className="bg-yellow-500/10 border-yellow-500/30">
               <AlertCircle className="h-4 w-4 text-yellow-400" />
               <AlertDescription className="text-sm text-yellow-300">
@@ -410,19 +460,11 @@ export function DepositModal({ isOpen, onClose, onSuccess, receiverAddress, upda
             >
               {t('cancel')}
             </Button>
-            {!wallet ? (
+            {!wallet || !userLinkedWallet ? (
               <Button
-                onClick={() => {
-                  if (userLinkedWallet) {
-                    // Wallet is already linked in the DB (e.g. linked on phone) —
-                    // the user only needs to CONNECT it in this browser session
-                    // to send TON, not link a new one. Open TonConnect directly.
-                    handleConnectWallet();
-                  } else {
-                    onClose();
-                    navigate('/settings?tab=wallet');
-                  }
-                }}
+                // linked earlier (e.g. on the phone) → only connect; not linked → connect with a signature and link
+                onClick={userLinkedWallet ? handleConnectWallet : handleLinkWallet}
+                disabled={!linkChecked || linking}
                 className="flex-1 bg-blue-600 hover:bg-blue-700"
                 data-testid="link-wallet-btn"
               >

@@ -4,6 +4,8 @@ Backend tests for iteration:
 2. Resource sale proceeds route to REAL balance_ton (code-level check + smoke)
 """
 import os
+import io  # noqa: E402
+from server_parts import source  # noqa: E402
 import time
 import uuid
 import asyncio
@@ -160,7 +162,7 @@ class TestPartnerQuestVisibility:
 class TestResourceSaleRouting:
     """Static code check that resource-sale proceeds go to balance_ton, not bonus_balance."""
     def test_market_buy_credits_balance_ton(self):
-        with open("/app/backend/server.py", "r") as f:
+        with io.StringIO(source()) as f:
             src = f.read()
         # market/buy handler
         i = src.index("@api_router.post(\"/market/buy\")")
@@ -174,7 +176,7 @@ class TestResourceSaleRouting:
             "market/buy still references is_active_investor for seller crediting"
 
     def test_admin_buyout_credits_balance_ton(self):
-        with open("/app/backend/server.py", "r") as f:
+        with io.StringIO(source()) as f:
             src = f.read()
         i = src.index("Credit the seller (post-tax proceeds)")
         chunk = src[i:i + 800]

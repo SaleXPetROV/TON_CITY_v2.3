@@ -159,7 +159,7 @@ def test_free_business_taken_another_way_takes_the_earned_bonus_once(monkeypatch
 
 
 def _business_sale_world(monkeypatch):
-    import server
+    from server_parts import server
     import core.sale_notify
     from unittest.mock import Mock
     monkeypatch.setattr(server.quest_engine, "fire_sale", Mock())
@@ -213,7 +213,7 @@ def test_business_sale_pays_the_seller_in_the_buyers_asset(monkeypatch, real, bo
 
 def test_warehouse_value_basis_follows_the_business_level_not_the_payout_asset(monkeypatch):
     """The City pays everyone bonus, but a level 1+ player's warehouse is still valued at the City buy price."""
-    import server
+    from server_parts import server
     from types import SimpleNamespace
 
     async def go(db):
@@ -231,7 +231,7 @@ def test_warehouse_value_basis_follows_the_business_level_not_the_payout_asset(m
     (1, 0.9, 0.0, 0.0),        # level 1+: paid in the buyer's asset (real)
 ])
 def test_bare_land_sale_follows_the_seller_rule(monkeypatch, seller_level, seller_real, seller_bonus, to_treasury):
-    import server
+    from server_parts import server
     import core.sale_notify
     from types import SimpleNamespace
     from unittest.mock import Mock

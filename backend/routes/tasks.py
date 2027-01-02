@@ -23,13 +23,15 @@ from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 
+from core.overload import outside
+
 logger = logging.getLogger(__name__)
 
 
 async def _fetch_tiktok_stats(url: str) -> dict:
     """Fetch TikTok video stats (views/likes) via the free tikwm.com API (no key)."""
     try:
-        async with httpx.AsyncClient(timeout=25, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as client:
+        async with outside(), httpx.AsyncClient(timeout=25, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True) as client:
             r = await client.get("https://www.tikwm.com/api/", params={"url": url, "hd": 0})
             j = r.json()
         if not isinstance(j, dict) or j.get("code") != 0:
@@ -1075,7 +1077,7 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         params = dict(parse_qsl(parts.query, keep_blank_values=True))
         params.update(payload)
         url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", parts.fragment))
-        async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
+        async with outside(), httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
             if method == "POST":
                 resp = await client.post(url, json=payload, params=params)
             else:
@@ -1924,7 +1926,7 @@ def create_tasks_router(db, get_current_user, get_admin_user):
         params.update(payload)
         clean_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", parts.fragment))
         try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
+            async with outside(), httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
                 if method == "POST":
                     resp = await client.post(clean_url, json=payload, params=params)
                 else:

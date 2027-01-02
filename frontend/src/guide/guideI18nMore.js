@@ -1,4 +1,4 @@
-/* Guide texts — es, fr, de, zh, ja, ko, id (ru and en are in guideI18n.js; same keys). */
+/* Guide texts — es, fr, de, zh, ja, ko, id (ru and en are in guideTexts.js; same keys). */
 
 const EFF = (a) => ({ production_multiplier: a[0], repair_cost_multiplier: a[1], trade_fee_multiplier: a[2], crit_chance_bonus: a[3], wear_reduction: a[4], consumption_multiplier: a[5], withdrawal_fee_multiplier: a[6] });
 

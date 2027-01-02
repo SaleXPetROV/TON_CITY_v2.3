@@ -7,15 +7,15 @@
 
 ## Разделы
 
-- [🚀 Начало](start/README.md) (6)
+- [🚀 Начало](start/README.md) (7)
 - [🗺 Земля](land/README.md) (5)
 - [🏭 Бизнес](business/README.md) (11)
 - [📦 Склад](warehouse/README.md) (6)
 - [⚖️ Торговля](trade/README.md) (8)
 - [💰 Деньги](money/README.md) (6)
 - [🎁 Награды](rewards/README.md) (6)
-- [⚡ События](events/README.md) (1)
+- [⚡ События](events/README.md) (2)
 - [💬 Сообщество](community/README.md) (5)
 - [📜 Правила и помощь](rules/README.md) (6)
 
-Всего статей: 60. Не нашли ответ — напишите в поддержку из игры.
+Всего статей: 62. Не нашли ответ — напишите в поддержку из игры.

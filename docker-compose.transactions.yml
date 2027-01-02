@@ -34,6 +34,13 @@ services:
       mongo-primary:
         condition: service_completed_successfully
 
+  jobs:
+    environment:
+      MONGO_URL: mongodb://${MONGO_APP_USER:-gramcity}:${MONGO_APP_PASSWORD}@mongo:27017/${DB_NAME:-ton_city}?authSource=${DB_NAME:-ton_city}&replicaSet=gramRs
+    depends_on:
+      mongo-primary:
+        condition: service_completed_successfully
+
 volumes:
   mongo_rs_key: {}
 

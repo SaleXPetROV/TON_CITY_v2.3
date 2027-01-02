@@ -19,8 +19,8 @@
  *       i18n/auto-translations.cache.json  — every translation ever made + its
  *                                            source text (re-used, retranslated
  *                                            only when the source changes)
- *       src/lib/translationsAuto.json      — what the app loads at runtime
- *                                            (src/lib/i18nAuto.js fills the gaps)
+ *       src/lib/translationsAuto.json      — the build puts it into the gaps
+ *                                            (src/lib/lang/source.js)
  *       i18n/auto-translations.report.json — counts + strings that failed
  *
  * Hand-written translations always win: the runtime only fills EMPTY slots.
@@ -39,9 +39,9 @@ const LANGS = ['en', 'ru', 'es', 'zh', 'fr', 'de', 'ja', 'ko', 'id'];
 
 // name -> [module path relative to src, export name]
 const DICTS = {
-  translations: ['lib/translations.js', 'translations'],
+  translations: ['lib/translationsBase.js', 'translations'],
   pageTranslations: ['lib/translationsPages.js', 'pageTranslations'],
-  translationsExtra: ['lib/translationsExtra.js', 'translationsExtra'],
+  translationsExtra: ['lib/translationsExtraTexts.js', 'translationsExtra'],
   resourceI18n: ['lib/translationsExtra.js', 'resourceI18n'],
   businessI18n: ['lib/translationsExtra.js', 'businessI18n'],
   buffI18n: ['lib/translationsExtra.js', 'buffI18n'],
@@ -50,8 +50,8 @@ const DICTS = {
   RESOURCE_NAMES: ['lib/resourceConfig.js', 'RESOURCE_NAMES'],
   TUTORIAL_UI: ['lib/tutorialTranslations.js', 'TUTORIAL_UI'],
   TUTORIAL_STEP_TEXTS: ['lib/tutorialTranslations.js', 'TUTORIAL_STEP_TEXTS'],
-  // Founder Pass, Arcade, map filter, rewards, alliances … (lib/translationsMore.js and its parts)
-  translationsMore: ['lib/translationsMore.js', 'translationsMore'],
+  // Founder Pass, Arcade, map filter, rewards, alliances … (lib/translationsMoreTexts.js and its parts)
+  translationsMore: ['lib/translationsMoreTexts.js', 'translationsMore'],
   transactionTypeI18n: ['lib/translationsExtra.js', 'transactionTypeI18n'],
 };
 
@@ -102,7 +102,7 @@ function scan(dictName, node, p, out) {
   else if (isObj(node)) for (const [k, v] of Object.entries(node)) if (typeof v === 'object') scan(dictName, v, [...p, k], out);
 }
 
-// useTranslation() looks a key up in this order (src/lib/translations.js):
+// useTranslation() looks a key up in this order (src/lib/lang/source.js):
 // translations[lang] -> pageTranslations[lang] -> translationsExtra[lang] -> English.
 // A key present in ANY of them for that language is not missing, and filling
 // it in an earlier dictionary would override a hand-written translation.

@@ -33,10 +33,11 @@ import SmartAvatar from '@/components/SmartAvatar';
 import { getGameMode, setGameMode } from '@/lib/gameMode';
 
 // Import map engine
-import { mapStore, getZone, GRID_COLS, GRID_ROWS, BUILDING_ICONS } from '@/engine/IsometricMapEngine';
+import { mapStore, getZone, GRID_COLS, GRID_ROWS, BUILDING_ICONS } from '@/engine/mapStore';
 import CityMapEngine from '@/engine/CityMapEngine';   // the new city map (same interface)
 import { fill } from '@/lib/translationsMore';
 import { fetchSkinsIndex, getCachedSkinsIndex, resolveSkinUrl, getCachedSkinSizes, resolveSkinSize, resolveSkinMeta } from '@/lib/skins';
+import { loadIsland, toMapCell } from '@/lib/islandData';
 import WikiHelp from '@/wiki/WikiHelp';
 import { useBlackout, serverNow, fmtLeft, useTick } from '@/components/blackout/useBlackout';
 import { bt, dName } from '@/components/blackout/blackoutI18n';
@@ -81,6 +82,9 @@ const formatCountdown = (ms, daysLabel = 'д') => {
   const p = (n) => String(n).padStart(2, '0');
   return { days, hours, minutes, seconds, text: `${days}${daysLabel} ${p(hours)}:${p(minutes)}:${p(seconds)}` };
 };
+
+/** The old object if the new one says the same: no redraw for a poll that brought nothing new. */
+const keepSame = (was, now) => (JSON.stringify(was) === JSON.stringify(now) ? was : now);
 
 // Helper function to get resource name with translations.
 // Uses the central RESOURCE_NAMES table from resourceConfig (handles multi-word
@@ -131,7 +135,9 @@ function GramIslandTrashLayer({ engineRef, piles, onPileClick, currentUserId }) 
   const pileMapRef = useRef(new Map());
   useEffect(() => { pileMapRef.current = new Map(piles.map(p => [p.id, p])); }, [piles]);
 
+  const any = piles.length > 0;
   useEffect(() => {
+    if (!any) return undefined;
     let rafId = 0;
     const tick = () => {
       const engine = engineRef.current;
@@ -187,7 +193,7 @@ function GramIslandTrashLayer({ engineRef, piles, onPileClick, currentUserId }) 
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [engineRef, currentUserId]);
+  }, [engineRef, currentUserId, any]);
 
   return (
     <div ref={containerRef} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
@@ -332,8 +338,11 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
     shipApplied.current = { e, d: shipments };
     e.setShipments(shipments);
   });
-  useEffect(() => {
-    const e = engineRef.current; if (!e) return;
+  const blackoutApplied = useRef({});
+  useEffect(() => {                                      // every render (the engine may be re-created), applied once
+    const e = engineRef.current, was = blackoutApplied.current;
+    if (!e || (was.e === e && was.b === blackout && was.lang === lang)) return;
+    blackoutApplied.current = { e, b: blackout, lang };
     e.setDistrictNames({ 1: dName(lang, 1), 2: dName(lang, 2), 3: dName(lang, 3), 4: dName(lang, 4) });
     e.setBlackout(blackout, (p) => bt(lang, 'litPct', { pct: p }));
   });
@@ -354,6 +363,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   
   // Modals
   const [selectedCell, setSelectedCell] = useState(null);
+  const [trashPiles, setTrashPiles] = useState([]);
   const [selectedSprite, setSelectedSprite] = useState(null);   // the building / skin picture drawn on the map
   const [showBuildModal, setShowBuildModal] = useState(false);
   const [selectedBusinessType, setSelectedBusinessType] = useState('');
@@ -459,7 +469,16 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
     mapStore.dispatch({ type: 'SET_LABELS', labels: { you: t('map_you_lvl'), closed: t('map_sector_closed'), lvl0: t('map_lvl0_days'),
       rent: t('map_rent_per_day') } });
   }, [lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a countdown is on the screen only in the window of a lot, or while a scanned pile is being sorted: the clock
+  // (and the redraw of this whole page every second) runs only then
+  const ticking = !!selectedCell || trashPiles.some((p) => p.status === 'processing');
   const [nowTs, setNowTs] = useState(Date.now());
+  useEffect(() => {
+    if (!ticking) return undefined;
+    setNowTs(Date.now());
+    const id = setInterval(() => setNowTs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [ticking]);
   // ── Presale config ──
   // Admin-curated first-sale lot. When active:
   //   • cells in `selected_plots` render with a gold aura and (before
@@ -485,7 +504,6 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   // ── Trash Piles (Завалы) ──
   // Server-managed spawnable resource drops on empty GRAM-City plots.
   // We fetch the list every 15s and on scan/collect actions.
-  const [trashPiles, setTrashPiles] = useState([]);
   const trashActionBusyRef = useRef(false);
 
   const fetchTrashPiles = useCallback(async () => {
@@ -497,17 +515,16 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
       const res = await fetch(`${API}/trash/list`, { headers: { Authorization: `Bearer ${tok}` } });
       if (!res.ok) return;
       const data = await res.json();
-      setTrashPiles(data.piles || []);
+      setTrashPiles((was) => keepSame(was, data.piles || []));
     } catch (_) { /* silent */ }
   }, []);
 
-  useEffect(() => {
-    fetchTrashPiles();
-    const iv = setInterval(() => {
-      fetchTrashPiles();
-    }, 15000);
+  useEffect(() => { fetchTrashPiles(); }, [fetchTrashPiles]);
+  const hasPiles = trashPiles.length > 0;
+  useEffect(() => {                                      // nothing on the map: a new pile may come once in hours
+    const iv = setInterval(() => { if (!document.hidden) fetchTrashPiles(); }, hasPiles ? 15000 : 120000);
     return () => clearInterval(iv);
-  }, [fetchTrashPiles]);
+  }, [fetchTrashPiles, hasPiles]);
 
   // ── Demo (Sandbox) map overlay ──
   // In demo mode the user's demo business lives on a single fixed virtual plot
@@ -641,7 +658,9 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
         const res = await fetch(`${API}/trading-schedule`);
         if (!res.ok) return;
         const data = await res.json();
-        if (active) { setTradingSchedule(data?.zones || {}); mapStore.dispatch({ type: 'SET_TRADING', trading: data?.zones || {} }); }
+        const zones = data?.zones || {};
+        if (active && JSON.stringify(zones) !== JSON.stringify(mapStore.getState().trading)) mapStore.dispatch({ type: 'SET_TRADING', trading: zones });
+        if (active) setTradingSchedule((was) => keepSame(was, zones));
       } catch (_e) { /* ignore */ }
     };
     const fetchPresale = async () => {
@@ -649,15 +668,14 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
         const res = await fetch(`${API}/presale/config`);
         if (!res.ok) return;
         const data = await res.json();
-        if (active) setPresale(data || { active: false });
+        if (active) setPresale((was) => keepSame(was, data || { active: false }));
       } catch (_e) { /* ignore */ }
     };
     fetchSchedule();
     fetchPresale();
     // Refresh the schedule + presale every 60s in case admin updates it.
-    const schedInterval = setInterval(() => { fetchSchedule(); fetchPresale(); }, 60000);
-    const tickInterval = setInterval(() => setNowTs(Date.now()), 1000);
-    return () => { active = false; clearInterval(schedInterval); clearInterval(tickInterval); };
+    const schedInterval = setInterval(() => { if (!document.hidden) { fetchSchedule(); fetchPresale(); } }, 60000);
+    return () => { active = false; clearInterval(schedInterval); };
   }, []);
   
   // Last user avatar for tracking changes
@@ -770,191 +788,65 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
     return cells;
   }, []);
 
-  // Fetch island data from server (silent mode for background refresh).
-  //
-  // Resilience: behind Cloudflare with aggressive rate-limit rules the very
-  // first /api/island call right after a hard refresh can transiently return
-  // 429/5xx — and the OLD code immediately fell back to `generateCells()`,
-  // which paints a blank grid and effectively "loses" all businesses on the
-  // map. Worse, the user-visible legend stayed because it's pure CSS. This
-  // is precisely the symptom in screenshot #2.
-  //
-  // We now: (a) retry up to 3× with exponential backoff on 429/5xx, and
-  // (b) never overwrite existing cells with the empty fallback grid — if the
-  // request ultimately fails we just keep whatever was on screen and surface
-  // a non-blocking toast so the user can hit refresh themselves.
-  const fetchIslandData = useCallback(async (silent = false) => {
-    const isTransient = (status) => status === 429 || (status >= 500 && status <= 599);
-    const haveCellsAlready = () => {
-      try { return (mapStore.getState?.()?.cells?.size || 0) > 0; } catch { return false; }
+  // Map data (silent = no message on failure). The first call brings the whole map, the next ones only the lots that
+  // changed (lib/islandData.js); if nothing changed the map is not touched at all. `fresh` — after the player's own
+  // action: the answer surely contains it. If the server does not answer, the map keeps what is on the screen.
+  const shownRef = useRef(null);                         // what the cells in the store were made of
+  const fetchIslandData = useCallback(async (silent = false, fresh = silent) => {
+    const haveCellsAlready = () => mapStore.getState().cells.size > 0;
+    const districts = fetch(`${API}/city/districts`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    try {
+      const [{ head, lots, changed }] = await Promise.all([loadIsland({ fresh }), fetchSkinsIndex().catch(() => null)]);
+      const tp = tutorial?.state?.tutorial_plot;
+      const demo = getGameMode() === 'demo';
+      const ctx = {
+        types: head.businesses, skins: getCachedSkinsIndex(), sizes: getCachedSkinSizes(),
+        // v2.2.1: when the tutorial is active, a HELIOS *preview* stands on the user's reserved tutorial plot (an
+        // originally-empty GRAM-City cell near the centre), without touching any shared DB state.
+        overlay: tp?.business_type ? { x: tp.x, y: tp.y, type: tp.business_type } : null,
+      };
+      const was = shownRef.current;
+      const same = was && was.head === head && was.skins === ctx.skins && JSON.stringify(was.overlay) === JSON.stringify(ctx.overlay);
+      if (changed && same && !demo && haveCellsAlready()) {
+        mapStore.dispatch({ type: 'MERGE_CELLS', cells: changed.map((c) => toMapCell(c, ctx)) });
+      } else {
+        const cells = [...lots.values()].map((c) => toMapCell(c, ctx));
+        if (demo) putDemoCell(cells);
+        mapStore.dispatch({ type: 'SET_LAYOUT', layout: head.parks ? { parks: head.parks, districts: head.districts, width: head.width } : null });
+        if (head.businesses) setBusinessTypes(head.businesses);
+        if (cells.length) mapStore.dispatch({ type: 'SET_CELLS', cells });
+        // First-ever load with empty server response — show the placeholder
+        // grid so the user isn't staring at a black screen.
+        else if (!haveCellsAlready()) mapStore.dispatch({ type: 'SET_CELLS', cells: generateCells() });
+      }
+      shownRef.current = { head, skins: ctx.skins, overlay: ctx.overlay };
+      const d = await districts;
+      if (d && JSON.stringify(d) !== JSON.stringify(mapStore.getState().districts)) mapStore.dispatch({ type: 'SET_DISTRICTS', districts: d });
+    } catch (e) {
+      // CRITICAL: NEVER overwrite already-rendered cells with the empty grid.
+      if (!haveCellsAlready()) mapStore.dispatch({ type: 'SET_CELLS', cells: generateCells() });
+      if (silent) return;
+      console.error('Failed to fetch island after retries:', e);
+      if (e?.status === 429) toast.error('Сервер временно ограничивает запросы. Попробуйте через несколько секунд.');
+    }
+  }, [generateCells, tutorial?.state?.tutorial_plot?.x, tutorial?.state?.tutorial_plot?.y, tutorial?.state?.tutorial_plot?.business_type]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Demo overlay: replace/insert the fixed demo plot [13,12] as an
+  // owned cell carrying the user's avatar + their demo business.
+  const putDemoCell = (cells) => {
+    const u = userRef.current || {}, db = demoProfileRef.current?.demo_business;
+    const demoCell = {
+      q: DEMO_PLOT.x, r: DEMO_PLOT.y, zone: undefined, price: 0, priceTon: 0,
+      owner: u.id || 'demo-self', ownerAvatar: u.avatar, ownerUsername: u.username || u.display_name || 'You',
+      isEmptyPlot: false,
+      building: db ? {
+        type: db.type, name: db.name, icon: db.icon, level: db.level || 1, tier: db.tier || 1, is_active: true,
+        durability: db.durability != null ? db.durability : 100, monthlyIncome: db.monthly_income_city || 0, isPreview: false,
+      } : null,
     };
-
-    let res = null;
-    let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        res = await fetch(`${API}/island`, { cache: 'no-store' });
-        if (res.ok) break;
-        if (!isTransient(res.status)) break;
-      } catch (e) {
-        lastErr = e;
-      }
-      const delay = 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
-      await new Promise(r => setTimeout(r, delay));
-    }
-
-    if (res && res.ok) {
-      try {
-        const data = await res.json();
-        // Ensure the skins index is loaded so businesses render with their skin.
-        try { await fetchSkinsIndex(); } catch (_) {}
-        const _skinsIdx = getCachedSkinsIndex();
-        const _skinsSizes = getCachedSkinSizes();
-        // v2.2.1: when the tutorial is active, overlay a HELIOS *preview*
-        // on the user's reserved tutorial plot (an originally-empty GRAM-City
-        // cell near the centre). This way the user sees the business they're
-        // about to buy without us mutating any shared DB state.
-        const tp = tutorial?.state?.tutorial_plot;
-        const tutorialOverlayBiz = tp?.business_type || null;
-
-        // Convert server data to our cell format
-        mapStore.dispatch({ type: 'SET_LAYOUT', layout: data.parks ? { parks: data.parks, districts: data.districts, width: data.width } : null });
-        fetch(`${API}/city/districts`).then((r) => (r.ok ? r.json() : null)).then((d) => d && mapStore.dispatch({ type: 'SET_DISTRICTS', districts: d })).catch(() => {});
-        const cells = (data.cells || []).map(cell => {
-          // Real (built) business takes priority; pre_business is just a "preview" icon
-          // for unowned plots showing what kind of business CAN be built there.
-          const hasRealBusiness = !!cell.business;
-          // Tutorial overlay — only when the cell matches the reserved plot.
-          const isTutorialPlot = tutorialOverlayBiz
-            && tp && tp.x === cell.x && tp.y === cell.y
-            && !hasRealBusiness && !cell.owner;
-          const effectivePreBusiness = isTutorialPlot ? tutorialOverlayBiz : cell.pre_business;
-          const hasPreviewBusiness = !hasRealBusiness && !!effectivePreBusiness && !cell.owner;
-          const businessType = cell.business?.type || effectivePreBusiness;
-
-          let building = null;
-          if (hasRealBusiness) {
-            const _skinGroup = cell.business?.skin_group || 'standard';
-            const _lvl = cell.business?.level ?? 1;              // a level-0 (claimed) business stays level 0 (was `|| 1`)
-            const _skinLvl = Math.max(1, _lvl);                 // its picture is the level-1 one
-            building = {
-              type: businessType,
-              name: cell.business_name || data.businesses?.[businessType]?.name,
-              icon: cell.business_icon || data.businesses?.[businessType]?.icon,
-              level: _lvl,
-              isZero: _lvl === 0 || !!cell.business?.is_zero_business,
-              tier: cell.business_tier || cell.business?.tier || data.businesses?.[businessType]?.tier || 1,
-              is_active: cell.business?.is_active !== false,
-              durability: cell.business?.durability ?? 100,
-              monthlyIncome: cell.monthly_income_city || 0,
-              isPreview: false,
-              shiftEndsAt: cell.business?.shift_ends_at || null,
-              workReason: cell.business?.work_status_reason || null,
-              skinGroup: _skinGroup,
-              skinUrl: resolveSkinUrl(_skinsIdx, _skinGroup, businessType, _skinLvl),
-              skinMeta: resolveSkinMeta(_skinGroup, businessType, _skinLvl),
-              ...(() => { const _sz = resolveSkinSize(_skinsSizes, _skinGroup, businessType, _skinLvl); return { skinHeightPct: _sz.h, skinWidthPct: _sz.w }; })(),
-            };
-          } else if (hasPreviewBusiness) {
-            building = {
-              type: businessType,
-              name: cell.business_name || data.businesses?.[businessType]?.name,
-              icon: cell.business_icon || data.businesses?.[businessType]?.icon,
-              level: 1,
-              tier: cell.business_tier || data.businesses?.[businessType]?.tier || 1,
-              is_active: true,
-              durability: 100,
-              monthlyIncome: cell.monthly_income_city || 0,
-              isPreview: true,
-            };
-          }
-
-          return {
-            q: cell.x,
-            r: cell.y,
-            w: cell.w || 1, h: cell.h || 1,                    // lot size on the city map
-            district: cell.district, slotId: cell.slot_id,
-            zone: cell.zone,
-            price: cell.price_city || cell.price || 0,
-            priceTon: cell.price_ton || cell.price || 0,
-            owner: cell.owner,
-            ownerAvatar: cell.owner_avatar,
-            ownerUsername: cell.owner_username,
-            ownerAllianceTag: cell.owner_alliance_tag,
-            // While the tutorial is overlaying a HELIOS preview on this cell
-            // it should look like a buyable plot, not a "GRAM City" sign.
-            isEmptyPlot: !isTutorialPlot && cell.is_empty === true,
-            building,
-          };
-        });
-
-        // Demo overlay: replace/insert the fixed demo plot [13,12] as an
-        // owned cell carrying the user's avatar + their demo business.
-        if (getGameMode() === 'demo') {
-          const u = userRef.current || {};
-          const dp = demoProfileRef.current;
-          const db = dp && dp.demo_business;
-          const demoCell = {
-            q: DEMO_PLOT.x,
-            r: DEMO_PLOT.y,
-            zone: undefined,
-            price: 0,
-            priceTon: 0,
-            owner: u.id || 'demo-self',
-            ownerAvatar: u.avatar,
-            ownerUsername: u.username || u.display_name || 'You',
-            isEmptyPlot: false,
-            building: db ? {
-              type: db.type,
-              name: db.name,
-              icon: db.icon,
-              level: db.level || 1,
-              tier: db.tier || 1,
-              is_active: true,
-              durability: db.durability != null ? db.durability : 100,
-              monthlyIncome: db.monthly_income_city || 0,
-              isPreview: false,
-            } : null,
-          };
-          const di = cells.findIndex(c => c.q === DEMO_PLOT.x && c.r === DEMO_PLOT.y);
-          if (di >= 0) cells[di] = demoCell; else cells.push(demoCell);
-        }
-
-        // Store businesses config for reference
-        if (data.businesses) {
-          setBusinessTypes(data.businesses);
-        }
-
-        if (cells.length === 0 && !haveCellsAlready()) {
-          // First-ever load with empty server response — show the placeholder
-          // grid so the user isn't staring at a black screen.
-          mapStore.dispatch({ type: 'SET_CELLS', cells: generateCells() });
-        } else if (cells.length > 0) {
-          mapStore.dispatch({ type: 'SET_CELLS', cells });
-        }
-        return;
-      } catch (e) {
-        lastErr = e;
-      }
-    }
-
-    // ── Failure branch ──────────────────────────────────────────────────
-    // CRITICAL: NEVER overwrite already-rendered cells with the empty grid.
-    // That was the root cause of "refresh shows blank map" (screenshot #2).
-    if (!silent) {
-      console.error('Failed to fetch island after retries:', lastErr || res?.status);
-    }
-    if (!haveCellsAlready()) {
-      // Only paint the placeholder grid if we have literally nothing on screen.
-      mapStore.dispatch({ type: 'SET_CELLS', cells: generateCells() });
-    }
-    // Optional UX hint when the user-initiated refresh hits a wall.
-    if (!silent && res && res.status === 429) {
-      try {
-        toast.error('Сервер временно ограничивает запросы. Попробуйте через несколько секунд.');
-      } catch (_) { /* noop */ }
-    }
-  }, [generateCells, tutorial?.state?.tutorial_plot?.x, tutorial?.state?.tutorial_plot?.y, tutorial?.state?.tutorial_plot?.business_type]);
+    const at = cells.findIndex((c) => c.q === DEMO_PLOT.x && c.r === DEMO_PLOT.y);
+    if (at >= 0) cells[at] = demoCell; else cells.push(demoCell);
+  };
 
   // Instant map refresh when a player applies a new skin (from any page/modal)
   useEffect(() => {
@@ -969,10 +861,13 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
   // focus, so plots/businesses changed by OTHER players appear without a manual
   // page refresh.
   useEffect(() => {
-    const iv = setInterval(() => {
-      if (document.visibilityState === 'visible') fetchIslandData(true);
-    }, 20000);
-    const onFocus = () => { if (document.visibilityState === 'visible') fetchIslandData(true); };
+    let last = 0;
+    const refresh = () => {                              // coming back to the tab fires both events: one request
+      if (document.visibilityState !== 'visible' || Date.now() - last < 3000) return;
+      last = Date.now();
+      fetchIslandData(true, false);
+    };
+    const iv = setInterval(refresh, 20000), onFocus = refresh;
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
     return () => {
@@ -1075,7 +970,8 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
           onTruck: (id) => setTruckId(id),
         });
         
-        await engine.init();
+        // the map's data comes at the same time as the engine's pictures list: it draws whatever the store holds
+        await Promise.all([engine.init(), fetchDemoProfile().then(() => fetchIslandData()), fetchMyBusinesses()]);
         
         if (!isMounted) {
           engine.destroy();
@@ -1086,12 +982,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
         window.__gcMap = engine;   // the guide (step 9) reads the mini-map's place from it
         try { if (localStorage.getItem('gc_map_night') === '1') engine.setNightMode(true); } catch (e) { /* private mode */ }
         
-        // Now fetch data AFTER engine is initialized and subscribed
-        await fetchDemoProfile();
-        await fetchIslandData();
-        fetchLandListings();
-        await fetchBusinessTypes();
-        await fetchMyBusinesses();
+        fetchBusinessTypes();
         
       } catch (error) {
         console.error('Error initializing map:', error);
@@ -1694,7 +1585,7 @@ export default function TonIslandPage({ user, refreshBalance, updateBalance }) {
     // camera shows the SAME zoom as a full site refresh (instead of resetting
     // to the plain auto-fit that subsequent refreshes used).
     if (engineRef.current) engineRef.current.applyInitialView();
-    await fetchIslandData();
+    await fetchIslandData(false, true);
     await fetchBusinessTypes();
     setIsLoading(false);
     toast.success(t('dataRefreshed') || 'Data refreshed');

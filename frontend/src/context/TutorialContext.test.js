@@ -10,6 +10,7 @@ const mockNavigate = jest.fn();
 jest.mock('@radix-ui/primitive/is-development', () => ({ IS_DEVELOPMENT: false }), { virtual: true });
 jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
+  useSearchParams: () => [new URLSearchParams(), () => {}],
   useLocation: () => ({ pathname: '/trading', search: '' }),
 }));
 jest.mock('@/context/LanguageContext', () => ({ useLanguage: () => ({ language: 'ru' }) }));

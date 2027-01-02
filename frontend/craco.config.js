@@ -24,6 +24,40 @@ if (config.enableHealthCheck) {
   healthPluginInstance = new WebpackHealthPlugin();
 }
 
+// The player downloads the texts of ONE language (src/lib/lang/): its pack is made here, and the page asks for it at once,
+// together with the app, instead of after it.
+function packLanguages(webpackConfig) {
+  webpackConfig.module.rules.push({
+    test: /[\\/]lib[\\/]lang[\\/]packs[\\/]\w+\.js$/,
+    enforce: "post",
+    loader: path.resolve(__dirname, "scripts/pack-loader.cjs"),
+  });
+  // Terser writes every non-English letter as \uXXXX: three times the size. The packs are compact as they are.
+  const terser = (webpackConfig.optimization.minimizer || []).find((m) => m.constructor.name === "TerserPlugin");
+  if (terser) terser.options.exclude = /[\\/]lang-\w+\./;
+  webpackConfig.plugins.push({
+    apply(compiler) {
+      const html = webpackConfig.plugins.find((p) => p.constructor.name === "HtmlWebpackPlugin");
+      if (!html) return;
+      compiler.hooks.compilation.tap("LanguagePreload", (compilation) => {
+        html.constructor.getHooks(compilation).beforeEmit.tap("LanguagePreload", (data) => {
+          const files = {};
+          for (const name of Object.keys(compilation.assets)) {
+            const m = name.match(/[\\/]lang-(\w+)\.[^\\/]*\.js$/);
+            if (m) files[m[1]] = (webpackConfig.output.publicPath || "/") + name;
+          }
+          // the same choice as in src/index.js: ?lang=, then the saved one, then English
+          const script = `(function(f){try{var q=new URLSearchParams(location.search).get("lang"),`
+            + `l=f[q]?q:localStorage.getItem("ton_city_lang"),e=document.createElement("link");e.rel="preload";e.as="script";`
+            + `e.href=f[l]||f.en;document.head.appendChild(e)}catch(e){}})(${JSON.stringify(files)})`;
+          data.html = data.html.replace("</title>", () => `</title><script>${script}</script>`);
+          return data;
+        });
+      });
+    },
+  });
+}
+
 let webpackConfig = {
   jest: {
     configure: { moduleNameMapper: { "^@/(.*)$": "<rootDir>/src/$1" } },
@@ -55,6 +89,8 @@ let webpackConfig = {
             '**/public/**',
         ],
       };
+
+      if (!isDevServer) packLanguages(webpackConfig);
 
       // Add health check plugin to webpack if enabled
       if (config.enableHealthCheck && healthPluginInstance) {

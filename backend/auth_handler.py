@@ -8,6 +8,7 @@ from passlib.context import CryptContext
 import jwt  # PyJWT (python-jose removed: unpatched CVE)
 from jwt import PyJWTError as JWTError
 from core.auth_tokens import decode_access_token, find_user_by_sub
+from core.shared_dict import SharedDict
 from typing import Any, Dict, Optional
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
@@ -383,7 +384,7 @@ async def rotate_user_session(db, user_filter: dict) -> str:
         pass
     # Best-effort: notify the previously-connected device to log out NOW.
     try:
-        from server import manager  # lazy to avoid circular import
+        from core.websocket import manager
         prev = await db.users.find_one(user_filter, {"_id": 0, "id": 1, "email": 1, "wallet_address": 1, "username": 1, "session_id": 1})
         if prev:
             keys = [prev.get("id"), prev.get("email"), prev.get("wallet_address"), prev.get("username")]
@@ -455,7 +456,7 @@ from auth_cookie import CookieOrBearer
 security = CookieOrBearer(auto_error=True)
 
 async def get_current_user_local(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    from server import db
+    from api.base import db
     try:
         token = credentials.credentials
         payload = decode_access_token(token, SECRET_KEY, ALGORITHM)     # login tokens only
@@ -486,7 +487,7 @@ async def get_current_user_local(credentials: HTTPAuthorizationCredentials = Dep
 @auth_router.post("/register/initiate")
 async def register_initiate(data: EmailRegisterInitiate, request: Request):
     """Start registration - send verification code to email"""
-    from server import db
+    from api.base import db
     from email_service import (
         generate_verification_code, store_verification_code,
         send_email_with_code_async,
@@ -509,7 +510,7 @@ async def register_initiate(data: EmailRegisterInitiate, request: Request):
     code = generate_verification_code()
     
     # Сохраняем данные
-    store_verification_code(data.email, code, data.username, password_hash)
+    await store_verification_code(data.email, code, data.username, password_hash)
     
     # Отправляем email (async путь умеет ходить через Resend)
     email_sent = await send_email_with_code_async(data.email, code, "ru", "verification")
@@ -593,13 +594,13 @@ async def register_initiate(data: EmailRegisterInitiate, request: Request):
 @auth_router.post("/register/verify")
 async def register_verify(data: EmailVerifyCode, request: Request):
     """Verify email code and complete registration"""
-    from server import db
+    from api.base import db
     from email_service import verify_email_code
     from antifraud import record_event as antifraud_record_event
     import uuid
     
     # Проверяем код
-    success, message, user_data = verify_email_code(data.email, data.code)
+    success, message, user_data = await verify_email_code(data.email, data.code)
     
     if not success:
         error_messages = {
@@ -723,7 +724,7 @@ async def logout():
 # 1.2 Старая регистрация (для совместимости) - теперь редиректит на initiate
 @auth_router.post("/register")
 async def register(data: EmailRegister, request: Request):
-    from server import db
+    from api.base import db
     from antifraud import record_event as antifraud_record_event
     import uuid
 
@@ -838,7 +839,7 @@ class EmailLoginWith2FA(BaseModel):
 # attempts) is still the primary defence against credential stuffing.
 @limiter.limit("30/minute")
 async def login(data: EmailLogin, request: Request):
-    from server import db
+    from api.base import db
 
     # S3: brute-force lockout (MongoDB-backed, multi-worker safe).
     # Use the shared identifier helper so the same logic that drives
@@ -914,7 +915,7 @@ async def login(data: EmailLogin, request: Request):
             RESEND_AVAILABLE, RESEND_API_KEY,
         )
         code = generate_verification_code()
-        store_login_code(user_email, code)
+        await store_login_code(user_email, code)
         try:
             await send_login_email_async(user_email, code, user.get("language", "ru"))
         except Exception as e:
@@ -1043,7 +1044,7 @@ async def login_verify_email(data: EmailLoginVerifyCode, request: Request):
 
     Failures count toward the same brute-force lockout (5 attempts → 24h block).
     """
-    from server import db
+    from api.base import db
     from email_service import verify_login_code
 
     client_ip = (request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
@@ -1058,7 +1059,7 @@ async def login_verify_email(data: EmailLoginVerifyCode, request: Request):
     canonical_email = user.get("email") or data.email
     await check_login_lockout_async(canonical_email, client_ip)
 
-    ok, message = verify_login_code(canonical_email, data.code)
+    ok, message = await verify_login_code(canonical_email, data.code)
     if not ok:
         # All non-success branches: bump failure counter (so brute-forcing the code
         # also hits the 5-attempt / 24h lock).
@@ -1143,7 +1144,7 @@ async def telegram_link(
     - Refuses if the same Telegram id is already bound to a *different* user
       (returns 409) — prevents account hijacking.
     """
-    from server import db
+    from api.base import db
 
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     tg_user = None
@@ -1245,7 +1246,7 @@ async def telegram_link(
 @auth_router.post("/login-2fa")
 @limiter.limit("15/minute")
 async def login_with_2fa(data: EmailLoginWith2FA, request: Request):
-    from server import db
+    from api.base import db
     import pyotp
 
     # Rate-limit + brute-force lockout on the 2FA step too (5 wrong → 24h lock),
@@ -1335,7 +1336,7 @@ async def google_auth(data: GoogleAuth, request: Request):
     Аутентификация через Google OAuth
     Принимает Google ID token от фронтенда
     """
-    from server import db
+    from api.base import db
     import uuid
 
     is_new_user = False
@@ -1520,7 +1521,7 @@ async def google_oauth_init():
     keyed by `state` with a 10-minute TTL and never leaves the backend.
     """
     import secrets as _secrets
-    from server import db
+    from api.base import db
     state = _secrets.token_urlsafe(32)
     code_verifier = _secrets.token_urlsafe(64)
     now = datetime.now(timezone.utc)
@@ -1680,7 +1681,7 @@ async def google_oauth_callback(data: GoogleCallbackRequest, request: Request):
 
     import httpx
     import uuid
-    from server import db
+    from api.base import db
     
     # Re-read fresh + cleaned (strip quotes/whitespace) so a stray character in
     # the .env cannot cause Google 'invalid_client'.
@@ -1911,7 +1912,7 @@ async def google_oauth_callback(data: GoogleCallbackRequest, request: Request):
 # 4. Установка Username (вызывается в модалке после Wallet/Google входа)
 @auth_router.post("/set-username")
 async def set_username(data: UsernameUpdate, token: str):
-    from server import db
+    from api.base import db
     # Получаем юзера по временному токену
     current_user = await get_current_user_local(token)
     
@@ -1952,7 +1953,7 @@ class UploadAvatarRequest(BaseModel):
 @auth_router.put("/update-username")
 async def update_username(data: UpdateUsernameRequest, current_user: dict = Depends(get_current_user_local)):
     """Изменение username"""
-    from server import db
+    from api.base import db
     
     if len(data.username) < 3:
         raise HTTPException(status_code=400, detail="Username слишком короткий (минимум 3 символа)")
@@ -1973,7 +1974,7 @@ async def update_username(data: UpdateUsernameRequest, current_user: dict = Depe
 @auth_router.put("/update-email")
 async def update_email(data: UpdateEmailRequest, current_user: dict = Depends(get_current_user_local)):
     """Изменение email (требуется пароль)"""
-    from server import db
+    from api.base import db
     
     # Проверка: у пользователя должен быть пароль (не Google auth)
     if not current_user.get("hashed_password"):
@@ -1998,7 +1999,7 @@ async def update_email(data: UpdateEmailRequest, current_user: dict = Depends(ge
 @auth_router.put("/update-password")
 async def update_password(data: UpdatePasswordRequest, current_user: dict = Depends(get_current_user_local)):
     """Изменение пароля"""
-    from server import db
+    from api.base import db
     
     # Проверка: у пользователя должен быть пароль (не Google auth)
     if not current_user.get("hashed_password"):
@@ -2042,7 +2043,7 @@ async def update_language(data: UpdateLanguageRequest, current_user: dict = Depe
     `user.language` from /auth/me on every refresh, overwriting the choice the
     user made locally — so on next reload the language seemingly "resets".
     """
-    from server import db
+    from api.base import db
     lang = (data.language or "").strip().lower()
     if lang not in _SUPPORTED_LANGS:
         raise HTTPException(
@@ -2078,7 +2079,7 @@ async def telegram_write_access(data: TgWriteAccessRequest, current_user: dict =
     """Does the bot have the right to write to this player? Reported by the Mini App (initData allows_write_to_pm and
     the answer to «Разрешить боту писать вам?»). Kept on the account; a granted permission clears the
     «can't deliver» mark of the chat, so the next announcement goes to him again."""
-    from server import db
+    from api.base import db
     now = datetime.now(timezone.utc).isoformat()
     upd = {"tg_write_access_at": now}
     if data.allowed is not None:
@@ -2101,7 +2102,7 @@ async def telegram_write_access(data: TgWriteAccessRequest, current_user: dict =
 @auth_router.post("/link-wallet")
 async def link_wallet(data: LinkWalletRequest, current_user: dict = Depends(get_current_user_local)):
     """Привязка кошелька к аккаунту"""
-    from server import db
+    from api.base import db
     from core.helpers import normalize_wallet
     from datetime import datetime, timezone
 
@@ -2144,7 +2145,9 @@ async def link_wallet(data: LinkWalletRequest, current_user: dict = Depends(get_
         {"$set": {
             "wallet_address": wallet_uf,
             "raw_address": raw_address,
-            "wallet_linked_at": datetime.now(timezone.utc).isoformat()
+            # the same wallet again keeps its date: a payment on its way must not turn into one «before the link»
+            **({"wallet_linked_at": datetime.now(timezone.utc).isoformat()}
+               if _changed or not current_user.get("wallet_linked_at") else {}),
         }}
     )
     if _changed:
@@ -2158,7 +2161,7 @@ async def link_wallet(data: LinkWalletRequest, current_user: dict = Depends(get_
 @auth_router.post("/unlink-wallet")
 async def unlink_wallet(current_user: dict = Depends(get_current_user_local)):
     """Отвязка кошелька от аккаунта"""
-    from server import db
+    from api.base import db
     
     # Проверяем, есть ли у пользователя email (иначе он потеряет доступ к аккаунту)
     if not current_user.get("email") and not current_user.get("hashed_password"):
@@ -2220,7 +2223,7 @@ def normalize_avatar(avatar_data: str) -> str:
 @auth_router.post("/upload-avatar")
 async def upload_avatar(data: UploadAvatarRequest, current_user: dict = Depends(get_current_user_local)):
     """Загрузка пользовательского аватара"""
-    from server import db
+    from api.base import db
     
     # Only a real picture is stored, re-encoded by the server: a 256×256 WebP data URI (small, no metadata).
     # Not a URL (other players' browsers would load it from a foreign server) and not arbitrary text.
@@ -2254,25 +2257,19 @@ class ResetPasswordRequest(BaseModel):
     code: str
     new_password: str
 
-_RESET_REQUESTS: dict = {}          # email → [timestamps] (per process; a cooldown, not an accounting)
 RESET_MIN_GAP_S = 60
 RESET_MAX_PER_HOUR = 5
+_reset_gap = SharedDict("reset_gap", RESET_MIN_GAP_S)
+_reset_hour = SharedDict("reset_hour", 3600)
 
 
-def _reset_request_allowed(email: str) -> bool:
-    import time as _t
-    now = _t.time()
+async def _reset_request_allowed(email: str) -> bool:
+    """Not more often than once a minute and 5 times an hour for one address; parallel requests are counted one by one."""
     key = (email or "").strip().lower()
-    times = [x for x in _RESET_REQUESTS.get(key, []) if now - x < 3600]
-    if (times and now - times[-1] < RESET_MIN_GAP_S) or len(times) >= RESET_MAX_PER_HOUR:
-        _RESET_REQUESTS[key] = times
+    if not await _reset_gap.claim(key):
         return False
-    times.append(now)
-    _RESET_REQUESTS[key] = times
-    if len(_RESET_REQUESTS) > 50000:                 # keep the map small
-        for k in [k for k, v in _RESET_REQUESTS.items() if not v or now - v[-1] > 3600]:
-            _RESET_REQUESTS.pop(k, None)
-    return True
+    await _reset_hour.claim(key)
+    return ((await _reset_hour.attempt(key)) or {"attempts": 1})["attempts"] <= RESET_MAX_PER_HOUR
 
 
 @auth_router.post("/request-password-reset")
@@ -2284,7 +2281,7 @@ async def request_password_reset(data: RequestPasswordResetRequest):
     enumeration. We still do the real work when the account exists; otherwise
     we run a dummy bcrypt-equivalent delay so response timing is comparable.
     """
-    from server import db
+    from api.base import db
     from email_service import generate_reset_code, store_reset_code, send_email_with_code_async
     import secrets as _secrets
     import asyncio as _asyncio
@@ -2312,13 +2309,13 @@ async def request_password_reset(data: RequestPasswordResetRequest):
 
     # Per-address cooldown (1 per minute, 5 per hour): the endpoint must not be usable to flood a mailbox
     # (or our mail bill). Over the limit → the same generic answer, nothing is sent; the previous code still works.
-    if not _reset_request_allowed(data.email):
+    if not await _reset_request_allowed(data.email):
         logger.info("[password_reset] cooldown for %s — not sent", _mask_email(data.email))
         return generic_response
 
     # Real path: generate + store code, send email.
     code = generate_reset_code()
-    store_reset_code(data.email, code)
+    await store_reset_code(data.email, code)
     language = user.get("language", "ru")
     logger.info("[password_reset] request for %s (user=%s lang=%s) — sending code",
                 _mask_email(data.email), user.get("id"), language)
@@ -2338,51 +2335,24 @@ async def request_password_reset(data: RequestPasswordResetRequest):
 @auth_router.post("/verify-reset-code")
 async def verify_reset_code_endpoint(data: VerifyResetCodeRequest):
     """Проверка кода сброса (без смены пароля)"""
-    from email_service import verify_reset_code, store_reset_code, generate_reset_code
-    import logging
-    logger = logging.getLogger(__name__)
-    
-    # Получаем текущий код для проверки без удаления
-    from email_service import reset_codes
-    email_lower = data.email.lower()
-    
-    # Strip whitespace only, keep case
-    received_code = data.code.strip()
-    
-    logger.info("Verify reset code attempt for %s", email_lower)
-    
-    if email_lower not in reset_codes:
-        logger.warning(f"No code found for {email_lower}")
-        raise HTTPException(status_code=400, detail="no_code_requested")
-    
-    stored = reset_codes[email_lower]
-    stored_code = stored['code']
-    
-    from datetime import datetime, timezone
-    if datetime.now(timezone.utc) > stored["expires_at"]:
-        del reset_codes[email_lower]
-        raise HTTPException(status_code=400, detail="code_expired")
-    
-    if stored["attempts"] >= 5:
-        del reset_codes[email_lower]
-        raise HTTPException(status_code=400, detail="too_many_attempts")
-    
-    if stored_code != received_code:
-        logger.warning("Reset code mismatch for %s", email_lower)
-        stored["attempts"] += 1
-        raise HTTPException(status_code=400, detail="invalid_code")
-    
+    from email_service import verify_reset_code
+
+    ok, message = await verify_reset_code(data.email, data.code, keep=True)
+    if not ok:
+        logger.warning("Reset code refused for %s: %s", _mask_email(data.email), message)
+        raise HTTPException(status_code=400, detail=message)
+
     # Код верный, но не удаляем его - пользователь еще будет менять пароль
     return {"status": "success", "valid": True}
 
 @auth_router.post("/reset-password")
 async def reset_password(data: ResetPasswordRequest):
     """Сброс пароля с использованием кода"""
-    from server import db
+    from api.base import db
     from email_service import verify_reset_code
     
     # Проверяем код
-    success, message = verify_reset_code(data.email, data.code)
+    success, message = await verify_reset_code(data.email, data.code)
     
     if not success:
         raise HTTPException(status_code=400, detail=message)
@@ -2409,8 +2379,28 @@ async def reset_password(data: ResetPasswordRequest):
 
 # ==================== EMAIL CHANGE WITH VERIFICATION ====================
 
-# In-memory storage for email change codes
-email_change_codes = {}
+email_change_codes = SharedDict("email_change", 15 * 60)
+
+
+async def _try_code(codes: SharedDict, key: str, missing: str, expired: str) -> dict:
+    """The stored codes, with one more attempt counted BEFORE the comparison. After 5 wrong ones they are void."""
+    from email_service import CODE_ATTEMPTS
+    stored = await codes.attempt(key)
+    if not stored:
+        raise HTTPException(status_code=400, detail=missing)
+    if stored["expired"]:
+        await codes.pop(key)
+        raise HTTPException(status_code=400, detail=expired)
+    if stored["attempts"] > CODE_ATTEMPTS:
+        await codes.pop(key)
+        raise HTTPException(status_code=400, detail="Слишком много попыток. Запросите новый код")
+    return stored
+
+
+def _same_code(known, given) -> bool:
+    import secrets
+    return bool(known) and secrets.compare_digest(str(known).encode(), (given or "").strip().encode())
+
 
 class EmailChangeStartRequest(BaseModel):
     pass  # No body needed, uses current user
@@ -2431,7 +2421,7 @@ class EmailChangeCompleteRequest(BaseModel):
 @auth_router.post("/email-change/start")
 async def email_change_start(current_user = Depends(get_current_user_local)):
     """Step 1: Send verification code to current email"""
-    from server import db
+    from api.base import db
     from email_service import send_email_with_code_async
     import secrets
     
@@ -2460,13 +2450,12 @@ async def email_change_start(current_user = Depends(get_current_user_local)):
     code = ''.join(secrets.choice('0123456789') for _ in range(6))
     
     # Store code
-    email_change_codes[email.lower()] = {
+    await email_change_codes.set(email.lower(), {
         "old_code": code,
         "new_code": None,
         "new_email": None,
-        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
         "user_id": user.get("id")
-    }
+    })
     
     # Send email using async function
     try:
@@ -2483,7 +2472,7 @@ async def email_change_start(current_user = Depends(get_current_user_local)):
 @auth_router.post("/email-change/verify-old")
 async def email_change_verify_old(data: EmailChangeVerifyOldRequest, current_user = Depends(get_current_user_local)):
     """Step 2: Verify code from old email"""
-    from server import db
+    from api.base import db
     
     user_email = current_user.get("email")
     user_id = current_user.get("id")
@@ -2498,16 +2487,10 @@ async def email_change_verify_old(data: EmailChangeVerifyOldRequest, current_use
     
     email = user["email"].lower()
     
-    stored = email_change_codes.get(email)
-    if not stored:
-        raise HTTPException(status_code=400, detail="Код не найден. Запросите новый")
-    
-    if datetime.now(timezone.utc) > stored["expires_at"]:
-        del email_change_codes[email]
-        raise HTTPException(status_code=400, detail="Код истёк. Запросите новый")
-    
-    if stored["old_code"] != data.code:
+    stored = await _try_code(email_change_codes, email, "Код не найден. Запросите новый", "Код истёк. Запросите новый")
+    if not _same_code(stored.get("old_code"), data.code):
         raise HTTPException(status_code=400, detail="Неверный код")
+    await email_change_codes.forgive(email)             # right: it will be asked again at the next steps
     
     return {"status": "success", "message": "Код подтверждён"}
 
@@ -2515,7 +2498,7 @@ async def email_change_verify_old(data: EmailChangeVerifyOldRequest, current_use
 @auth_router.post("/email-change/send-new")
 async def email_change_send_new(data: EmailChangeSendNewRequest, current_user = Depends(get_current_user_local)):
     """Step 3: Send verification code to new email"""
-    from server import db
+    from api.base import db
     from email_service import send_email_with_code_async
     import secrets
     
@@ -2533,20 +2516,20 @@ async def email_change_send_new(data: EmailChangeSendNewRequest, current_user = 
     email = user["email"].lower()
     
     # Verify old code first
-    stored = email_change_codes.get(email)
-    if not stored or stored["old_code"] != data.old_code:
+    stored = await _try_code(email_change_codes, email, "Сначала подтвердите текущий email", "Код истёк. Запросите новый")
+    if not _same_code(stored.get("old_code"), data.old_code):
         raise HTTPException(status_code=400, detail="Сначала подтвердите текущий email")
     
     # Check if new email is already used
     existing = await db.users.find_one({"email": data.new_email})
     if existing:
+        await email_change_codes.forgive(email)
         raise HTTPException(status_code=400, detail="Этот email уже используется")
     
     # Generate code for new email
     new_code = ''.join(secrets.choice('0123456789') for _ in range(6))
-    stored["new_code"] = new_code
-    stored["new_email"] = data.new_email
-    stored["expires_at"] = datetime.now(timezone.utc) + timedelta(minutes=15)
+    await email_change_codes.set(email, {"old_code": stored["old_code"], "new_code": new_code,
+                                         "new_email": data.new_email, "user_id": stored["user_id"]})
     
     # Send email to new address
     try:
@@ -2563,7 +2546,7 @@ async def email_change_send_new(data: EmailChangeSendNewRequest, current_user = 
 @auth_router.post("/email-change/complete")
 async def email_change_complete(data: EmailChangeCompleteRequest, current_user = Depends(get_current_user_local)):
     """Step 4: Complete email change"""
-    from server import db
+    from api.base import db
     
     user_email = current_user.get("email")
     user_id = current_user.get("id")
@@ -2578,18 +2561,11 @@ async def email_change_complete(data: EmailChangeCompleteRequest, current_user =
     
     email = user["email"].lower()
     
-    stored = email_change_codes.get(email)
-    if not stored:
-        raise HTTPException(status_code=400, detail="Процесс смены email не найден")
-    
-    if datetime.now(timezone.utc) > stored["expires_at"]:
-        del email_change_codes[email]
-        raise HTTPException(status_code=400, detail="Время истекло. Начните заново")
-    
-    if stored["old_code"] != data.old_code:
+    stored = await _try_code(email_change_codes, email, "Процесс смены email не найден", "Время истекло. Начните заново")
+    if not _same_code(stored.get("old_code"), data.old_code):
         raise HTTPException(status_code=400, detail="Неверный код старой почты")
     
-    if stored["new_code"] != data.new_code:
+    if not _same_code(stored.get("new_code"), data.new_code):
         raise HTTPException(status_code=400, detail="Неверный код новой почты")
     
     if stored["new_email"] != data.new_email:
@@ -2609,7 +2585,7 @@ async def email_change_complete(data: EmailChangeCompleteRequest, current_user =
         raise HTTPException(status_code=500, detail="Не удалось обновить email")
     
     # Clean up
-    del email_change_codes[email]
+    await email_change_codes.pop(email)
     
     return {"status": "success", "message": "Email успешно изменён"}
 
@@ -2617,8 +2593,8 @@ async def email_change_complete(data: EmailChangeCompleteRequest, current_user =
 
 # ==================== ADD EMAIL TO WALLET-ONLY USER ====================
 
-# In-memory storage for "add email" verification codes
-email_add_codes = {}
+# "add email" verification codes
+email_add_codes = SharedDict("email_add", 15 * 60)
 
 class EmailAddStartRequest(BaseModel):
     new_email: EmailStr
@@ -2631,7 +2607,7 @@ class EmailAddVerifyRequest(BaseModel):
 @auth_router.post("/email-add/start")
 async def email_add_start(data: EmailAddStartRequest, current_user = Depends(get_current_user_local)):
     """Send verification code to a new email so wallet-only user can attach it."""
-    from server import db
+    from api.base import db
     from email_service import send_email_with_code_async
     import secrets
 
@@ -2656,11 +2632,7 @@ async def email_add_start(data: EmailAddStartRequest, current_user = Depends(get
         raise HTTPException(status_code=400, detail="Этот email уже используется")
 
     code = ''.join(secrets.choice('0123456789') for _ in range(6))
-    email_add_codes[user.get("id")] = {
-        "code": code,
-        "new_email": new_email,
-        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
-    }
+    await email_add_codes.set(user.get("id"), {"code": code, "new_email": new_email})
 
     try:
         email_sent = await send_email_with_code_async(
@@ -2678,7 +2650,7 @@ async def email_add_start(data: EmailAddStartRequest, current_user = Depends(get
 @auth_router.post("/email-add/verify")
 async def email_add_verify(data: EmailAddVerifyRequest, current_user = Depends(get_current_user_local)):
     """Confirm code and attach email to the wallet-only user."""
-    from server import db
+    from api.base import db
 
     user_id = current_user.get("id")
     user_wallet = current_user.get("wallet_address")
@@ -2693,19 +2665,12 @@ async def email_add_verify(data: EmailAddVerifyRequest, current_user = Depends(g
     if user.get("email"):
         raise HTTPException(status_code=400, detail="К аккаунту уже привязан email")
 
-    stored = email_add_codes.get(user.get("id"))
-    if not stored:
-        raise HTTPException(status_code=400, detail="Запросите код заново")
-
-    if datetime.now(timezone.utc) > stored["expires_at"]:
-        del email_add_codes[user.get("id")]
-        raise HTTPException(status_code=400, detail="Код истёк. Запросите новый")
-
+    stored = await _try_code(email_add_codes, user.get("id"), "Запросите код заново", "Код истёк. Запросите новый")
     new_email = data.new_email.lower().strip()
     if stored["new_email"] != new_email:
         raise HTTPException(status_code=400, detail="Email не совпадает с тем, на который отправили код")
 
-    if stored["code"] != data.code:
+    if not _same_code(stored.get("code"), data.code):
         raise HTTPException(status_code=400, detail="Неверный код")
 
     # Last race-condition check
@@ -2722,14 +2687,14 @@ async def email_add_verify(data: EmailAddVerifyRequest, current_user = Depends(g
         }},
     )
 
-    del email_add_codes[user.get("id")]
+    await email_add_codes.pop(user.get("id"))
     return {"status": "success", "message": "Email успешно привязан", "email": new_email}
 
 
 @auth_router.post("/logout-all")
 async def logout_all_devices(credentials: HTTPAuthorizationCredentials = Depends(security)):
     """End every session of this account (e.g. a phone was lost); THIS device gets a fresh token."""
-    from server import db
+    from api.base import db
     try:
         payload = decode_access_token(credentials.credentials, SECRET_KEY, ALGORITHM)
     except JWTError:

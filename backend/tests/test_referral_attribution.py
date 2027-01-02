@@ -13,7 +13,7 @@ async def _run():
     from dotenv import load_dotenv
     from motor.motor_asyncio import AsyncIOMotorClient
     load_dotenv(os.path.join(_BACKEND_DIR, ".env"))
-    import server as srv
+    from server_parts import server as srv
     import auth_handler
     client = AsyncIOMotorClient(os.environ["MONGO_URL"])
     orig = srv.db

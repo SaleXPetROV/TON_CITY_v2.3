@@ -35,7 +35,7 @@ def _fresh_db(name="secfix"):
 
 
 def _all_paths():
-    import server
+    from server_parts import server
     from fastapi.routing import APIRoute, APIWebSocketRoute
 
     def walk(routes, prefix=""):
@@ -55,7 +55,7 @@ def test_dangerous_endpoints_are_gone_and_docs_are_off():
     assert "/api/auth/wallet-check" not in paths
     assert "/api/telegram/link-callback" not in paths
     assert "/api/auth/verify-wallet" in paths and "/api/auth/link-wallet" in paths   # sanity: the walk works
-    import server
+    from server_parts import server
     assert server.app.openapi_url is None and server.app.docs_url is None and server.app.redoc_url is None
     assert "/openapi.json" not in paths and "/docs" not in paths
 
@@ -88,7 +88,7 @@ def test_ambiguous_subject_opens_no_account():
 
 
 def test_main_dependency_refuses_preauth_and_ambiguous_tokens(monkeypatch):
-    import server as srv
+    from server_parts import server as srv
     from fastapi.security import HTTPAuthorizationCredentials
     db = _fresh_db()
     monkeypatch.setattr(srv, "db", db)
@@ -163,7 +163,7 @@ def test_ton_proof_accepts_the_owner_and_rejects_a_foreign_state_init(monkeypatc
 
 def test_verify_wallet_without_proof_is_refused(monkeypatch):
     from fastapi.testclient import TestClient
-    import server as srv
+    from server_parts import server as srv
     monkeypatch.setattr(srv, "db", _fresh_db())
     _, _, addr = _wallet(b"someone")
     r = TestClient(srv.app).post("/api/auth/verify-wallet", json={"address": addr})
@@ -172,7 +172,7 @@ def test_verify_wallet_without_proof_is_refused(monkeypatch):
 
 # ── item 3: link-wallet needs a proof; a new wallet starts a hold ──────────────
 def test_link_wallet_needs_a_proof_and_starts_a_hold(monkeypatch):
-    import server as srv
+    from server_parts import server as srv
     import auth_handler as ah
     from core.security_hold import active_hold
     db = _fresh_db()
@@ -247,7 +247,7 @@ def test_reauth_password_or_code_with_attempt_limit():
 def test_personal_socket_needs_the_owners_token(monkeypatch):
     from fastapi.testclient import TestClient
     from starlette.websockets import WebSocketDisconnect
-    import server as srv
+    from server_parts import server as srv
     db = _fresh_db()
     monkeypatch.setattr(srv, "db", db)
     run(db.users.insert_many([{"id": "victim", "email": "v@x.io"}, {"id": "me", "email": "me@x.io"}]))

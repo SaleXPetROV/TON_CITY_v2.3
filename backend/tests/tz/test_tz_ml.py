@@ -151,7 +151,7 @@ def test_m11_buff_expires_and_restart_does_not_extend(monkeypatch):
 @pytest.mark.tz("M12")
 def test_m12_snapshot_api_reference_willy_tick_match():
     import business_config as bc
-    import server
+    from server_parts import server
     from core import production
     from willy.seed import generated
     answers = {a["key"]: a["text"] for a in generated()}
@@ -329,7 +329,7 @@ def test_m14_two_workers_same_version_restart_and_rollback(recipes_restore):
 def test_m14_api_middleware_syncs_published_version(recipes_restore, monkeypatch):
     """Любой /api/ запрос другого worker'а подхватывает активную версию (middleware recipe_sync)."""
     import business_config as bc
-    import server
+    from server_parts import server
     versions = recipes_restore
     base = bc.get_production("helios", 1)
 
@@ -583,7 +583,7 @@ def test_m17_payback_marks_estimates_and_matches_formula():
 
 # ═══════════════════════════════ M18 ═══════════════════════════════
 async def _mm_world(db, monkeypatch, sellers):
-    import server
+    from server_parts import server
     import core.sale_notify
     import market_maker as mm
     monkeypatch.setattr(server, "db", db)
@@ -647,7 +647,7 @@ def test_m18_stock_target_scales_with_demand_and_sellers(monkeypatch):
 # ═══════════════════════════════ M19 ═══════════════════════════════
 @pytest.mark.tz("M19")
 def test_m19_public_plots_are_paginated(monkeypatch):
-    import server
+    from server_parts import server
 
     async def run(db):
         monkeypatch.setattr(server, "db", db)
@@ -660,7 +660,7 @@ def test_m19_public_plots_are_paginated(monkeypatch):
 
 @pytest.mark.tz("M19")
 def test_m19_public_businesses_dto_hides_private_fields(monkeypatch):
-    import server
+    from server_parts import server
 
     async def run(db):
         monkeypatch.setattr(server, "db", db)
@@ -721,7 +721,7 @@ RETIRED = [("get", "/api/warehouses/rentals"), ("post", "/api/warehouses/create-
 
 @pytest.mark.tz("L1")
 def test_l1_openapi_has_no_retired_routes():
-    import server
+    from server_parts import server
     paths = server.app.openapi()["paths"]
     for _, path in RETIRED:
         pattern = re.sub(r"/(x|w1)$", "/{", path)
@@ -730,7 +730,7 @@ def test_l1_openapi_has_no_retired_routes():
 
 @pytest.mark.tz("L1")
 def test_l1_old_contracts_get_410_and_change_nothing(monkeypatch):
-    import server
+    from server_parts import server
     from core.dependencies import get_current_user
 
     async def run(db):
@@ -779,7 +779,8 @@ def test_l1_no_calls_to_removed_functions():
 
 @pytest.mark.tz("L1")
 def test_l1_admin_credit_requires_2fa_second_admin_and_posting(monkeypatch):
-    import server
+    monkeypatch.setenv("ADMIN_TWO_PERSON", "1")
+    from server_parts import server
     from core import adjustments
 
     async def run(db):
@@ -879,7 +880,7 @@ def test_l2_disband_never_pays_more_than_treasury(monkeypatch, n):
 @pytest.mark.tz("L3")
 def test_l3_city_resale_revenue_is_posted_once(monkeypatch):
     """Покупка у City Market: выручка Города отражается в ledger/казне ровно один раз, повтор не дублирует."""
-    import server
+    from server_parts import server
     import core.sale_notify
     import market_maker as mm
 
@@ -1021,7 +1022,7 @@ def test_l6_twenty_collects_one_reward():
 
 @pytest.mark.tz("L6")
 def test_l6_admin_lot_removal_returns_once_and_replays(monkeypatch):
-    import server
+    from server_parts import server
     import core.notify
 
     async def run(db):

@@ -19,6 +19,8 @@ def rs(coro):
         db = client["test_gram_tz_" + uuid4().hex[:20]]
         try:
             assert (await client.admin.command("hello")).get("setName"), "нужен replica set"
+            # игра, которая всегда работала на этой версии: платежей «до обновления» нет
+            await db.system_status.insert_one({"_id": "deposit_cutoff", "utime": 0, "at": "", "requests_closed": True})
             return await coro(db)
         finally:
             await client.drop_database(db.name)

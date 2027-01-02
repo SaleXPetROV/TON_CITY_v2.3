@@ -31,7 +31,7 @@ class FakeBot:
 def test_bot_language_for_telegram_project_language_in_app(monkeypatch):
     from dotenv import load_dotenv
     load_dotenv(os.path.join(_BACKEND_DIR, ".env"))
-    import server
+    from server_parts import server
     import telegram_bot
     bot = FakeBot()
     monkeypatch.setattr(telegram_bot, "get_telegram_bot", lambda: bot)
@@ -109,7 +109,7 @@ def test_undelivered_reasons_are_told_apart(monkeypatch):
     import json
     from dotenv import load_dotenv
     load_dotenv(os.path.join(_BACKEND_DIR, ".env"))
-    import server
+    from server_parts import server
     import telegram_bot
     note = telegram_bot.TelegramBot._note_failure.__func__
     answers = {"blocked by the user": "Forbidden: bot was blocked by the user",

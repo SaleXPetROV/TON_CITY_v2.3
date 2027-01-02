@@ -54,7 +54,7 @@ def listing(key="L", seller="s", amount=10, price=0.003, resource="energy", age_
 
 async def trade_server(db, monkeypatch):
     """server.py, подключённый к одноразовой базе; уведомления и квесты замоканы."""
-    import server
+    from server_parts import server
     import core.sale_notify
     monkeypatch.setattr(server, "db", db)
     monkeypatch.setattr(server.quest_engine, "fire_sale", Mock())
@@ -338,7 +338,7 @@ def test_h4_retired_resale_endpoints_change_nothing(monkeypatch):
     from fastapi import FastAPI
 
     async def run(db):
-        import server
+        from server_parts import server
         monkeypatch.setattr(server, "db", db)
         await db.users.insert_many([{"id": "buyer", "balance_ton": 100.0}, {"id": "seller", "balance_ton": 0.0}])
         await db.plots.insert_one({"id": "p1", "owner": "seller", "is_resale": True, "resale_price": 1.0})
@@ -588,7 +588,7 @@ BANKER = SimpleNamespace(id="b", wallet_address=None)
 
 
 async def _credit_seed(db, monkeypatch):
-    import server
+    from server_parts import server
     from core import loan_funding, wallet
     monkeypatch.setattr(server, "db", db)
     await loan_funding.indexes(db)

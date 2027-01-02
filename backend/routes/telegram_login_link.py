@@ -79,6 +79,11 @@ async def _get_bot_username() -> Optional[str]:
         return None
 
 
+def forget_bot_username() -> None:
+    """The admin has connected another bot (core/bot_token.py)."""
+    _get_bot_username._cache = None  # type: ignore[attr-defined]
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 

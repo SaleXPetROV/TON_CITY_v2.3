@@ -19,7 +19,6 @@ import base64
 import importlib
 import io
 import logging
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -198,7 +197,7 @@ def test_rate_limit_key_ignores_client_headers():
 # ── 5: 2FA attempts (Telegram login) ───────────────────────────────────────────
 def test_telegram_2fa_is_locked_after_five_wrong_codes(monkeypatch):
     import pyotp
-    import server as srv
+    from server_parts import server as srv
     from routes import telegram_auth as ta
     from security.totp_crypto import encrypt_secret
     db = _db()
@@ -229,11 +228,17 @@ def test_notification_variables_are_escaped_and_nicknames_are_plain():
 
 
 # ── 7: logs ────────────────────────────────────────────────────────────────────
-def test_reset_code_is_not_logged(caplog):
+def test_reset_code_is_not_logged(caplog, monkeypatch):
+    import core.shared_dict as sd
     import email_service
+    db = _db()
+    monkeypatch.setattr(sd, "_db", lambda: db)
     caplog.set_level(logging.DEBUG)
-    email_service.store_reset_code("someone@x.io", "Zz9SECRET")
+    run(email_service.store_reset_code("someone@x.io", "Zz9SECRET"))
     assert "Zz9SECRET" not in caplog.text
+    row = run(db[sd.COLLECTION].find_one({}))                             # nor is it readable in the database
+    assert "Zz9SECRET" not in str(row) and "someone@x.io" not in str(row)
+    assert run(email_service.verify_reset_code("someone@x.io", "Zz9SECRET"))[0] is True
 
 
 # ── 8: parallel upgrades ───────────────────────────────────────────────────────
@@ -315,13 +320,16 @@ def test_avatar_only_real_pictures_reencoded():
 
 
 # ── 11: reset cooldown ─────────────────────────────────────────────────────────
-def test_password_reset_requests_have_a_cooldown():
+def test_password_reset_requests_have_a_cooldown(monkeypatch):
     import auth_handler as ah
-    ah._RESET_REQUESTS.clear()
-    assert ah._reset_request_allowed("x@y.io") is True
-    assert ah._reset_request_allowed("X@y.io") is False                    # same address, within a minute
-    ah._RESET_REQUESTS["x@y.io"] = [time.time() - 3000 + i for i in range(5)]
-    assert ah._reset_request_allowed("x@y.io") is False                    # 5 in the last hour
+    import core.shared_dict as sd
+    db = _db()
+    monkeypatch.setattr(sd, "_db", lambda: db)
+    assert run(ah._reset_request_allowed("x@y.io")) is True
+    assert run(ah._reset_request_allowed("X@y.io")) is False               # same address, within a minute
+    for allowed in (True, True, True, True, False):                        # 5 in an hour
+        run(ah._reset_gap.pop("x@y.io"))                                   # a minute has passed
+        assert run(ah._reset_request_allowed("x@y.io")) is allowed
 
 
 # ── 12: dead route modules ─────────────────────────────────────────────────────

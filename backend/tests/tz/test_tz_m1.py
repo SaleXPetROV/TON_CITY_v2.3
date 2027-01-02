@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+from core.db_indexes import ensure_tick
 import pytest
 from fastapi import HTTPException
 
@@ -37,7 +38,7 @@ async def pool(db, name="treasury:city", units=10**9, asset="real"):
 
 async def server_on(db, monkeypatch):
     """server.py на одноразовой базе; уведомления и квесты подменены."""
-    import server
+    from server_parts import server
     import core.notify
     import core.sale_notify
     await db.operation_receipts.create_index([("actor", 1), ("created_at", -1)])
@@ -215,6 +216,7 @@ def test_m2_chain_mismatch_is_rejected(field):
 @pytest.mark.tz("M2")
 def test_m2_manual_credit_needs_2fa_second_admin_and_never_doubles(monkeypatch):
     """Ручное зачисление: только finance+2FA, только подтверждённое событие, второй админ, без двойного credit."""
+    monkeypatch.setenv("ADMIN_TWO_PERSON", "1")
     import pyotp
     from security import totp_crypto
     from core import adjustments, deposits
@@ -239,10 +241,18 @@ def test_m2_manual_credit_needs_2fa_second_admin_and_never_doubles(monkeypatch):
                 await s.get_current_admin_with_2fa(SimpleNamespace(headers=headers), op)
         assert await s.finance_admin(op) == op
         body = {"ticket": "dep-1", "reason": "provider lost webhook", "delta": 999}
-        # событие ещё не подтверждено → ручной путь закрыт
+        # сеть ещё не набрала подтверждений → ручной путь закрыт (сервер сам перепроверяет платёж в сети)
         await deposits.detect(db, settings, candidate, "u")
-        with pytest.raises(HTTPException):
+        proven = deposits.evidence
+
+        async def too_early(network, h):
+            row, _ = await proven(network, h)
+            return row, int(row["mc_block_seqno"])
+        monkeypatch.setattr(deposits, "evidence", too_early)
+        with pytest.raises(HTTPException) as early:
             await s.admin_manual_credit_deposit(candidate["hash"], body, op)
+        assert early.value.detail == "awaiting_confirmations"
+        monkeypatch.setattr(deposits, "evidence", proven)
         eid = (await db.chain_events.find_one({}))["_id"]
         await deposits.confirm(db, settings, eid)
         proposal = await s.admin_manual_credit_deposit(candidate["hash"], body, op)
@@ -287,6 +297,7 @@ def test_m3_admin_resource_endpoint_cannot_overwrite_concurrent_tick(monkeypatch
 @pytest.mark.tz("M3")
 def test_m3_adjustment_double_click_dual_approval_and_journal(monkeypatch):
     """Повторный клик даёт одну операцию; без второго админа выдачи нет; правку можно восстановить по журналу."""
+    monkeypatch.setenv("ADMIN_TWO_PERSON", "1")
     from core import adjustments
 
     async def go(db):
@@ -528,7 +539,7 @@ def test_m7_stock_10_two_consumers_8_and_7_never_overspend_and_replay_once(monke
 
     async def scenario(db, order):
         bt = tick_env(monkeypatch, db)
-        await bt._ensure_economic_tick_indexes(db)
+        await ensure_tick(db)
         need = helios_need_per_minute()             # потребление helios L1 за минуту = «8»
         stock = round(need * 10 / 8, 6)                # запас «10»
         await db.users.insert_one({"id": "u", "resources": {"biomass": stock}})
@@ -560,7 +571,7 @@ def test_m7_twenty_businesses_twenty_workers_one_period(monkeypatch):
 
     async def go(db):
         bt = tick_env(monkeypatch, db)
-        await bt._ensure_economic_tick_indexes(db)
+        await ensure_tick(db)
         stock = round(helios_need_per_minute() * 3.5, 6)
         await db.users.insert_one({"id": "u", "resources": {"biomass": stock}})
         await db.businesses.insert_many([biz(f"b{i:02d}") for i in range(20)])
@@ -580,7 +591,7 @@ def test_m7_twenty_businesses_twenty_workers_one_period(monkeypatch):
 def test_m9_wear_reduction_really_changes_wear(monkeypatch):
     async def go(db):
         bt = tick_env(monkeypatch, db)
-        await bt._ensure_economic_tick_indexes(db)
+        await ensure_tick(db)
         from routes.buffs import RESOURCE_BUFFS
         spec = RESOURCE_BUFFS["war_protocol"]           # каталожный бафф «−25% к износу»
         boost = {"resource_id": "war_protocol", "effect_type": spec["effect_type"], "source": "player",
@@ -610,7 +621,7 @@ def test_m9_repair_between_ticks_is_not_overwritten(monkeypatch):
 
     async def go(db):
         bt = tick_env(monkeypatch, db)
-        await bt._ensure_economic_tick_indexes(db)
+        await ensure_tick(db)
         await db.users.insert_one({"id": "u", "balance_ton": 5, "bonus_balance": 0, "resources": {"biomass": 26}})
         base = datetime.now(timezone.utc)      # ремонт пишет реальное время, тик идёт рядом с ним
         await db.businesses.insert_one(biz("b", durability=60, at=base))
@@ -634,7 +645,7 @@ def test_m9_concurrent_repairs_and_tick_keep_invariants(monkeypatch):
 
     async def go(db):
         bt = tick_env(monkeypatch, db)
-        await bt._ensure_economic_tick_indexes(db)
+        await ensure_tick(db)
         await db.users.insert_one({"id": "u", "balance_ton": 5, "bonus_balance": 0, "resources": {"biomass": 26}})
         await db.businesses.insert_one(biz("b", durability=50))
         repair = _repair_endpoint(db)
@@ -744,7 +755,7 @@ def test_m10_published_maintenance_is_really_charged(monkeypatch):
 
     async def go(db):
         bt = tick_env(monkeypatch, db)
-        await bt._ensure_economic_tick_indexes(db)
+        await ensure_tick(db)
         published = get_business_full_stats("helios", 1)["costs"]["maintenance_daily_ton"]
         await db.users.insert_one({"id": "u", "balance_ton": 5, "bonus_balance": 0, "resources": {"biomass": 26}})
         await db.businesses.insert_one(biz("b", elapsed=timedelta(hours=1)))

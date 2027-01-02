@@ -2,27 +2,27 @@
 import logging
 
 from jwt import PyJWTError
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from auth_cookie import extract_token
+from core.asgi import Guard
 from core.auth_tokens import decode_access_token, find_user_by_sub
 from tutorial_steps import is_write_blocked_during_tutorial
 
 logger = logging.getLogger(__name__)
 
 
-class TutorialGuardMiddleware(BaseHTTPMiddleware):
+class TutorialGuardMiddleware(Guard):
     def __init__(self, app, db, secret_key: str, algorithm: str = "HS256"):
         super().__init__(app)
         self.db = db
         self.secret_key = secret_key
         self.algorithm = algorithm
 
-    async def dispatch(self, request, call_next):
-        if not is_write_blocked_during_tutorial(request.method, request.url.path):
-            return await call_next(request)
+    def applies(self, scope):
+        return is_write_blocked_during_tutorial(scope["method"], scope["path"])
 
+    async def dispatch(self, request, call_next):
         # Match CookieOrBearer exactly, including its precedence on mixed requests.
         token = extract_token(request)
         if not token:

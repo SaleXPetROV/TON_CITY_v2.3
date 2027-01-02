@@ -331,7 +331,7 @@ class TestDeeplinkLinkExisting:
 # ----------------------------------------------------------------------------
 class TestI18nSec2faNeedEmail:
     def test_all_9_langs_have_key(self):
-        with open("/app/frontend/src/lib/translations.js", encoding="utf-8") as f:
+        with open("/app/frontend/src/lib/translationsBase.js", encoding="utf-8") as f:
             content = f.read()
         assert "__sec2faEmailI18n" in content, "expected __sec2faEmailI18n block"
         for lang in ["en", "ru", "es", "zh", "fr", "de", "ja", "ko", "id"]:

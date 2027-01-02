@@ -24,7 +24,7 @@ from .helpers import (
     get_tax_rate, calculate_business_income, t
 )
 from .dependencies import get_current_user, get_current_admin, get_admin_user, security
-from .websocket import manager, ConnectionManager, online_users, last_activity
+from .websocket import manager, ConnectionManager
 
 __all__ = [
     # Database
@@ -55,5 +55,5 @@ __all__ = [
     'get_current_user', 'get_current_admin', 'get_admin_user', 'security',
     
     # WebSocket
-    'manager', 'ConnectionManager', 'online_users', 'last_activity',
+    'manager', 'ConnectionManager',
 ]

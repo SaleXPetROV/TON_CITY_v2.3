@@ -4,17 +4,16 @@ Monitors incoming TON transactions and credits internal balance
 """
 import logging
 import asyncio
+import time
 import uuid
-from pymongo.errors import DuplicateKeyError
 from datetime import datetime, timezone
-import os   
-from tonsdk.utils import Address
+import os
 
-def to_raw(address_str):
-    try:
-        return Address(address_str).to_string(is_user_friendly=False)
-    except Exception:
-        return address_str
+from fastapi import HTTPException
+
+from core import wallet
+
+MIN_UNMATCHED_NANO = 10**8          # 0.1 TON: smaller transfers from unknown wallets are not remembered
 
 
 logger = logging.getLogger(__name__)
@@ -39,218 +38,193 @@ class TONPaymentMonitor:
             self.page_size = int(os.environ.get("PAYMENT_PAGE_SIZE", "100"))
         except ValueError:
             self.page_size = 100
-        # Safety stop for pagination: never fetch more than this many pages in
-        # a single poll cycle. At page_size=100 this lets one poll cover up to
-        # 1000 transactions — i.e. 1000+ simultaneous deposits handled per
-        # 10-second tick (= 6 000+ tx/min sustained throughput).
-        self.max_pages_per_poll = 10
+        # Safety stop for pagination. A normal poll stops on its first page, where it meets the cursor; the deep
+        # limit matters only after a long outage: 50 pages are 5000 missed transactions read in one go.
+        self.max_pages_per_poll = 50
+        self._last_call = float("-inf")
+        self._last_status = (None, datetime.min.replace(tzinfo=timezone.utc))
         
     async def get_game_settings(self):
-        """Get game wallet settings from database"""
+        """Network settings with the chain and the address that are really used (core.deposits)."""
+        from core import deposits
         settings = await self.db.game_settings.find_one({"type": "ton_wallet"})
         if not settings:
-            # Create default settings
-            default_settings = {
-                "type": "ton_wallet",
-                "network": "testnet",  # testnet or mainnet
-                "receiver_address": "",  # Admin sets this
-                "last_checked_lt": 0,  # Logical time for transaction tracking
-                "created_at": datetime.now(timezone.utc).isoformat(),
-                "updated_at": datetime.now(timezone.utc).isoformat()
-            }
-            await self.db.game_settings.insert_one(default_settings)
-            settings = default_settings
-        
-        # PRIORITY 1: Check distribution smart contract address first
-        contract_settings = await self.db.admin_settings.find_one({"type": "distribution_contract"}, {"_id": 0})
-        if contract_settings and contract_settings.get("contract_address"):
-            settings["receiver_address"] = contract_settings.get("contract_address")
-            return settings
-        
-        # PRIORITY 2: Check admin_wallets if receiver_address is empty
-        if not settings.get("receiver_address"):
-            admin_wallet = await self.db.admin_wallets.find_one({}, {"_id": 0})
-            if admin_wallet and admin_wallet.get("address"):
-                settings["receiver_address"] = admin_wallet.get("address")
-        
-        return settings
-    
-    async def check_incoming_transactions(self):
-        """Check for new incoming TON transactions.
+            stamp = datetime.now(timezone.utc).isoformat()
+            settings = {"type": "ton_wallet", "network": "mainnet", "receiver_address": "",
+                        "created_at": stamp, "updated_at": stamp}
+            await self.db.game_settings.insert_one(settings)
+        return {**settings, "network": deposits.network_of(settings),
+                "receiver_address": await deposits.deposit_address(self.db)}
 
-        Pagination strategy
-        -------------------
-        Toncenter returns transactions newest-first. We persist a per-receiver
-        cursor `(last_seen_lt, last_seen_hash)` in `game_settings`. Each poll:
+    async def check_incoming_transactions(self, rescan_pages: int = 0):
+        """One poll: retry unfinished events, read new transactions of every project address, match late links.
 
-          1. Fetch the first page (`limit=page_size`).
-          2. Walk transactions oldest→newest *within the page* until we hit a
-             tx whose `lt <= last_seen_lt` (already processed) — at that point
-             stop, persist the newest seen `lt`, and return.
-          3. If the entire page is "new" (every tx is newer than our cursor),
-             fetch the next (older) page using `lt`/`hash` of the LAST tx as
-             the cursor and repeat. Capped by `max_pages_per_poll` so a bad
-             cursor or huge backlog can't stall the loop.
-
-        This guarantees no incoming deposit is ever missed, regardless of
-        burst size, as long as the cursor is up-to-date. First-ever poll
-        (cursor missing) processes ONLY the most-recent page so we don't
-        accidentally credit ancient transactions on a fresh deploy.
+        Each address keeps its own cursor (the newest `lt` read so far) per network. The cursor moves only after the
+        whole range down to it has been read: a failed request or a failed page leaves it where it was, so the next
+        poll reads the same range again (crediting is idempotent). `rescan_pages` — read that many pages of history
+        ignoring the cursor (admin «Проверить заново»); payments from before the update are only listed, never credited.
         """
+        from core import deposits
         try:
             settings = await self.get_game_settings()
-            receiver_address = settings.get("receiver_address")
-
-            if not receiver_address:
+            addresses = await deposits.receivers(self.db)
+            if not addresses:
+                await self._status(settings, "receiver_not_configured")
                 logger.warning("⚠️ Адрес получателя не настроен.")
-                return
-
-            from ton_integration import ton_client
-            from core import deposits
-            if settings.get("network") not in deposits.HOST:
-                raise ValueError("network_required")
-            async for row in self.db.chain_events.find({"state":{"$in":["detected","confirming","confirmed"]},
-                    "network":settings["network"],"recipient":deposits.raw(receiver_address)}).sort("checked_at",1).limit(50):
-                await self._process_event(settings, row["_id"])
-            receiver_raw = to_raw(receiver_address)
-
-            # Per-receiver cursor — persisted in the same game_settings doc so
-            # one Mongo write per poll keeps it cheap.
-            last_seen_lt = int(settings.get("last_seen_lt") or 0)
-            first_run = last_seen_lt == 0  # treat as fresh deploy
-
-            newest_lt_this_poll = last_seen_lt
-            total_processed = 0
-            bad_items = 0
-            page_lt: int | None = None
-            page_hash: str | None = None
-
-            for page_idx in range(self.max_pages_per_poll):
-                # Helper that tries user-friendly first, then raw, on the
-                # same lt/hash cursor (some providers normalise addresses).
-                async def _fetch(addr):
-                    return await ton_client.get_transaction_history(
-                        addr, limit=self.page_size, lt=page_lt, hash_=page_hash, network=settings["network"],
-                    )
-
-                try:
-                    transactions = await _fetch(receiver_address)
-                except Exception:
-                    transactions = await _fetch(receiver_raw)
-
-                if not isinstance(transactions, list):
-                    logger.warning(f"Unexpected tx-history payload type: {type(transactions).__name__} — skipping")
-                    return
-                if not transactions:
-                    break
-
-                stop_paginating = False
-                for tx in transactions:
-                    if not isinstance(tx, dict):
-                        bad_items += 1
-                        continue
-
-                    # Extract lt for cursor maintenance regardless of in_msg presence.
-                    tx_lt = 0
-                    try:
-                        tx_lt = int(tx.get("transaction_id", {}).get("lt", 0))
-                    except (TypeError, ValueError):
-                        tx_lt = 0
-                    if tx_lt > newest_lt_this_poll:
-                        newest_lt_this_poll = tx_lt
-
-                    # Cursor check — drop everything we've already processed.
-                    if not first_run and tx_lt and tx_lt <= last_seen_lt:
-                        stop_paginating = True
-                        continue
-
-                    tx_hash = tx.get("transaction_id", {}).get("hash")
-                    in_msg = tx.get("in_msg", {}) or {}
-                    sender_address = in_msg.get("source")
-                    try:
-                        value = int(in_msg.get("value", 0))
-                    except (TypeError, ValueError):
-                        value = 0
-
-                    if value <= 0 or not sender_address:
-                        continue
-
-                    sender_raw = to_raw(sender_address)
-                    user = await self.db.users.find_one({
-                        "$or": [
-                            {"wallet_address": sender_address},
-                            {"raw_address": sender_address},
-                            {"wallet_address": sender_raw},
-                            {"raw_address": sender_raw},
-                        ]
-                    }, {"_id": 0})
-
-                    if user:
-                        tx_data = {
-                            "hash": tx_hash,
-                            "sender": sender_address,
-                            "sender_raw": sender_raw,
-                            "amount": value,
-                            "utime": tx.get("utime", 0),
-                        }
-                        total_processed += int(bool(await self.process_incoming_payment(tx_data, settings)))
-                    else:
-                        logger.debug(f"Платеж от неизвестного адреса: {sender_address}")
-
-                # On first run we only ingest the FIRST page so we don't
-                # mass-credit ancient history when a new wallet is wired up.
-                if first_run:
-                    break
-
-                # If we already saw a tx older than our cursor, the rest of
-                # toncenter history is by definition older too → done.
-                if stop_paginating:
-                    break
-
-                # Otherwise the entire page is "new"; paginate further back.
-                # Use the OLDEST tx of this page as the next cursor.
-                tail = transactions[-1]
-                try:
-                    next_lt = int(tail.get("transaction_id", {}).get("lt", 0)) or None
-                    next_hash = tail.get("transaction_id", {}).get("hash")
-                except Exception:
-                    next_lt, next_hash = None, None
-                if not next_lt or not next_hash:
-                    break
-                page_lt, page_hash = next_lt, next_hash
-                logger.info(f"💸 Deposit backlog detected — paginating to lt={page_lt} (page {page_idx+2})")
-
-            if bad_items:
-                logger.warning(f"Skipped {bad_items} malformed tx entries this poll")
-
-            # Persist the newest lt we've seen so next poll only handles strictly
-            # newer transactions. Single write per poll keeps mongo load low.
-            if newest_lt_this_poll and newest_lt_this_poll != last_seen_lt:
-                await self.db.game_settings.update_one(
-                    {"type": "ton_wallet"},
-                    {"$set": {"last_seen_lt": newest_lt_this_poll}},
-                )
-            if total_processed:
-                logger.info(f"💰 Payment poll: credited {total_processed} deposits "
-                            f"(cursor → lt={newest_lt_this_poll})")
-
+                return {"credited": 0}
+            credited, failed = 0, None
+            for address in addresses:
+                own = {**settings, "receiver_address": address}
+                async for row in self.db.chain_events.find({"state": {"$in": ["detected", "confirming", "confirmed"]},
+                        "by_admin": {"$ne": True}, "network": own["network"], "recipient": deposits.raw(address)}).sort("checked_at", 1).limit(50):
+                    credited += int(bool(await self._process_event(own, row["_id"])))
+                n, error = await self._poll_address(own, rescan_pages)
+                credited += n
+                failed = failed or error
+            credited += await self._match_late_links(settings)
+            await self._status(settings, failed)
+            if credited:
+                logger.info(f"💰 Payment poll: credited {credited} deposits")
+            return {"credited": credited, "error": failed}
         except Exception as e:
             logger.error(f"❌ Error in monitor: {e}")
-    
+            return {"credited": 0, "error": type(e).__name__}
+
+    async def _poll_address(self, settings, rescan_pages=0):
+        """→ (credited, error). See check_incoming_transactions."""
+        from core import deposits
+        from ton_integration import ton_client
+        address, network = settings["receiver_address"], settings["network"]
+        cursor_id = f"{network}:{deposits.raw(address)}"
+        doc = await self.db.deposit_cursors.find_one({"_id": cursor_id})
+        if doc is None and network == "mainnet":
+            # the single cursor of the previous version (it was written for the address of the network settings)
+            legacy = await self.db.game_settings.find_one({"type": "ton_wallet"}) or {}
+            same = legacy.get("receiver_address") and deposits.raw(legacy["receiver_address"]) == deposits.raw(address)
+            doc = {"lt": int(legacy.get("last_seen_lt") or 0) if same and legacy.get("network") == "mainnet" else 0}
+        seen = int((doc or {}).get("lt") or 0)
+        first_run = seen == 0
+        pages = rescan_pages or (1 if first_run else self.max_pages_per_poll)
+        # a backlog deeper than one poll may read: go on from the page where the previous poll stopped
+        gap = {} if rescan_pages else (doc or {}).get("gap") or {}
+        newest, page_lt, page_hash = max(seen, int(gap.get("newest") or 0)), gap.get("lt"), gap.get("hash")
+        credited, complete = 0, False
+
+        for page in range(pages):
+            if not os.environ.get("TONCENTER_API_KEY"):        # the free tier allows one request a second
+                await asyncio.sleep(max(0, self._last_call + 1.1 - time.monotonic()))
+                self._last_call = time.monotonic()
+            rows = await ton_client.get_transaction_history(address, limit=self.page_size, lt=page_lt,
+                                                            hash_=page_hash, network=network)
+            if rows is None:
+                return credited, "toncenter_unavailable"       # cursor untouched: the range is read again
+            # the page after the first starts with the transaction the previous one ended with
+            fresh = [tx for tx in rows if (tx.get("transaction_id") or {}).get("hash") != page_hash or not page_hash]
+            for tx in fresh:
+                tid = tx.get("transaction_id") or {}
+                lt = int(tid.get("lt") or 0)
+                newest = max(newest, lt)
+                if not first_run and lt and lt <= seen:
+                    complete = True                            # everything above the cursor has been read
+                    if not rescan_pages:
+                        continue
+                message = tx.get("in_msg") or {}
+                value = int(message.get("value") or 0)
+                if value <= 0 or not message.get("source"):
+                    continue
+                try:
+                    credited += int(bool(await self.process_incoming_payment(
+                        {"hash": tid.get("hash"), "sender": message["source"], "amount": value,
+                         "utime": tx.get("utime", 0)}, settings)))
+                except HTTPException as exc:
+                    if exc.status_code >= 500:                 # our own trouble, not the transaction's: the cursor
+                        return credited, str(exc.detail)       # stays, the next poll reads the same range again
+                    # one odd transaction must never hold up everybody else's deposits
+                    logger.warning("Deposit %s skipped: %s", tid.get("hash"), exc.detail)
+            if not fresh:
+                complete = True
+            if not fresh or complete and not rescan_pages:
+                break
+            tail = rows[-1].get("transaction_id") or {}
+            page_lt, page_hash = tail.get("lt"), tail.get("hash")
+        if complete or first_run:
+            if newest > seen or gap:
+                await self.db.deposit_cursors.update_one({"_id": cursor_id}, {"$max": {"lt": newest}, "$unset": {"gap": ""}},
+                                                         upsert=True)
+        elif not rescan_pages:
+            logger.warning("Deposit backlog of %s is deeper than %s pages: the next poll goes on", cursor_id, pages)
+            await self.db.deposit_cursors.update_one({"_id": cursor_id}, {"$set": {
+                "lt": seen, "gap": {"lt": page_lt, "hash": page_hash, "newest": newest}}}, upsert=True)
+        return credited, None
+
     async def process_incoming_payment(self, transaction, settings=None):
         from core import deposits
         settings = settings or await self.get_game_settings()
-        sender = transaction["sender"]
-        addresses = [sender, deposits.raw(sender)]
-        users = await self.db.users.find({"$or":[{"wallet_address":{"$in":addresses}},
-            {"raw_address":{"$in":addresses}}]}, {"id":1}).limit(2).to_list(2)
-        if len(users)!=1:
+        settled = await deposits.settled_before_update(self.db, transaction["utime"])
+        h = deposits.canonical(transaction["hash"])
+        eid = wallet.key("ton_in", settings["network"], h, 0)
+        if (await self.db.chain_events.find_one({"_id": eid, "$or": [{"state": {"$in": ["credited", "review"]}},
+                                                                     {"by_admin": True}]}, {"_id": 1})
+                or await deposits.booked(self.db, h)):
             return False
-        eid = await deposits.detect(self.db, settings, transaction, users[0]["id"])
+        uid = await deposits.owner_of(self.db, transaction["sender"])
+        if not uid or settled:                                 # settled: kept for the admin to see, never credited
+            await self._remember_unmatched(transaction, settings, h, not settled)
+            return False
+        eid = await deposits.detect(self.db, settings, transaction, uid)
         return await self._process_event(settings, eid)
 
+    async def _remember_unmatched(self, transaction, settings, h, live):
+        """A payment from a wallet no account has linked: kept and shown to the admin instead of being lost."""
+        from core import deposits
+        if int(transaction["amount"]) < MIN_UNMATCHED_NANO:
+            return                                             # dust and advertising transfers
+        await self.db.unmatched_deposits.update_one(
+            {"_id": wallet.key("ton_in", settings["network"], h, 0)},
+            {"$setOnInsert": {"tx_hash": h, "network": settings["network"], "sender": deposits.raw(transaction["sender"]),
+                              "recipient": deposits.raw(settings["receiver_address"]),
+                              "nano": int(transaction["amount"]), "utime": int(transaction["utime"]),
+                              "live": bool(live), "state": "open", "created_at": wallet.utc()}}, upsert=True)
+
+    async def _match_late_links(self, settings):
+        """The player linked the wallet (ton_proof) after paying: credit what it sent since the update. Rows take turns
+        (the longest unchecked first), so old ones are never crowded out by transfers from strangers."""
+        from core import deposits
+        credited = 0
+        rows = await self.db.unmatched_deposits.find({"state": "open", "live": True, "network": settings["network"]}
+                                                     ).sort("checked_at", 1).limit(200).to_list(200)
+        if rows:
+            await self.db.unmatched_deposits.update_many({"_id": {"$in": [r["_id"] for r in rows]}},
+                                                         {"$set": {"checked_at": wallet.utc()}})
+        for row in rows:
+            uid = await deposits.owner_of(self.db, row["sender"])
+            if not uid:
+                continue
+            own = {**settings, "receiver_address": row["recipient"]}
+            try:
+                eid = await deposits.detect(self.db, own, {"hash": row["tx_hash"], "sender": row["sender"],
+                                                           "amount": row["nano"], "utime": row["utime"]}, uid)
+                await self.db.chain_events.update_one({"_id": eid}, {"$set": {"late_link": True}})
+                await self.db.unmatched_deposits.update_one({"_id": row["_id"]}, {"$set": {"state": "matched", "user_id": uid}})
+                credited += int(bool(await self._process_event(own, eid)))
+            except HTTPException as exc:
+                logger.warning("Unmatched deposit %s: %s", row["tx_hash"], exc.detail)
+        return credited
+
+    async def _status(self, settings, error):
+        """Last state of the monitor for the admin panel (written on a change or once a minute)."""
+        now = datetime.now(timezone.utc)
+        if error == self._last_status[0] and (now - self._last_status[1]).total_seconds() < 60:
+            return
+        self._last_status = (error, now)
+        fields = {"checked_at": now.isoformat(), "error": error, "network": settings["network"],
+                  "receiver": settings["receiver_address"]}
+        if not error:
+            fields["ok_at"] = now.isoformat()
+        await self.db.system_status.update_one({"_id": "deposit_monitor"}, {"$set": fields}, upsert=True)
+
     async def _process_event(self, settings, eid):
-        from core import deposits, wallet
+        from core import deposits
         try:
             await deposits.confirm(self.db, settings, eid)
             result = await deposits.credit(self.db, eid)
@@ -283,12 +257,11 @@ class TONPaymentMonitor:
             
             return True
         except Exception as exc:
-            from fastapi import HTTPException
-            changes = {"checked_at":wallet.utc(), "last_error":type(exc).__name__}
+            changes = {"checked_at":wallet.utc(), "last_error":getattr(exc,"detail",None) or type(exc).__name__}
             if isinstance(exc,HTTPException) and exc.status_code < 500:
-                changes.update(state="review",last_error=exc.detail)
+                changes.update(state="review")
             await self.db.chain_events.update_one({"_id":eid,"state":{"$ne":"credited"}},{"$set":changes})
-            logger.warning("Deposit event %s awaiting review or retry: %s", eid, type(exc).__name__)
+            logger.warning("Deposit event %s awaiting review or retry: %s", eid, changes["last_error"])
             return False
 
     async def distribute_deposit_to_wallets(self, amount_ton: float, tx_hash: str, user_id: str):
@@ -317,14 +290,14 @@ class TONPaymentMonitor:
             
             from ton_integration import ton_client
             
-            for wallet in wallets:
-                percentage = wallet.get("percentage", 0)
+            for target in wallets:
+                percentage = target.get("percentage", 0)
                 if percentage <= 0:
                     continue
                 
                 # Сумма для этого кошелька
                 wallet_amount = amount_ton * (percentage / 100)
-                wallet_address = wallet.get("address")
+                wallet_address = target.get("address")
                 
                 if wallet_amount > 0 and wallet_address:
                     distribution_id = str(uuid.uuid4())
@@ -374,8 +347,11 @@ class TONPaymentMonitor:
     
     async def ensure_indexes(self):
         """One deposit record per blockchain transaction (idempotent crediting)."""
+        from core import deposits
+        await deposits.open_books(self.db)
         await self.db.chain_events.create_index([("network",1),("tx_hash",1),("event_index",1)],unique=True)
         await self.db.chain_events.create_index([("state",1),("checked_at",1)])
+        await self.db.unmatched_deposits.create_index([("state",1),("live",1),("checked_at",1)])
         try:
             await self.db.deposits.create_index(
                 "tx_hash", unique=True, name="uniq_tx_hash",

@@ -12,7 +12,6 @@ from core.dtutils import to_aware
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import UpdateOne
 import os
 from dotenv import load_dotenv
@@ -42,58 +41,11 @@ TELEGRAM_API_BASE = os.environ.get(
 ).rstrip("/")
 
 
-# MongoDB connection
-mongo_url = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
-db_name = os.environ.get('DB_NAME', 'ton_city')
-
-# ── Shared MongoDB client for ALL background jobs ─────────────────────────
-# Previously every scheduled job created its OWN `AsyncIOMotorClient` on each
-# invocation. With ~11 jobs (some running every minute) that produced a
-# continuous stream of new connection pools — the driver's pool cleanup and
-# GC lag caused thousands of open connections to accumulate on the mongod
-# server. On restart the leaking process still held them open while the new
-# process opened another full set, which is enough to knock over a modest
-# MongoDB instance (or hit the 'too many open files' ulimit).
-#
-# We now keep exactly ONE shared client per Python process. All jobs read
-# `_get_shared_db()` and every previous `client.close()` inside a job is now
-# a no-op (the pool lives for the whole process lifetime).
-_shared_client: AsyncIOMotorClient | None = None
-_shared_db = None
-
-
 def _get_shared_db():
-    """Return the process-wide shared Motor database, creating the client once."""
-    global _shared_client, _shared_db
-    if _shared_client is None:
-        _shared_client = AsyncIOMotorClient(
-            mongo_url,
-            maxPoolSize=100,
-            minPoolSize=5,
-            maxIdleTimeMS=60000,
-            waitQueueTimeoutMS=10000,
-            serverSelectionTimeoutMS=10000,
-            connectTimeoutMS=10000,
-            retryWrites=True,
-        )
-        _shared_db = _shared_client[db_name]
-    return _shared_db
+    """The process's one database handle (core/mongo.py), personal data encrypted like everywhere else."""
+    from core.database import db
+    return db
 
-
-def _close_shared_client():
-    """Close the shared background-tasks client on interpreter shutdown."""
-    global _shared_client, _shared_db
-    if _shared_client is not None:
-        try:
-            _shared_client.close()
-        except Exception:
-            pass
-        _shared_client = None
-        _shared_db = None
-
-
-import atexit
-atexit.register(_close_shared_client)
 
 # Global scheduler
 scheduler: AsyncIOScheduler = None
@@ -137,34 +89,6 @@ def get_durability_multiplier(durability: float) -> float:
 # The shift rule lives in core/business_rules.py (one copy for the whole game).
 from core.business_rules import shift_is_active  # noqa: E402,F401  (re-exported)
 
-
-
-async def _ensure_economic_tick_indexes(db) -> None:
-    """Preserve existing unique indexes and continue if one legacy index conflicts."""
-    specs = {
-        "businesses": [[("id", 1)], [("owner", 1)], [("owner", 1), ("id", 1)], [("paused_reason", 1)]],
-        "users": [[(key, 1)] for key in ("id", "email", "wallet_address", "email_bidx", "wallet_address_bidx")],
-        "contracts": [[("vassal_business_id", 1), ("status", 1)], [("id", 1)]],
-        "notifications": [[("user_id", 1), ("type", 1), ("telegram_sent", 1)], [("type", 1), ("created_at", 1)]],
-        "market_listings": [[("seller_id", 1), ("status", 1)], [("seller_email", 1), ("status", 1)]],
-        "supply_contracts": [[("status", 1), ("id", 1)]],
-        "tender_contracts": [[("buyer_id", 1), ("status", 1)]],
-        "production_retries": [[("period_id", 1), ("status", 1)]],
-        "resource_transactions": [[("user_id", 1), ("period_id", 1)]],
-    }
-    for name, indexes in specs.items():
-        coll = db[name]
-        try:
-            existing = {tuple(i["key"].items()) async for i in coll.list_indexes()}
-        except Exception:
-            existing = set()
-        for fields in indexes:
-            if tuple(fields) in existing:
-                continue
-            try:
-                await coll.create_index(fields)
-            except Exception:
-                logger.warning("Economic tick index unavailable: %s %s", name, fields, exc_info=True)
 
 
 # ==================== MAIN ECONOMIC TICK ====================
@@ -420,8 +344,6 @@ async def midnight_decay():
         except Exception as e:
             logger.error(f"❌ Tech Umbrella rent error: {e}")
         
-        # (shared client — no per-job close)
-        pass
         
     except Exception as e:
         logger.error(f"❌ MIDNIGHT DECAY FAILED: {e}")
@@ -580,8 +502,6 @@ async def process_credits():
             except Exception:
                 logger.exception("Credit processing failed for %s", credit.get("id"))
         logger.info("✅ Credit processing complete")
-        # (shared client — no per-job close)
-        pass
         
     except Exception as e:
         logger.error(f"❌ Credit processing error: {e}")
@@ -685,8 +605,6 @@ async def process_warehouse_spoilage():
                       i18n_key="warehouse_spoilage", i18n_vars={"spoilage": spoilage})
         
         logger.info(f"✅ Warehouse spoilage: {spoiled_count} users affected")
-        # (shared client — no per-job close)
-        pass
     except Exception as e:
         logger.error(f"❌ Warehouse spoilage error: {e}")
 
@@ -826,15 +744,11 @@ async def send_withdrawal_unlock_notifications():
         }).to_list(100)
         
         if not scheduled:
-            # (shared client — no per-job close)
-            pass
             return
         
         bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
         if not bot_token:
             logger.warning("TELEGRAM_BOT_TOKEN not set, skipping withdrawal unlock notifications")
-            # (shared client — no per-job close)
-            pass
             return
         
         import aiohttp
@@ -900,8 +814,6 @@ async def send_withdrawal_unlock_notifications():
                         {"$set": {"error": str(e)}}
                     )
         
-        # (shared client — no per-job close)
-        pass
         
     except Exception as e:
         logger.error(f"❌ Withdrawal unlock notification error: {e}")
@@ -948,22 +860,20 @@ async def expire_alliance_contracts():
         if expired_count:
             logger.info(f"⏳ Alliance contracts expired: {expired_count}")
 
-        # (shared client — no per-job close)
-        pass
     except Exception as e:
         logger.error(f"❌ expire_alliance_contracts error: {e}")
 
 
 async def publish_scheduled_announcements():
     """Publish announcements whose scheduled_at time has arrived — one at a time, under the same database lock as
-    a manual «Отправить» (server._broadcast_lock_take), so two fan-outs never overlap, whatever process runs them."""
+    a manual «Отправить» (api.announcements._broadcast_lock_take), so two fan-outs never overlap, whatever process runs them."""
     try:                                                   # auto-translations of announcements live one day
         import announcement_i18n as _ai18n
         await _ai18n.cleanup(_get_shared_db())
     except Exception:
         pass
     try:
-        import server as _srv
+        from api import announcements as _srv
         if getattr(_srv, "_broadcast_active", False):
             return                                   # a fan-out is running here: retry on the next tick
         db = _get_shared_db()
@@ -1324,13 +1234,6 @@ def start_scheduler():
     if not scheduler.running:
         scheduler.start()
         logger.info("🚀 Scheduler started")
-        # Ensure economic-tick indexes exist as soon as the leader starts.
-        # `bulk_write` filters on {"id": ...} explode without them; the
-        # per-collection create_index calls are idempotent and cheap.
-        try:
-            asyncio.create_task(_ensure_economic_tick_indexes(_get_shared_db()))
-        except Exception as _e:
-            logger.warning(f"[scheduler] index bootstrap task failed: {_e}")
         # Immediately run a tender clearing pass on startup to catch up on any
         # contracts that became overdue while the backend was offline.
         try:
@@ -1393,8 +1296,6 @@ async def process_auto_withdrawals():
         
         if not seed:
             logger.warning("💸 No withdrawal wallet configured - skipping auto withdrawals")
-            # (shared client — no per-job close)
-            pass
             return
         
         # 1. Process instant withdrawals (process immediately)
@@ -1438,8 +1339,6 @@ async def process_auto_withdrawals():
         for tx in held:
             await process_single_withdrawal(db, tx, seed)
         
-        # (shared client — no per-job close)
-        pass
         logger.info("💸 === AUTO WITHDRAWAL PROCESSOR COMPLETED ===")
         
     except Exception as e:

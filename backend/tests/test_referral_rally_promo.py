@@ -1,5 +1,7 @@
 """Backend tests for Referral Rally promo campaign (iteration 1)."""
 import os
+import io  # noqa: E402
+from server_parts import source  # noqa: E402
 import pytest
 import requests
 from datetime import datetime, timedelta, timezone
@@ -277,7 +279,7 @@ class TestFinalizeFlow:
 class TestActivationBonusWired:
     """Verify maybe_pay_activation_bonus is imported at all 4 plot-buy sites."""
     def test_import_present_in_server(self):
-        with open("/app/backend/server.py", "r") as f:
+        with io.StringIO(source()) as f:
             content = f.read()
         occurrences = content.count("from promo_service import maybe_pay_activation_bonus")
         assert occurrences >= 4, f"expected 4 imports, found {occurrences}"

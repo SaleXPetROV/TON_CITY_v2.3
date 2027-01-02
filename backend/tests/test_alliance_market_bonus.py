@@ -10,7 +10,7 @@ mongomock_motor = pytest.importorskip("mongomock_motor")
 
 
 def test_market_tax_is_one_point_lower_for_a_level5_alliance(monkeypatch):
-    import server as srv
+    from server_parts import server as srv
     db = mongomock_motor.AsyncMongoMockClient()["mkt"]
     monkeypatch.setattr(srv, "db", db)
 

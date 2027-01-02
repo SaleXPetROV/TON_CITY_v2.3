@@ -9,10 +9,14 @@ from core.referral_qualification import purchase as referral_purchase
 import logging
 import os
 import uuid
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request, Response
 
+import city_waves
+from core.bg import spawn_bg
 from core.dependencies import get_current_user
+from core.map_snapshot import MapSnapshot
 from core.models import User
 from core.helpers import (
     get_user_identifiers as _helper_gui,
@@ -21,7 +25,8 @@ from core.helpers import (
     resolve_business_config,
 )
 from business_config import BUSINESSES, PATRON_BONUSES, TIER_TAXES, RESOURCE_WEIGHTS, RESOURCE_TYPES
-from ton_island import generate_ton_island_map, ZONES
+from city_island import island_cell
+from ton_island import ZONES
 from game_systems import get_production, get_consumption_breakdown, get_storage_capacity
 
 LIMIT_TEXT = {   # the per-player business limit (owned + rented + rented out + empty lots)
@@ -65,23 +70,8 @@ def create_ton_island_router(db):
     @router.get("/config")
     async def get_app_config():
         """Get application configuration"""
-        deposit_address = ""
-
-        # PRIORITY 1: Check distribution smart contract address first
-        contract_settings = await db.admin_settings.find_one({"type": "distribution_contract"}, {"_id": 0})
-        if contract_settings and contract_settings.get("contract_address"):
-            deposit_address = contract_settings.get("contract_address", "")
-
-        # PRIORITY 2: Fallback to admin_wallets (direct wallet addresses)
-        if not deposit_address:
-            admin_wallet = await db.admin_wallets.find_one({}, {"_id": 0, "address": 1})
-            deposit_address = admin_wallet.get("address", "") if admin_wallet else ""
-
-        # PRIORITY 3: Fallback to game_settings
-        if not deposit_address:
-            game_settings = await db.game_settings.find_one({"type": "ton_wallet"}, {"_id": 0})
-            if game_settings:
-                deposit_address = game_settings.get("receiver_address", "") or game_settings.get("receiver_address_display", "")
+        from core import deposits
+        deposit_address = await deposits.deposit_address(db)      # the same address the payment monitor watches
 
         return {
             "support_telegram": os.environ.get("SUPPORT_TELEGRAM", "https://telegram.me/support"),
@@ -103,102 +93,24 @@ def create_ton_island_router(db):
             "patron_bonuses": PATRON_BONUSES,
         }
 
+    city_map = MapSnapshot(db)
+
     @router.get("/island")
-    async def get_ton_island():
-        """Get GRAM Island map data"""
-        # The game runs on the NEW city map: if the database still has the old island,
-        # switch right now (once, locked across processes) before answering.
-        try:
-            from city_switch import ensure_new_city_map
-            await ensure_new_city_map(db)
-        except Exception as _se:
-            logger.error(f"city map switch: {_se}")
-        # Check if island exists in DB
-        island = await db.islands.find_one({"id": "ton_island"}, {"_id": 0})
-
-        if not island:
-            # Generate and store — a fresh database starts with the NEW city map
-            from city_island import build_city_island
-            island = build_city_island()
-            await db.islands.insert_one(island.copy())
-
-        # Merge ownership data from plots collection
-        plots = await db.plots.find({"island_id": "ton_island", "archived": {"$ne": True}}, {"_id": 0}).to_list(None)
-        from core.plots import prefer_owned
-        plots_map = prefer_owned(plots)                     # a cell with 2 records: the owned one wins
-
-        # Merge businesses data
-        businesses = await db.businesses.find({"island_id": "ton_island"}, {"_id": 0, "storage": 0, "produced_total": 0}).to_list(None)
-        businesses_map = {(b["x"], b["y"]): b for b in businesses}
-
-        cells = island.get("cells", [])
-
-        # Collect unique owner IDs to batch load avatars
-        owner_ids = set()
-        for cell in cells:
-            x, y = cell["x"], cell["y"]
-            plot = plots_map.get((x, y))
-            if plot and plot.get("owner"):
-                owner_ids.add(plot.get("owner"))
-
-        # Load user avatars
-        users_with_avatars = {}
-        if owner_ids:
-            users = await db.users.find(
-                {"$or": [{"id": {"$in": list(owner_ids)}}, {"wallet_address": {"$in": list(owner_ids)}}]},
-                {"_id": 0, "id": 1, "wallet_address": 1, "avatar": 1, "username": 1, "alliance_tag": 1}
-            ).to_list(None)                       # every owner (was capped at 100 -> missing names)
-            for u in users:
-                users_with_avatars[u.get("id")] = u
-                if u.get("wallet_address"):
-                    users_with_avatars[u.get("wallet_address")] = u
-
-        for cell in cells:
-            x, y = cell["x"], cell["y"]
-            plot = plots_map.get((x, y))
-            if plot:
-                cell["owner"] = plot.get("owner")
-                # ALWAYS resolve the CURRENT username/avatar from user data so a
-                # player who renames themselves in Settings shows their latest
-                # name on the map (falls back to the denormalized value).
-                owner_user = users_with_avatars.get(plot.get("owner"))
-                cell["owner_username"] = (owner_user.get("username") if owner_user else None) or plot.get("owner_username")
-                cell["owner_avatar"] = owner_user.get("avatar") if owner_user else plot.get("owner_avatar")
-                cell["owner_alliance_tag"] = (owner_user or {}).get("alliance_tag")
-
-            business = businesses_map.get((x, y))
-            if business:
-                biz_type = business.get("business_type", "")
-                biz_level = business.get("level", 1)
-                biz_config = resolve_business_config(biz_type)
-                cell["business"] = {
-                    "id": business.get("id"),
-                    "type": biz_type,
-                    "level": biz_level,
-                    "tier": biz_config.get("tier", 1),
-                    "icon": biz_config.get("icon", "🏢"),
-                    "produces": biz_config.get("produces"),
-                    "base_production": get_production(biz_type, biz_level),
-                    "skin_group": business.get("skin_group") or "standard",
-                    # state for the owner's status icons on the map
-                    "durability": business.get("durability", 100),
-                    "shift_ends_at": business.get("shift_ends_at"),
-                    "work_status_reason": business.get("work_status_reason"),
-                    "is_zero_business": bool(business.get("is_zero_business")),
-                }
-
-        # Count statistics
-        owned = sum(1 for c in cells if c.get("owner"))
-        with_business = sum(1 for c in cells if c.get("business"))
-
-        island["stats"] = {
-            "total_cells": len(cells),
-            "owned_cells": owned,
-            "available_cells": len(cells) - owned,
-            "businesses": with_business,
-        }
-
-        return island
+    async def get_ton_island(request: Request, since: Optional[str] = None, fresh: bool = False):
+        """The whole map (prepared once for everybody — core/map_snapshot.py).
+        `since` = the `snapshot` the page already has: the answer then holds only the lots that differ.
+        `fresh=1` right after the player's own action on the map: the answer is newer than the request."""
+        snap = await city_map.get(fresh)
+        headers = {"ETag": f'"{snap.version}"', "Cache-Control": "no-cache", "Vary": "Accept-Encoding"}
+        if since:
+            changes = city_map.changes(snap, since)
+            if changes is not None:
+                return Response(changes, media_type="application/json", headers={"Cache-Control": "no-store"})
+        elif snap.version in request.headers.get("if-none-match", ""):
+            return Response(status_code=304, headers=headers)
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            return Response(snap.packed, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
+        return Response(snap.body, media_type="application/json", headers=headers)
 
     @router.get("/island/expansion")
     async def get_island_expansion():
@@ -209,19 +121,7 @@ def create_ton_island_router(db):
     @router.get("/island/cell/{x}/{y}")
     async def get_island_cell(x: int, y: int):
         """Get fresh data for a specific cell on GRAM Island"""
-        # Get island
-        island = await db.islands.find_one({"id": "ton_island"}, {"_id": 0})
-        if not island:
-            island = generate_ton_island_map()
-            await db.islands.insert_one(island.copy())
-
-        # Find cell
-        cell = None
-        for c in island["cells"]:
-            if c["x"] == x and c["y"] == y:
-                cell = c.copy()
-                break
-
+        cell = await island_cell(db, x, y)
         if not cell:
             raise HTTPException(status_code=404, detail="Cell not found")
 
@@ -303,19 +203,7 @@ def create_ton_island_router(db):
           • Funds are deducted ONLY after the claim succeeds. If any post-claim
             step fails we roll back the plot (and any inserted business).
         """
-        # Get island
-        island = await db.islands.find_one({"id": "ton_island"}, {"_id": 0})
-        if not island:
-            island = generate_ton_island_map()
-            await db.islands.insert_one(island.copy())
-
-        # Find cell
-        cell = None
-        for c in island["cells"]:
-            if c["x"] == x and c["y"] == y:
-                cell = c
-                break
-
+        cell = await island_cell(db, x, y)
         if not cell:
             raise HTTPException(status_code=404, detail="Участок не найден")
 
@@ -420,7 +308,9 @@ def create_ton_island_router(db):
         price_ton = cell.get("price_ton", cell.get("price", 5.0))
         price_city = cell.get("price_city", price_ton * 1000)  # 1 TON = 1000 $CITY
         if trial:
-            return await claim_trial(db, user["id"], dict(cell, x=x, y=y), trial_type, price_ton, register_trial)
+            claimed = await claim_trial(db, user["id"], dict(cell, x=x, y=y), trial_type, price_ton, register_trial)
+            spawn_bg(city_waves.check(db), "city waves")
+            return claimed
 
         # Balance is stored as balance_ton, convert to $CITY for comparison.
         # Spend BONUS funds first, then real balance.
@@ -645,7 +535,9 @@ def create_ton_island_router(db):
         except Exception as _e:
             logger.debug(f"check_partner_conditions (island buy) failed: {_e}")
 
-        # H14: the city opens a new block of districts when the owned share reaches the threshold
+        # the next 60 lots open when 95% of the open ones are taken; the buyer does not wait for it
+        spawn_bg(city_waves.check(db), "city waves")
+        # H14: the city opens a new block of districts (off unless the admin settings turn it on)
         try:
             from city_expansion import ensure_capacity
             await ensure_capacity(db)

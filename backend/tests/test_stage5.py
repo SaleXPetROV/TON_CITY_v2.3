@@ -10,7 +10,8 @@ from test_wallet_commands import isolated
 
 
 async def setup(db, monkeypatch):
-    import server, core.sale_notify
+    import core.sale_notify
+    from server_parts import server
     await db.operation_receipts.create_index([("actor",1),("created_at",-1)])
     monkeypatch.setattr(server, "db", db)
     monkeypatch.setattr(server.quest_engine, "fire_sale", Mock())
@@ -197,6 +198,7 @@ def test_daily_audit_separates_claims_and_detects_one_gram(monkeypatch):
 
 
 def test_admin_adjustments_concurrent_tick_and_replay(monkeypatch):
+    monkeypatch.setenv("ADMIN_TWO_PERSON", "1")
     from core import adjustments
     async def run(db):
         s=await setup(db,monkeypatch)

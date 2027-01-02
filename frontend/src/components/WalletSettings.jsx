@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import { toast } from 'sonner';
 import axios from 'axios';
 import { formatErrorDetail, getApiErrorMessage } from '@/lib/apiErrors';
+import DepositCheck from './admin/DepositCheck';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -40,7 +41,7 @@ export default function WalletSettings({ token }) {
   const [savingTelegram, setSavingTelegram] = useState(false);
   
   // Form
-  const [network, setNetwork] = useState('testnet');
+  const [network, setNetwork] = useState('mainnet');
 
   // Admin 2FA gate helper: mutating /api/admin/* calls go through the global
   // Admin2FAGateMiddleware, which — when the admin has TOTP enabled — requires
@@ -107,7 +108,7 @@ export default function WalletSettings({ token }) {
       
       const s = settingsRes.data;
       setSettings(s);
-      setNetwork(s.network || 'testnet');
+      setNetwork(s.network || 'mainnet');
       setDeposits(depositsRes.data.deposits || []);
       setWallets(walletsRes.data.wallets || []);
       
@@ -275,12 +276,12 @@ export default function WalletSettings({ token }) {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="testnet">
+              {(settings?.testnet_allowed || network === 'testnet') && <SelectItem value="testnet">
                 <div className="flex items-center gap-2">
                   <Badge variant="secondary">Test</Badge>
                   <span>Testnet (для тестирования)</span>
                 </div>
-              </SelectItem>
+              </SelectItem>}
               <SelectItem value="mainnet">
                 <div className="flex items-center gap-2">
                   <Badge variant="default" className="bg-green-500">Live</Badge>
@@ -531,6 +532,8 @@ export default function WalletSettings({ token }) {
         </CardContent>
       </Card>
       
+      <DepositCheck api={API} token={token} adminPost={adminPost} />
+
       {/* Recent Deposits */}
       <Card className="bg-white/5 border-white/10">
         <CardHeader>
@@ -549,14 +552,14 @@ export default function WalletSettings({ token }) {
                   >
                     <div>
                       <div className="font-mono text-sm text-white">
-                        {deposit.from_address?.slice(0, 10)}...{deposit.from_address?.slice(-8)}
+                        {(deposit.from_address || deposit.wallet_address || '').slice(0, 10)}...{(deposit.from_address || deposit.wallet_address || '').slice(-8)}
                       </div>
                       <div className="text-xs text-gray-400">
                         {new Date(deposit.created_at).toLocaleString()}
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="font-bold text-green-400">+{deposit.amount} GRAM</div>
+                      <div className="font-bold text-green-400">+{deposit.amount ?? deposit.amount_ton} GRAM</div>
                       <Badge variant={deposit.status === 'completed' ? 'default' : 'secondary'}>
                         {deposit.status === 'completed' ? 'Зачислено' : deposit.status}
                       </Badge>

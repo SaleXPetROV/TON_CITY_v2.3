@@ -9,7 +9,7 @@
  *
  * Targets are lists of selectors: the first VISIBLE one is used (phone bottom bar vs computer sidebar).
  * `{bid}` / `{lot}` / `{prod}` / `{raw}` are filled from the server facts (GET /api/guide).
- * Texts live in guideI18n.js under the step id, in all 9 languages; the numbers in them come from the facts too.
+ * Texts live in guideTexts.js under the step id, in all 9 languages; the numbers in them come from the facts too.
  */
 
 export const TOTAL = 62;

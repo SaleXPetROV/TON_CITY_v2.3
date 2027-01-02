@@ -25,6 +25,8 @@ Since notify_user is an internal helper (no HTTP surface), we use asyncio
 to invoke it directly against the shared MongoDB.
 """
 import asyncio
+import io  # noqa: E402
+from server_parts import source  # noqa: E402
 import os
 import re
 import sys
@@ -260,7 +262,7 @@ class TestNotifyWithdrawalApprovedRemoved:
         """server.py::admin_approve_withdrawal must NOT call
         bot.notify_withdrawal_approved (single fan-out only via notify_user).
         """
-        with open("/app/backend/server.py") as f:
+        with io.StringIO(source()) as f:
             src = f.read()
         # Find admin_approve_withdrawal function
         m = re.search(

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import axios from "axios";
 import { BrowserRouter, Routes, Route, useLocation, useNavigate, Navigate } from "react-router-dom";
 import { LazyTonProvider } from "@/lib/tonconnect-lazy";
@@ -9,7 +9,8 @@ import CityBackground from "@/components/CityBackground";
 import QuestHighlighter from "@/components/QuestHighlighter";
 import { LanguageProvider } from "@/context/LanguageContext";
 import FirstLanguagePicker from "@/components/FirstLanguagePicker";
-import { translations } from "@/lib/translations";
+import { loadLanguage, textOf } from "@/lib/lang";
+import { lazy } from "@/lib/patientImport";
 import LandingPage from "@/pages/LandingPage";
 import AuthPage from '@/pages/AuthPage';
 import GoogleCallback from '@/pages/GoogleCallback';
@@ -490,10 +491,8 @@ function App() {
       if (pending) {
         localStorage.removeItem('ton_city_mode_toast');
         const lang = localStorage.getItem('ton_city_lang') || 'en';
-        const dict = translations[lang] || translations.en;
         const key = pending === 'demo' ? 'demoModeSwitchToast' : 'realModeSwitchToast';
-        const msg = dict[key] || translations.en[key];
-        setTimeout(() => toast.info(msg), 300);
+        loadLanguage(lang).then(() => setTimeout(() => toast.info(textOf(lang, key)), 300));
       }
     } catch (e) { /* ignore */ }
   }, []);

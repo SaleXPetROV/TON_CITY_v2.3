@@ -11,6 +11,18 @@ A = {
 5. Avant la fin du bail, passez l’entreprise au niveau 1 : elle reste à vous pour toujours.
 > Ci-dessous, la vérification de votre compte : ce qui est fait et la suite.""",
     ),
+    "account": dict(
+        t="Connexion et compte",
+        s="Comment se connecter, lier un autre moyen et récupérer l’accès.",
+        b="""Connectez-vous comme vous voulez :
+- **Telegram** : un seul bouton ; dans Telegram, le jeu s’ouvre tout de suite.
+- **E-mail et mot de passe** : un code reçu par e-mail peut être demandé.
+- **Google**, un **portefeuille TON** ou une **Passkey**, si vous en avez ajouté une.
+- Liez plusieurs moyens dans les Réglages : e-mail, Telegram, portefeuille. Vous ne perdrez pas l’accès et jouerez avec un seul compte dans le navigateur et dans Telegram.
+- Mot de passe oublié ? Utilisez le lien de l’écran de connexion : un code arrive par e-mail.
+- Le nom, l’avatar et la langue se changent dans les Réglages. L’écran de sécurité permet de se déconnecter de tous les appareils à la fois.
+> Un second compte sur le même appareil n’apporte aucun avantage : les échanges entre ces comptes ne comptent ni pour les ligues ni pour la saison.""",
+    ),
     "balances": dict(
         t="Monnaies et soldes",
         s="$CITY, GRAM et trois comptes : principal, bonus et gelé.",
@@ -113,10 +125,12 @@ Le menu ☰ contient le Wiki, l’Historique, les Récompenses, le Marketplace, 
     "districts": dict(
         t="Quartiers et emplacements en vente",
         s="Pourquoi on ne peut pas acheter n’importe quel emplacement.",
-        b="""La ville s’ouvre quartier par quartier. Vous ne pouvez acheter qu’un emplacement d’un quartier ouvert, parmi ceux déjà mis en vente.
-- Les nouveaux quartiers et emplacements s’ouvrent peu à peu : suivez « En vente » et les annonces.
+        b="""La ville s’ouvre peu à peu. Vous ne pouvez occuper ou acheter qu’un emplacement d’un quartier ouvert, parmi ceux déjà mis en vente.
+- Les emplacements s’ouvrent par lots de {{wave_lots}}. Dès que les joueurs occupent {{wave_pct}} % des emplacements ouverts, le lot suivant s’ouvre tout seul.
+- Les entreprises d’échelon 1 s’ouvrent d’abord ; quand il n’y en a plus, celles d’échelon 2, puis d’échelon 3. Les types d’entreprise et les quartiers s’ouvrent à parts égales.
+- Tous les emplacements ouverts sont dans la liste « En vente », en bas de la carte.
 - Un quartier fermé se voit sur la carte, mais rien ne s’y achète encore.
-- Quand 80 % de toutes les parcelles sont prises, la ville ajoute un nouveau bloc de 4 quartiers avec les mêmes types d’entreprise — au plus une fois par jour.""",
+- Le nombre d’emplacements est limité. Quand tous sont pris, une entreprise ne s’achète plus qu’à un autre joueur, sur le Marketplace.""",
     ),
     "tiers": dict(
         t="Échelons d’entreprise",
@@ -388,10 +402,13 @@ GRAM CITY met l’entreprise saisie en vente. La vente rembourse d’abord la de
         t="Recharge",
         s="Comment mettre des GRAM sur le compte principal.",
         b="""1. Touchez le solde → « Recharger ».
-2. Connectez un portefeuille : Tonkeeper, Telegram Wallet ou un autre.
-3. Envoyez des GRAM. **GRAM est la monnaie TON : envoyez uniquement des TON.**
-4. L’argent arrive sur le compte principal : 1 GRAM = {{city_per_gram}} $CITY.
-> N’envoyez que depuis le portefeuille connecté à votre compte.""",
+2. Liez un portefeuille directement dans cette fenêtre : Tonkeeper, Telegram Wallet ou un autre.
+3. Indiquez le montant (dès {{deposit_min}} GRAM) et confirmez le transfert dans le portefeuille. **GRAM est la monnaie TON : envoyez uniquement des TON.**
+4. L’argent arrive tout seul sur le compte principal, en général en quelques minutes : 1 GRAM = {{city_per_gram}} $CITY.
+- Le jeu vous reconnaît au portefeuille d’où vient le transfert. N’envoyez que depuis le portefeuille lié à votre compte.
+- Envoyé avant d’avoir lié le portefeuille ? Liez-le : le transfert sera crédité tout seul.
+- Vous avez un code promo ? Saisissez-le dans la même fenêtre, dans l’onglet des codes.
+> Rien au bout de 30 minutes ? Écrivez au [[support|support]] avec le lien du transfert.""",
         show=["Touchez le solde : « Recharger » s’y trouve."],
     ),
     "withdraw": dict(
@@ -449,7 +466,8 @@ Sans le code ou la Passkey, le retrait ne passe pas.
 - Pour la récupérer, remplissez un objectif du jour.
 - Votre lien de parrainage doit aussi être dans la bio de votre profil Telegram : le bot la vérifie au moment de récupérer. Le lien est sur la carte de connexion quotidienne.
 - Un jour manqué et la série recommence. Un bouclier de série sauve un jour manqué.
-- Les récompenses vont au compte bonus.""",
+- Les récompenses vont au compte bonus.
+- Absent {{cb_days}} jours ou plus ? Un cadeau de retour vous attend dans « Tâches » : des $CITY sur le compte bonus et une protection de l’entrepôt contre la détérioration. Après {{cb_big_days}} jours, le cadeau est plus gros et comprend un bouclier de série.""",
         show=["La carte de connexion quotidienne."],
     ),
     "quests": dict(
@@ -466,7 +484,8 @@ Sans le code ou la Passkey, le retrait ne passe pas.
         s="Abonnements et actions chez les partenaires, contre des $CITY et des apparences.",
         b="""Tâches → « Partenaires » : s’abonner à une chaîne, ouvrir l’application d’un partenaire, etc.
 - La récompense : des $CITY sur le compte bonus, parfois une apparence.
-- Certaines tâches demandent un Telegram connecté.""",
+- Certaines tâches demandent un Telegram connecté.
+- L’écran « Tâches » propose parfois aussi des tâches publicitaires : regarder une vidéo ou remplir la tâche d’un annonceur. La récompense : des $CITY sur le compte bonus ; leur nombre par jour est limité.""",
         show=["L’onglet des tâches partenaires."],
     ),
     "city-pass": dict(
@@ -486,7 +505,8 @@ Sans le code ou la Passkey, le retrait ne passe pas.
         b="""Le bouton 👥 en haut de « Entreprises » contient votre lien.
 - Un ami joue via votre lien : vous recevez {{ref_pct}} % du montant de ses ventes sur le marché.
 - C’est une part de la taxe : votre ami ne perd rien.
-- La liste des invités et ce qu’ils ont rapporté s’y trouve aussi.""",
+- La liste des invités et ce qu’ils ont rapporté s’y trouve aussi.
+- Il y a parfois un concours de parrainage : une récompense pour chaque ami actif et des prix pour les trois premiers. Les conditions, le classement et le temps restant sont dans la fenêtre du concours, qui s’ouvre toute seule.""",
         show=["Touchez 👥 : votre lien et vos amis s’ouvrent."],
     ),
     "chat": dict(
@@ -579,7 +599,11 @@ Le bail de {{lease_days}} jours s’est terminé sans amélioration, ou un autre
 # Pourquoi mon prix hebdomadaire du jeu n’est-il pas arrivé ?
 Les prix des places 1–5 arrivent le lundi à 00:00 MSK sur le solde bonus. La place N n’est payée que si le classement compte au moins 2×N joueurs. Seule compte votre meilleure partie avec essai ; l’entraînement ne compte pas. Plus — [[games|Jeux]].
 # Pourquoi une partie n’a pas donné d’XP ?
-Seules les parties avec récompense (avec essai) donnent de l’XP ; l’entraînement non. L’XP des jeux par jour est limité — une fois atteint, revenez demain.""",
+Seules les parties avec récompense (avec essai) donnent de l’XP ; l’entraînement non. L’XP des jeux par jour est limité — une fois atteint, revenez demain.
+# Pourquoi le jeu dit-il qu’il y a énormément de joueurs ?
+Le serveur est occupé. Rien n’a été fait ni débité : réessayez dans quelques secondes.
+# Pourquoi tous les emplacements ne sont-ils pas en vente ?
+Ils s’ouvrent par lots à mesure que les emplacements ouverts sont pris ; voir [[districts|Quartiers et emplacements en vente]].""",
     ),
     "glossary": dict(
         t="Glossaire",
@@ -609,8 +633,20 @@ Seules les parties avec récompense (avec essai) donnent de l’XP ; l’entraî
 - **Willy GRAM** répond d’abord : un assistant qui s’appuie sur la base de réponses. Il vérifie votre compte et envoie le lien vers l’article.
 - Une personne prend le relais si besoin.
 - Écrivez dans votre langue : la réponse arrive dans la même.
+- Une idée pour le jeu ? Menu ☰ → Feuille de route → « Proposer une idée » : l’équipe la verra.
 > Le support ne demande jamais de codes ni de phrase secrète.""",
         show=["Le menu ☰ : « Aide » s’y trouve."],
+    ),
+    "season": dict(
+        t="Saison",
+        s="Une compétition de plusieurs semaines avec une cagnotte.",
+        b="""Pendant une saison, le bouton « Saison » apparaît dans « Entreprises ». On y voit le classement, votre place, les prix et le temps restant.
+- **Les points** viennent d’actions payées avec le compte **principal** : achat de ressources, vente de ressources aux joueurs, réparation, amélioration, achat d’une entreprise à la Ville, accélération d’une livraison, record aux jeux. Ce qui compte cette saison et combien cela rapporte figure dans « Règles de la saison ».
+- Ce qui est payé avec le compte bonus et les ventes à la Ville ne rapportent pas de points.
+- **La cagnotte** grandit avec les paiements des joueurs pendant la saison. Chaque place primée reçoit sa part sur le compte principal ; certaines donnent aussi une apparence.
+- Un prix demande un minimum de points, indiqué dans les règles.
+- **Amis.** Si la saison le prévoit, vous recevez aussi des points pour les invités qui ont rempli les conditions.
+> Les échanges entre comptes d’un même appareil ne comptent pas. Après la fin, l’administration vérifie les résultats, puis les prix arrivent.""",
     ),
     "blackout": dict(
         t="Black-out de l'île",

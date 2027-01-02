@@ -15,7 +15,9 @@ async def findings(db):
         ("market_orders",["escrow_ton","escrow_bonus_ton"]), ("credits",["remaining","paid"]),
         ("mm_inventory",["amount","cost_ton"])
     ):
-        async for row in db[name].find({}, {field:1 for field in fields}):
+        # the issue account is below zero by design: minus what the administration has given by hand
+        skip = {"owner_type":{"$ne":"issue"}} if name=="wallet_accounts" else {}
+        async for row in db[name].find(skip, {field:1 for field in fields}):
             values = {k:v for k,v in row.items() if k != "_id"}
             stock = values.pop("resources",None)
             if isinstance(stock,dict):

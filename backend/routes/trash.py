@@ -133,16 +133,12 @@ def _serialize(pile: Dict, viewer_user: Optional[User] = None) -> Dict:
 
 async def _get_empty_cell_pool(db) -> List[Dict]:
     """Empty GRAM-City cells (is_empty=True) that can host a trash pile."""
-    island = await db.islands.find_one({"id": "ton_island"}, {"_id": 0})
-    if not island:
-        try:
-            from ton_island import generate_ton_island_map
-            island = generate_ton_island_map()
-            await db.islands.insert_one(island.copy())
-        except Exception as e:  # pragma: no cover
-            logger.error("Could not generate ton_island: %s", e)
-            return []
-    return [c for c in island.get("cells", []) if c.get("is_empty")]
+    from city_island import ensure_island
+    from core import ttl_cache
+
+    async def read():
+        return [c for c in (await ensure_island(db)).get("cells", []) if c.get("is_empty")]
+    return await ttl_cache.cached("trash:empty_cells", 60, read, owner=db)
 
 
 async def spawn_for_user(db, user_id: str) -> bool:
@@ -199,6 +195,9 @@ async def refill_trash_piles(db) -> Dict:
     # One-time cleanup of legacy global piles (pre per-user migration).
     await db[COLLECTION].delete_many({"user_id": {"$exists": False}})
 
+    if not await _get_empty_cell_pool(db):           # no free cell on the map: only the ignored piles go away
+        await db[COLLECTION].delete_many({"status": "active"})
+        return {"users": 0, "spawned": 0}
     users = await db.users.find({}, {"_id": 0, "id": 1}).to_list(100000)
     spawned = 0
     for u in users:

@@ -87,13 +87,14 @@ async def wiki_vars(db, use_cache: bool = True) -> Dict[str, Any]:
     # taxes (admin «Налоги»): the sale tax of a resource / a business by its tier
     try:
         ts = await db.admin_settings.find_one({"type": "tax_settings"}, {"_id": 0})
-        from server import get_business_sale_tax_rate  # the very function the sale uses
+        from api.business_sales import get_business_sale_tax_rate  # the very function the sale uses
         for t in (1, 2, 3):
             v[f"tax_t{t}"] = pct(await get_business_sale_tax_rate(ts, t) * 100)
     except Exception:
         v.update({"tax_t1": "15", "tax_t2": "23", "tax_t3": "30"})
     try:
-        from server import RESALE_COMMISSION, REFERRAL_RATE
+        from api.business_sales import REFERRAL_RATE
+        from api.catalog import RESALE_COMMISSION
         v["plot_resale"] = pct(RESALE_COMMISSION * 100)
         v["ref_pct"] = pct(REFERRAL_RATE * 100)
     except Exception:
@@ -156,6 +157,11 @@ async def wiki_vars(db, use_cache: bool = True) -> Dict[str, Any]:
         v["t1_lot"] = TIER1_MIN_LOT
     except Exception:
         v["t1_lot"] = 10
+    import city_waves
+    import comeback
+    v["wave_lots"], v["wave_pct"] = city_waves.WAVE, city_waves.FILL_PCT
+    cb = {**comeback.DEFAULTS, **(await db.tasks_config.find_one({"key": "comeback"}, {"_id": 0}) or {})}
+    v["cb_days"], v["cb_big_days"] = int(cb["small_after_days"]), int(cb["big_after_days"])
     v["lot_hours"] = 48
     v["shift_hours"] = 8
     try:
@@ -181,6 +187,7 @@ async def wiki_vars(db, use_cache: bool = True) -> Dict[str, Any]:
     v["credit_max"], v["credit_days"], v["bank_rate_max"], v["credit_deduct"] = 30, 7, 40, 40
     # withdrawals
     v["withdraw_fee"], v["withdraw_min"], v["instant_fee_max"] = 3, 1, 5
+    v["deposit_min"] = 1                       # the app: MIN_DEPOSIT_GRAM in lib/priceLimits.js
     # rental
     try:
         import rental as _r

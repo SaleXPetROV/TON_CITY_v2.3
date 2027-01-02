@@ -26,7 +26,7 @@ class U:
 
 
 async def world(monkeypatch, energy=30, biz=True):
-    import server
+    from server_parts import server
     db = mongomock_motor.AsyncMongoMockClient()["lots"]
     monkeypatch.setattr(server, "db", db)
     await db.users.insert_many([

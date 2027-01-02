@@ -15,10 +15,14 @@ export function adjustmentPreview(user, asset, raw) {
   return { before, delta, after, valid };
 }
 
+// One number per filled-in change: a repeated click or a lost answer never applies it twice;
+// edited fields are a new change.
+const newTicket = () => `adj-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
 export default function AdjustmentPanel({ user, catalog = {}, api, headers, refresh, client = axios, demo = false }) {
   const [asset, setAsset] = useState('real');
   const [raw, setRaw] = useState('');
-  const [ticket, setTicket] = useState('');
+  const [ticket, setTicket] = useState(newTicket);
   const [reason, setReason] = useState('');
   const [code, setCode] = useState('');
   const [rows, setRows] = useState(null);
@@ -39,9 +43,14 @@ export default function AdjustmentPanel({ user, catalog = {}, api, headers, refr
       if (action === 'list') {
         setRows((await client.get(personal, config)).data);
       } else if (action === 'submit') {
-        const res = await client.post(personal, { asset, delta, ticket: ticket.trim(), reason: reason.trim() }, config);
-        setMessage(res.data.status === 'completed' ? 'Заявка уже исполнена.' : 'Заявка сохранена. Её должен подтвердить другой администратор.');
+        const res = await client.post(personal, { asset, delta, ticket, reason: reason.trim() }, config);
         setRows(null);
+        setTicket(newTicket());
+        if (res.data.status === 'completed') {
+          setMessage('Готово. Новый остаток ' + format(res.data.after));
+          setRaw('');
+          refresh?.();
+        } else setMessage('Заявка сохранена. Её должен подтвердить другой администратор.');
       } else {
         const r = await client.post(base + encodeURIComponent(row._id) + '/approve', {}, config);
         setRows(rows.filter(x => x._id !== row._id));
@@ -53,32 +62,33 @@ export default function AdjustmentPanel({ user, catalog = {}, api, headers, refr
       setMessage(({ second_admin_required: 'Для подтверждения нужен другой администратор.',
         insufficient_account_balance: 'В фонде недостаточно средств.', ticket_conflict: 'Номер занят другой заявкой.',
         admin_2fa_enrollment_required: 'Подключите двухфакторную аутентификацию.',
-        insufficient_available_balance: 'Недостаточно свободных средств.' })[detail] ||
-        'Запрос не подтверждён. Проверьте код и список заявок перед повтором.');
+        insufficient_available_balance: 'Недостаточно свободных средств.', insufficient_stock: 'На складе меньше, чем вы списываете.',
+        self_adjustment: 'Свой собственный баланс изменить нельзя.', 'Invalid TOTP code': 'Неверный код 2FA.',
+        wallet_transactions_required: 'База работает без транзакций. На сервере выполните deploy/mongo-replica-set.sh.' })[detail] ||
+        'Запрос не подтверждён. Обновите карточку игрока и проверьте остаток перед повтором.');
     } finally { setBusy(false); }
   }
 
   return <section className="space-y-3 rounded-xl border border-gray-700 bg-gray-950 p-4 text-gray-200">
     <h3 className="font-bold text-white">Корректировка счёта</h3>
-    <p className="text-xs leading-relaxed text-gray-300">Укажите изменение со знаком. Начисление денег требует резерва в фонде. Второй администратор проверит заявку до исполнения.</p>
+    <p className="text-xs leading-relaxed text-gray-300">Укажите изменение со знаком: +10 начислит, −5 спишет. Баланс меняется сразу, запись остаётся в журнале.</p>
     <div className="grid grid-cols-2 gap-2 text-xs">
-      <label>Актив<select className={field} value={asset} onChange={e => setAsset(e.target.value)}>
+      <label>Актив<select className={field} value={asset} onChange={e => { setAsset(e.target.value); setTicket(newTicket()); }}>
         <option value="real">GRAM</option><option value="bonus">Бонусы</option>
         {Object.entries(catalog).map(([id, r]) => <option key={id} value={id}>{r.name_ru || id}</option>)}
       </select></label>
-      <label>Изменение<input className={field} placeholder="+10 или −5" value={raw} onChange={e => setRaw(e.target.value.replace('−', '-'))}/></label>
+      <label>Изменение<input className={field} placeholder="+10 или −5" value={raw} onChange={e => { setRaw(e.target.value.replace('−', '-')); setTicket(newTicket()); }}/></label>
     </div>
     <div className="grid grid-cols-3 gap-1 rounded-lg bg-gray-800 p-3 text-xs">
       {[['Было', format(before)], ['Изменение', valid ? (delta > 0 ? '+' : '') + format(delta) : '—'], ['Станет', valid ? format(after) : '—']].map(([label, amount]) =>
         <div key={label} className="min-w-0">{label}<strong className="mt-1 block break-all text-base text-teal-200">{amount}</strong></div>)}
     </div>
     {raw && !valid && <p className="text-xs text-amber-300">Проверьте сумму и остаток. Для ресурсов нужны целые единицы.</p>}
-    <label className="block text-xs">Номер обращения<input className={field} maxLength={80} value={ticket} onChange={e => setTicket(e.target.value)}/></label>
-    <label className="block text-xs">Причина (от 8 символов)<textarea className={field} maxLength={300} value={reason} onChange={e => setReason(e.target.value)}/></label>
+    <label className="block text-xs">Причина (от 8 символов)<textarea className={field} maxLength={300} value={reason} onChange={e => { setReason(e.target.value); setTicket(newTicket()); }}/></label>
     <label className="block text-xs">{demo ? 'Учебный код 000000' : 'Код 2FA'}<input className={field} type="password" autoComplete="one-time-code" inputMode="numeric" maxLength={6} value={code} onChange={e => setCode(e.target.value)}/></label>
     <div className="flex flex-wrap gap-2">
-      <button type="button" className={button} disabled={!ready || !valid || !ticket.trim() || reason.trim().length < 8} onClick={() => send('submit')}>Создать заявку</button>
-      <button type="button" className="rounded-lg border border-gray-600 px-3 py-2 text-sm disabled:opacity-40" disabled={!ready} onClick={() => send('list')}>На проверке</button>
+      <button type="button" className={button} disabled={!ready || !valid || reason.trim().length < 8} onClick={() => send('submit')}>Изменить баланс</button>
+      <button type="button" className="rounded-lg border border-gray-600 px-3 py-2 text-sm disabled:opacity-40" disabled={!ready} onClick={() => send('list')}>Старые заявки</button>
     </div>
     <p aria-live="polite" className="text-sm text-teal-200">{message}</p>
     {rows?.length === 0 && <p className="text-xs">Ожидающих заявок нет.</p>}

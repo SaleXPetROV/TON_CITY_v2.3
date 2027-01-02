@@ -14,8 +14,7 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from fastapi import Request, HTTPException
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import Response
+from starlette.datastructures import MutableHeaders
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
@@ -103,7 +102,20 @@ def _get_identifier(request: Request) -> str:
         pass
     return get_remote_address(request)
 
-limiter = Limiter(key_func=_get_identifier, default_limits=[])
+def _make_limiter() -> Limiter:
+    """The counters are common to all processes when REDIS_URL is set; otherwise every process counts for itself.
+    If Redis does not answer, the limits go on in the memory of the process."""
+    url = os.environ.get("REDIS_URL", "").strip()
+    if url:
+        try:
+            return Limiter(key_func=_get_identifier, default_limits=[], storage_uri=url, in_memory_fallback_enabled=True,
+                           key_prefix="gram", storage_options={"socket_timeout": 0.5, "socket_connect_timeout": 0.5})
+        except Exception as e:                       # the redis package is missing, a wrong address
+            logger.warning("rate limits stay in memory: %s", e)
+    return Limiter(key_func=_get_identifier, default_limits=[])
+
+
+limiter = _make_limiter()
 
 
 # ==================== S3: BRUTE-FORCE LOCKOUT (MongoDB) ====================
@@ -289,86 +301,81 @@ def validate_password_strength(password: str) -> None:
 
 # ==================== S7: SECURITY HEADERS with CSP nonce ====================
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Adds security headers + per-request CSP nonce.
+# CSP. Allow inline scripts (CRA bootstrap) + the 3rd-party SDKs we use:
+# telegram.org (Telegram Web App SDK) and accounts.google.com (Google
+# Identity Services / GSI). 'connect-src' includes wss: + https: so the
+# WebSocket and TON Connect bridges work. img-src already allows https.
+# F4 hardening: removed 'unsafe-eval' from script-src (main XSS→RCE vector).
+# 'unsafe-inline' is retained for now — required by CRA bootstrap and
+# some legacy inline handlers; can be removed once all inline scripts
+# use the CSP nonce.
+_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'nonce-{nonce}' 'unsafe-inline' blob: "
+    "https://telegram.org https://*.telegram.org "
+    "https://accounts.google.com https://*.googleusercontent.com "
+    "https://*.gstatic.com "
+    "https://connect.facebook.net https://static.cloudflareinsights.com "
+    "https://libtl.com https://*.libtl.com; "  # Monetag rewarded ads SDK
+    # PIXI/WebGL and other libs spin up Web Workers created from blob:
+    # URLs (off-thread texture decode). Without an explicit worker-src
+    # these fall back to script-src; some engines (notably iOS WebKit)
+    # then BLOCK the blob worker → the map/emoji render one tick late or
+    # not at all. child-src is the legacy fallback for older WebKit.
+    "worker-src 'self' blob:; "
+    "child-src 'self' blob:; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "img-src 'self' data: blob: https:; "
+    "font-src 'self' data: https://fonts.gstatic.com; "
+    "connect-src 'self' data: blob: wss: https: "
+    "https://accounts.google.com https://oauth2.googleapis.com "
+    "https://*.toncenter.com https://*.tonapi.io "
+    "https://connect.facebook.net https://www.facebook.com "
+    "https://static.cloudflareinsights.com https://cloudflareinsights.com; "
+    "frame-src 'self' https://accounts.google.com https://oauth.telegram.org; "
+    "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org; "
+    "base-uri 'self'; "
+    "form-action 'self' https://accounts.google.com"
+)
+
+_SENSITIVE_PATHS = ("/reset-password", "/verify-email", "/verify-code", "/telegram/link")
+
+
+class SecurityHeadersMiddleware:
+    """Adds security headers + per-request CSP nonce (plain ASGI: it runs on every answer).
 
     The nonce is accessible via `request.state.csp_nonce` for any endpoint
     that renders HTML and wants to embed an inline <script> safely.
+
+    X-Frame-Options is deliberately NOT set: modern browsers use the CSP `frame-ancestors` directive (which allows the
+    Telegram Web App); X-Frame-Options: DENY would BLOCK the Telegram Mini App embed.
     """
 
-    async def dispatch(self, request: Request, call_next):
-        nonce = secrets.token_urlsafe(16)
-        request.state.csp_nonce = nonce
+    def __init__(self, app):
+        self.app = app
 
-        response: Response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        # NOTE: deliberately NOT setting X-Frame-Options here — modern browsers
-        # use the CSP `frame-ancestors` directive below (which allows Telegram
-        # Web App). Adding X-Frame-Options: DENY here would BLOCK the Telegram
-        # Mini App embed and conflict with the CSP.
-        # F32: strengthen Referrer-Policy for URLs that expose secrets in query
-        # (?token=…, ?code=…). For those pages send no Referer at all, so the
-        # secret can't leak via outbound clicks. Everyone else keeps the
-        # default strict-origin-when-cross-origin.
-        _path = request.url.path or ""
-        _sensitive = (
-            "/reset-password" in _path
-            or "/verify-email" in _path
-            or "/verify-code" in _path
-            or "/telegram/link" in _path
-        )
-        response.headers.setdefault(
-            "Referrer-Policy",
-            "no-referrer" if _sensitive else "strict-origin-when-cross-origin",
-        )
-        response.headers.setdefault(
-            "Permissions-Policy",
-            "geolocation=(), microphone=(), camera=()"
-        )
-        response.headers.setdefault(
-            "Strict-Transport-Security",
-            "max-age=31536000; includeSubDomains"
-        )
-        # CSP. Allow inline scripts (CRA bootstrap) + the 3rd-party SDKs we use:
-        # telegram.org (Telegram Web App SDK) and accounts.google.com (Google
-        # Identity Services / GSI). 'connect-src' includes wss: + https: so the
-        # WebSocket and TON Connect bridges work. img-src already allows https.
-        # F4 hardening: removed 'unsafe-eval' from script-src (main XSS→RCE vector).
-        # 'unsafe-inline' is retained for now — required by CRA bootstrap and
-        # some legacy inline handlers; can be removed once all inline scripts
-        # use the CSP nonce.
-        csp = (
-            "default-src 'self'; "
-            f"script-src 'self' 'nonce-{nonce}' 'unsafe-inline' blob: "
-            "https://telegram.org https://*.telegram.org "
-            "https://accounts.google.com https://*.googleusercontent.com "
-            "https://*.gstatic.com "
-            "https://connect.facebook.net https://static.cloudflareinsights.com "
-            "https://libtl.com https://*.libtl.com; "  # Monetag rewarded ads SDK
-            # PIXI/WebGL and other libs spin up Web Workers created from blob:
-            # URLs (off-thread texture decode). Without an explicit worker-src
-            # these fall back to script-src; some engines (notably iOS WebKit)
-            # then BLOCK the blob worker → the map/emoji render one tick late or
-            # not at all. child-src is the legacy fallback for older WebKit.
-            "worker-src 'self' blob:; "
-            "child-src 'self' blob:; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "img-src 'self' data: blob: https:; "
-            "font-src 'self' data: https://fonts.gstatic.com; "
-            "connect-src 'self' data: blob: wss: https: "
-            "https://accounts.google.com https://oauth2.googleapis.com "
-            "https://*.toncenter.com https://*.tonapi.io "
-            "https://connect.facebook.net https://www.facebook.com "
-            "https://static.cloudflareinsights.com https://cloudflareinsights.com; "
-            "frame-src 'self' https://accounts.google.com https://oauth.telegram.org; "
-            "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org; "
-            "base-uri 'self'; "
-            "form-action 'self' https://accounts.google.com"
-        )
-        response.headers.setdefault("Content-Security-Policy", csp)
-        # Expose the nonce so frontend-only pages (if any) can pull it at runtime
-        response.headers.setdefault("X-CSP-Nonce", nonce)
-        return response
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        nonce = secrets.token_urlsafe(16)
+        scope.setdefault("state", {})["csp_nonce"] = nonce
+        path = scope["path"]
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.setdefault("X-Content-Type-Options", "nosniff")
+                # F32: pages that expose secrets in the query (?token=…, ?code=…) send no Referer at all
+                headers.setdefault("Referrer-Policy", "no-referrer" if any(p in path for p in _SENSITIVE_PATHS)
+                                   else "strict-origin-when-cross-origin")
+                headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=()")
+                headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+                headers.setdefault("Content-Security-Policy", _CSP.replace("{nonce}", nonce))
+                # Expose the nonce so frontend-only pages (if any) can pull it at runtime
+                headers.setdefault("X-CSP-Nonce", nonce)
+            await send(message)
+
+        await self.app(scope, receive, _send)
 
 
 # ==================== S6: LOG SANITIZATION ====================

@@ -27,9 +27,21 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from core import long_jobs, ttl_cache
 from core.dependencies import get_current_user, get_admin_user, get_current_admin_with_2fa
 from core.models import User
 import promo_service as ps
+
+
+async def _rally_mailing(db, what: str, campaign_id: str) -> None:
+    import promo_broadcast as pb
+    campaign = await db[ps.COLLECTION].find_one({"id": campaign_id}, {"_id": 0})
+    if campaign:
+        await {"active": pb.broadcast_active_rally, "finished": pb.broadcast_finished_rally,
+               "daily": pb.broadcast_rally_daily}[what](db, campaign)
+
+
+long_jobs.register("rally_mailing", _rally_mailing)
 
 logger = logging.getLogger(__name__)
 
@@ -180,8 +192,7 @@ def create_promo_admin_router(db):
 
         # Fire-and-forget first broadcast
         try:
-            from promo_broadcast import broadcast_active_rally
-            asyncio.create_task(broadcast_active_rally(db, campaign))
+            await long_jobs.start(db, "rally_mailing", what="active", campaign_id=campaign["id"])
         except Exception as e:
             logger.warning(f"failed to schedule first broadcast: {e}")
 
@@ -203,8 +214,7 @@ def create_promo_admin_router(db):
         frozen = await ps.freeze_campaign(db, campaign)
         # Broadcast final
         try:
-            from promo_broadcast import broadcast_finished_rally
-            asyncio.create_task(broadcast_finished_rally(db, frozen))
+            await long_jobs.start(db, "rally_mailing", what="finished", campaign_id=frozen["id"])
         except Exception as e:
             logger.warning(f"finalize broadcast failed: {e}")
         return {"ok": True, "campaign": frozen}
@@ -258,8 +268,7 @@ def create_promo_admin_router(db):
         if not campaign:
             raise HTTPException(status_code=404, detail="Нет активной акции")
         subscriber_count = await db.telegram_mappings.count_documents({})
-        from promo_broadcast import broadcast_rally_daily
-        asyncio.create_task(broadcast_rally_daily(db, campaign))
+        await long_jobs.start(db, "rally_mailing", what="daily", campaign_id=campaign["id"])
         return {"ok": True, "subscribers": subscriber_count}
 
     @router.get("/promo/referral-rally/history")
@@ -278,8 +287,9 @@ def create_promo_admin_router(db):
         search: Optional[str] = Query(None),
     ):
         """Referrer list with total/active counts. Optional username search."""
-        rows, total_count = await ps.compute_referrals_leaderboard(
-            db, sort=sort, offset=offset, limit=limit, include_partners=True)
+        rows, total_count = await ttl_cache.ready(
+            f"rally:admin:{sort}:{offset}:{limit}", 20, lambda: ps.compute_referrals_leaderboard(
+                db, sort=sort, offset=offset, limit=limit, include_partners=True), owner=db)
         if search:
             s = search.lower().strip()
             rows = [r for r in rows if s in (r.get("username") or "").lower()]

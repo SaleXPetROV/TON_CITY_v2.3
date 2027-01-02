@@ -151,19 +151,15 @@ async def listed_used(db, user_doc: Dict[str, Any]) -> int:
 async def buff_map_for(db, businesses: Iterable[Dict[str, Any]]) -> Dict[str, Dict]:
     """{business_id: active buff} — contract buff or patron buff (resolve_business_buff)."""
     from game_systems import resolve_business_buff
+    businesses = list(businesses)
+    contract_ids, patron_ids = ({b[f] for b in businesses if b.get(f)} for f in ("contract_id", "patron_id"))
+    contracts = {c["id"]: c for c in await db.contracts.find(
+        {"id": {"$in": list(contract_ids)}, "status": "active"}, {"_id": 0}).to_list(None)} if contract_ids else {}
+    patrons = {p["id"]: p for p in await db.businesses.find(
+        {"id": {"$in": list(patron_ids)}}, {"_id": 0}).to_list(None)} if patron_ids else {}
     out: Dict[str, Dict] = {}
-    patron_cache: Dict[str, Any] = {}
     for biz in businesses:
-        contract_doc = None
-        if biz.get("contract_id"):
-            contract_doc = await db.contracts.find_one({"id": biz["contract_id"], "status": "active"}, {"_id": 0})
-        patron_doc = None
-        pid = biz.get("patron_id")
-        if pid:
-            if pid not in patron_cache:
-                patron_cache[pid] = await db.businesses.find_one({"id": pid}, {"_id": 0})
-            patron_doc = patron_cache[pid]
-        buff = resolve_business_buff(biz, contract_doc, patron_doc)
+        buff = resolve_business_buff(biz, contracts.get(biz.get("contract_id")), patrons.get(biz.get("patron_id")))
         if buff:
             out[biz.get("id")] = buff
     return out

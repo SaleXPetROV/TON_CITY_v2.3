@@ -15,7 +15,7 @@ owner = SimpleNamespace(id="b",wallet_address=None)
 
 
 async def setup(db, monkeypatch, real=4):
-    import server
+    from server_parts import server
     monkeypatch.setattr(server,"db",db)
     await loans.indexes(db)
     for name in ("operation_receipts","wallet_accounts","wallet_operations","wallet_ledger","platform_ledger"):

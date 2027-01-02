@@ -4,7 +4,7 @@
  *  • EarnIntro — one window of 4 illustrated steps «Как играть и зарабатывать», opens by itself the first time (server flag
  *    guide.intro_seen_at), again after «Пройти гид заново» or from the «?» of a page (event gc:earn-open)
  *  • page hints — the first time a player opens a page, its main parts are framed one by one with what they are for
- *    (the texts of the old guide steps, guideI18n.js, 9 languages); seen pages: guide.tours_seen; the «?» of a page
+ *    (the texts of the old guide steps, guideTexts.js, 9 languages); seen pages: guide.tours_seen; the «?» of a page
  *    replays them (event gc:page-tour). Nothing is pressed for the player, «Без подсказок» closes them.
  *  • the 3-day plan with its reward lives on the «Задания» page (PlanBlock.jsx)
  */

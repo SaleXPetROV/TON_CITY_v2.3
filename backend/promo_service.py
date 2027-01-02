@@ -13,11 +13,13 @@ attached to `core.database.db`.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
-import time
 from datetime import datetime, timezone, timedelta, date
 from typing import Optional, List, Dict, Any, Tuple
+
+from core import ttl_cache
 
 logger = logging.getLogger(__name__)
 
@@ -26,11 +28,6 @@ MSK_TZ = timezone(timedelta(hours=3))
 
 CAMPAIGN_TYPE = "referral_rally"
 COLLECTION = "promo_campaigns"
-
-# In-process cache for leaderboard results.
-# Key: (campaign_id, sort, offset, limit) -> {"ts": epoch, "data": {...}}
-_leaderboard_cache: dict = {}
-_LEADERBOARD_TTL = 60.0  # seconds — per spec, refresh every minute
 
 
 # ==================== TIME HELPERS ====================
@@ -233,36 +230,37 @@ def _qualified_condition(campaign_id, include_partners) -> Dict[str, Any]:
     return condition
 
 
-def _order(sort) -> Dict[str, int]:
-    return {"total": -1, "active": -1, "id": 1} if sort == "total" else {"active": -1, "total": -1, "id": 1}
+def _place(sort, row) -> tuple:
+    first, second = ("total", "active") if sort == "total" else ("active", "total")
+    return -row[first], -row[second], row["id"]
 
 
-def _ranking(sort, campaign_id, include_partners=False):
+async def _ranking(db, sort, campaign_id, include_partners=False) -> List[Dict[str, Any]]:
     """Referrers with at least one invited / qualified friend, ranked — O(referred users), not O(users²) (ТЗ H15).
 
-    Invited users are found through the indexed «who invited» fields and grouped by the inviter ($group), the
-    qualified friends come grouped from qualified_referrals (a repeated event of the same friend counts once),
-    the inviter's own card is one indexed lookup by users.id. Users without any referral are not in this
-    pipeline: compute_referrals_leaderboard lists them after the referrers (total = active = 0, by id)."""
+    Invited users are found through the indexed «who invited» fields and grouped by the inviter, the qualified friends
+    come grouped from qualified_referrals (a repeated event of the same friend counts once), the inviters themselves are
+    read by users.id. Users without any referral are not in this list: compute_referrals_leaderboard puts them after
+    the referrers (total = active = 0, by id)."""
     refs = [{"$ifNull": ["$" + f, None]} for f in REF_FIELDS]
-    return [
+    invited = db.users.aggregate([
         {"$match": {"$or": [{f: {"$type": "string"}} for f in REF_FIELDS]}},
         {"$project": {"_id": 0, "refs": {"$setDifference": [refs, [None, ""]]}}},
         {"$unwind": "$refs"},
-        {"$group": {"_id": "$refs", "total": {"$sum": 1}}},
-        {"$unionWith": {"coll": "qualified_referrals", "pipeline": [
-            {"$match": _qualified_condition(campaign_id, include_partners)},
-            {"$group": {"_id": {"r": "$referrer_id", "u": "$user_id"}}},
-            {"$group": {"_id": "$_id.r", "active": {"$sum": 1}}}]}},
-        {"$group": {"_id": "$_id", "total": {"$sum": {"$ifNull": ["$total", 0]}},
-                    "active": {"$sum": {"$ifNull": ["$active", 0]}}}},
-        {"$lookup": {"from": "users", "localField": "_id", "foreignField": "id", "as": "_u",
-                     "pipeline": [{"$project": {"_id": 0, "id": 1, "b2b_is_partner": 1}}, {"$limit": 1}]}},
-        {"$unwind": "$_u"},
-        {"$match": {} if include_partners else {"_u.b2b_is_partner": {"$ne": True}}},
-        {"$project": {"_id": 0, "id": "$_id", "total": 1, "active": 1}},
-        {"$sort": _order(sort)},
-    ]
+        {"$group": {"_id": "$refs", "n": {"$sum": 1}}}], allowDiskUse=True).to_list(None)
+    qualified = db.qualified_referrals.aggregate([
+        {"$match": _qualified_condition(campaign_id, include_partners)},
+        {"$group": {"_id": {"r": "$referrer_id", "u": "$user_id"}}},
+        {"$group": {"_id": "$_id.r", "n": {"$sum": 1}}}], allowDiskUse=True).to_list(None)
+    total, active = ({r["_id"]: r["n"] for r in rows} for rows in await asyncio.gather(invited, qualified))
+    ids, known = list(total.keys() | active.keys()), set()
+    for i in range(0, len(ids), 5000):
+        who = {"id": {"$in": ids[i:i + 5000]}}
+        known |= {u["id"] async for u in db.users.find(who, {"_id": 0, "id": 1})}
+        if not include_partners:
+            known -= {u["id"] async for u in db.users.find({**who, "b2b_is_partner": True}, {"_id": 0, "id": 1})}
+    rows = [{"id": u, "total": total.get(u, 0), "active": active.get(u, 0)} for u in known]
+    return sorted(rows, key=lambda r: _place(sort, r))
 
 
 _CARD = {"_id": 0, "id": 1, "username": 1, "avatar": 1, "created_at": 1, "wallet_address": 1}
@@ -296,17 +294,14 @@ async def compute_referrals_leaderboard(
         campaign_id = (await get_active_campaign(db) or {}).get("id")
     await ensure_indexes(db)
     offset, limit = int(max(0, offset)), int(max(1, min(limit, 500)))
-    pipeline = _ranking(sort, campaign_id, include_partners)
-    got = await db.users.aggregate(pipeline + [{"$facet": {
-        "page": [{"$skip": offset}, {"$limit": limit}], "n": [{"$count": "n"}]}}], allowDiskUse=True).to_list(1)
-    page = got[0]["page"] if got else []
-    n_ranked = (got[0]["n"][0]["n"] if got and got[0]["n"] else 0)
+    ranking = await _ranking(db, sort, campaign_id, include_partners)
+    page, n_ranked = ranking[offset:offset + limit], len(ranking)
     cards = {u["id"]: u async for u in db.users.find({"id": {"$in": [r["id"] for r in page]}}, _CARD)} if page else {}
     rows = [{**{k: v for k, v in cards.get(r["id"], {}).items() if k != "id"}, "user_id": r["id"],
              "total": r["total"], "active": r["active"]} for r in page]
     if len(rows) < limit:                     # the rest of the page: users without referrals, by id
         skip = max(0, offset - n_ranked)
-        seen = {r["id"] async for r in db.users.aggregate(pipeline[:-1] + [{"$project": {"id": 1}}], allowDiskUse=True)}
+        seen = {r["id"] for r in ranking}
         base = {} if include_partners else {"b2b_is_partner": {"$ne": True}}
         async for u in db.users.find(base, _CARD).sort("id", 1):
             if u.get("id") in seen:
@@ -329,20 +324,14 @@ async def get_leaderboard_cached(
     limit: int = 100,
     campaign_id: str = "_global_",
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """Cached leaderboard (per-process, TTL=60s)."""
-    key = (campaign_id, sort, int(offset), int(limit))
-    entry = _leaderboard_cache.get(key)
-    now = time.time()
-    if entry and (now - entry["ts"] < _LEADERBOARD_TTL):
-        return entry["rows"], entry["total"]
-
-    rows, total = await compute_referrals_leaderboard(db, sort=sort, offset=offset, limit=limit, campaign_id=campaign_id)
-    _leaderboard_cache[key] = {"ts": now, "rows": rows, "total": total}
-    return rows, total
+    """The leaderboard counted for everybody at once (at most once a minute)."""
+    return await ttl_cache.ready(
+        f"rally:rows:{campaign_id}:{sort}:{int(offset)}:{int(limit)}", 60,
+        lambda: compute_referrals_leaderboard(db, sort=sort, offset=offset, limit=limit, campaign_id=campaign_id), owner=db)
 
 
 def _invalidate_leaderboard_cache():
-    _leaderboard_cache.clear()
+    ttl_cache.invalidate("rally:")
 
 
 # Public alias for callers outside this module (e.g. b2b_partners).
@@ -357,20 +346,21 @@ async def compute_user_referral_stats(db, user_id: str, sort: str = "active", ca
     me = await db.users.find_one({"id": user_id}, {"_id": 0, "id": 1, "b2b_is_partner": 1})
     if not me or me.get("b2b_is_partner") is True:
         return {"rank": None, "active": 0, "total": 0}
-    pipeline = _ranking(sort, campaign_id)
-    pipeline.pop()                                            # no sort: only my row and the rows ahead of me
-    mine = await db.users.aggregate(pipeline + [{"$match": {"id": user_id}}]).to_list(1)
-    if not mine:                                              # no referrals: after every referrer, by id
-        referrers = await db.users.aggregate(pipeline + [{"$count": "n"}]).to_list(1)
-        before = await db.users.aggregate(pipeline + [{"$match": {"id": {"$lt": user_id}}}, {"$count": "n"}]).to_list(1)
-        plain_before = await db.users.count_documents({"id": {"$lt": user_id}, "b2b_is_partner": {"$ne": True}}) \
-            - ((before[0]["n"]) if before else 0)
-        return {"rank": ((referrers[0]["n"]) if referrers else 0) + plain_before + 1, "active": 0, "total": 0}
-    m = mine[0]
-    k1, k2 = ("total", "active") if sort == "total" else ("active", "total")
-    ahead = {"$or": [{k1: {"$gt": m[k1]}}, {k1: m[k1], k2: {"$gt": m[k2]}}, {k1: m[k1], k2: m[k2], "id": {"$lt": user_id}}]}
-    n = await db.users.aggregate(pipeline + [{"$match": ahead}, {"$count": "n"}]).to_list(1)
-    return {"rank": ((n[0]["n"]) if n else 0) + 1, "active": m["active"], "total": m["total"]}
+    # my own numbers are always counted now; the others, whom I am compared with, — at most every half a minute
+    total, active, ranking = await asyncio.gather(
+        db.users.count_documents({"$or": [{f: user_id} for f in REF_FIELDS]}),
+        db.qualified_referrals.distinct("user_id", {**_qualified_condition(campaign_id, False), "referrer_id": user_id}),
+        ttl_cache.ready(f"rally:ranking:{campaign_id}:{sort}", 30, lambda: _ranking(db, sort, campaign_id), owner=db))
+    mine = {"id": user_id, "total": total, "active": len(active)}
+    if not mine["total"] and not mine["active"]:              # no referrals: after every referrer, by id
+        # everybody before me minus the partners before me: counted from the index alone, without reading the players
+        rank = len(ranking) + 1 + await db.users.count_documents({"id": {"$lt": user_id}}) \
+            - await db.users.count_documents({"b2b_is_partner": True, "id": {"$lt": user_id}}) \
+            - sum(r["id"] < user_id for r in ranking)
+    else:
+        place = _place(sort, mine)
+        rank = 1 + sum(_place(sort, r) < place for r in ranking if r["id"] != user_id)
+    return {"rank": rank, "active": mine["active"], "total": mine["total"]}
 
 
 async def pending_holds(db, campaign):

@@ -4,6 +4,7 @@
 
 * [🚀 Начало](start/README.md)
   * [🚀 Быстрый старт](start/quick-start.md)
+  * [🔑 Вход и аккаунт](start/account.md)
   * [💳 Валюты и балансы](start/balances.md)
   * [💹 На чём зарабатывать](start/earning.md)
   * [🧭 Интерфейс](start/interface.md)
@@ -58,6 +59,7 @@
   * [🎮 Игры](rewards/games.md)
   * [👥 Рефералы](rewards/referrals.md)
 * [⚡ События](events/README.md)
+  * [🎄 Сезон](events/season.md)
   * [⚡ Блэкаут острова](events/blackout.md)
 * [💬 Сообщество](community/README.md)
   * [💬 Чат](community/chat.md)

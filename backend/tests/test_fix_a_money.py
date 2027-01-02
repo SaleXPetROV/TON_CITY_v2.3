@@ -33,7 +33,7 @@ def lot(key="L", seller="s", amount=10, price=0.003, business="biz-s"):
 
 
 async def market(db, monkeypatch):
-    import server
+    from server_parts import server
     import core.sale_notify
     await db.operation_receipts.create_index([("actor", 1), ("created_at", -1)])
     monkeypatch.setattr(server, "db", db)
@@ -165,7 +165,7 @@ def test_ledger_record_is_idempotent_per_kind_operation_and_payer():
 
 
 def test_plot_dedupe_refund_is_posted_once(monkeypatch):
-    import server
+    from server_parts import server
 
     async def run(db):
         monkeypatch.setattr(server, "db", db)

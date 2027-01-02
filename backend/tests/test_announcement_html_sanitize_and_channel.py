@@ -78,7 +78,7 @@ class TestSanitizeHtmlForTelegram:
 
     @pytest.fixture(scope="class")
     def sanitize(self):
-        from server import sanitize_html_for_telegram
+        from api.announcements import sanitize_html_for_telegram
         return sanitize_html_for_telegram
 
     def test_br_variants_become_newline(self, sanitize):
@@ -273,7 +273,7 @@ async def _run_publish_with_fake_bot(announcement, fake_bot, channel_id=CHANNEL_
     load_dotenv("/app/backend/.env", override=True)
 
     import telegram_bot as tg_mod
-    import server as srv
+    from server_parts import server as srv
 
     orig_bot = tg_mod.telegram_bot
     tg_mod.telegram_bot = fake_bot

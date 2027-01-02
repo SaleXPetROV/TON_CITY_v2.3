@@ -9,6 +9,7 @@ import {
   Sparkles, Eye, Check, Rocket, Calendar, Users,
   RotateCcw, X, Map as MapIcon,
 } from 'lucide-react';
+import CityWaves from '@/components/admin/CityWaves';
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
@@ -103,6 +104,7 @@ export default function PresalePanel({ token }) {
 
   useEffect(() => { loadInventory(); }, [loadInventory]);
   useEffect(() => { loadConfig(); }, [loadConfig]);
+  const reload = useCallback(() => { loadConfig(); loadInventory(); }, [loadConfig, loadInventory]);
 
   // «Выставлю» follows reality: never more than is free (sold out → 0, the field is greyed), and never less than the
   // unsold plots already in the presale (a plot whose level-0 lease ended is on sale again and counted here)
@@ -295,6 +297,8 @@ export default function PresalePanel({ token }) {
           <span className="text-xs text-text-muted">(баланс ≥ 5 GRAM)</span>
         </div>
       </div>
+
+      <CityWaves headers={headers} onChange={reload} />
 
       {/* Map + businesses config */}
       <div className="glass-panel rounded-2xl p-5 border border-white/10 space-y-4">

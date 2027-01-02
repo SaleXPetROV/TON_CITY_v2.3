@@ -75,7 +75,7 @@ async def _fanout():
     from motor.motor_asyncio import AsyncIOMotorClient
     load_dotenv(os.path.join(_BACKEND_DIR, ".env"))
     import telegram_bot as tg_mod
-    import server as srv
+    from server_parts import server as srv
 
     tag = uuid.uuid4().hex[:8]
     users = [

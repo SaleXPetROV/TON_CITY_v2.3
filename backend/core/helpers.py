@@ -3,6 +3,7 @@ Helper functions for the application
 """
 import math
 from tonsdk.utils import Address
+from core import signed_in
 from .config import ZONES_LEGACY, BUSINESS_TYPES, LEVEL_CONFIG, BASE_TAX_RATE, PROGRESSIVE_TAX
 from business_config import BUSINESSES, BUSINESS_KEY_MAP
 
@@ -97,7 +98,12 @@ async def get_user_identifiers(db, current_user) -> dict:
     Returns {"user", "ids", "primary_id"}. This is the ONLY implementation —
     server.py used to keep its own, diverging copy.
     """
-    user = await db.users.find_one({"id": current_user.id}, {"_id": 0}) if getattr(current_user, "id", None) else None
+    uid = getattr(current_user, "id", None)
+    user = signed_in.take(db, uid) if uid else None
+    if user:
+        user.pop("_id", None)
+    elif uid:
+        user = await db.users.find_one({"id": uid}, {"_id": 0})
     if not user:
         return {"user": None, "ids": set(), "primary_id": None}
     user_id = user.get("id", str(user.get("_id", "")))
@@ -162,7 +168,7 @@ async def resolve_owner_keys(db, user_id_or_field: str) -> list:
     """
     if not user_id_or_field:
         return []
-    user = await db.users.find_one(
+    user = signed_in.look(db, user_id_or_field) or await db.users.find_one(
         {"$or": [
             {"id": user_id_or_field},
             {"wallet_address": user_id_or_field},
@@ -178,6 +184,25 @@ async def resolve_owner_keys(db, user_id_or_field: str) -> list:
             if v:
                 keys.add(v)
     return list(keys)
+
+
+OWNER_FIELDS = ("id", "wallet_address", "email", "username")
+
+
+async def find_owners(db, owners, projection: dict, fields=OWNER_FIELDS) -> dict:
+    """{owner value: the player it names} for a whole list with ONE query (`owner` of a business or a plot may hold
+    the id, the wallet, the e-mail or the nickname). If a value names several players, the id wins, then the wallet."""
+    keys = {o for o in owners if isinstance(o, str) and o}
+    if not keys:
+        return {}
+    rows = await db.users.find({"$or": [{f: {"$in": list(keys)}} for f in fields]},
+                               {"_id": 0, **{f: 1 for f in OWNER_FIELDS}, **projection}).to_list(None)
+    out: dict = {}
+    for field in reversed(fields):
+        for u in rows:
+            if u.get(field) in keys:
+                out[u[field]] = u
+    return out
 
 
 def owner_businesses_query(keys) -> dict:

@@ -193,7 +193,7 @@ def test_leaderboard_matches_the_old_meaning_on_every_page_and_for_every_user():
 
 # ───────────────────────────── M19: public lists ─────────────────────────────
 def test_public_lists_page_by_cursor_filter_by_owner_and_hide_private_fields(monkeypatch):
-    import server
+    from server_parts import server
     from core import public_catalog
 
     async def run(db):

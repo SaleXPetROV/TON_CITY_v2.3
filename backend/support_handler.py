@@ -21,6 +21,7 @@ import json
 import asyncio
 import logging
 import shutil
+import time
 import secrets
 from pathlib import Path
 
@@ -34,6 +35,9 @@ support_router = APIRouter(prefix="/api/support", tags=["Support"])
 support_agent_router = APIRouter(prefix="/api/sys-ops", tags=["SupportAgent"])
 support_admin_router = APIRouter(prefix="/api/admin/support", tags=["SupportAdmin"])
 from auth_cookie import CookieOrBearer
+from core import bus, presence
+from core.helpers import nz_or
+from core.websocket import send_to_all
 security = CookieOrBearer(auto_error=False)
 
 # Globals (set from server.py)
@@ -249,62 +253,98 @@ class UpdateAgentRequest(BaseModel):
 # ==================== WEBSOCKET MANAGERS ====================
 
 class SupportWSManager:
-    """Tracks WebSocket connections for users and agents."""
+    """WebSocket connections of support users and agents. Messages also go to the other processes of the server
+    (core/bus.py); every process tells the others which users and agents are connected to it."""
+    PRESENCE_S = presence.FLUSH_S
+
     def __init__(self):
         # user_id -> set of WebSocket
         self.user_conns: Dict[str, set] = {}
         # agent telegram_id -> set of WebSocket
         self.agent_conns: Dict[str, set] = {}
+        self._others: Dict[str, tuple] = {}          # another process -> (when it told us, its users, its agents)
 
     async def connect_user(self, ws: WebSocket, user_id: str, accept: bool = True):
         if accept:
             await ws.accept()
         self.user_conns.setdefault(user_id, set()).add(ws)
+        self.tell_presence()
 
     async def connect_agent(self, ws: WebSocket, agent_tg_id: str, accept: bool = True):
         if accept:
             await ws.accept()
         self.agent_conns.setdefault(agent_tg_id, set()).add(ws)
+        self.tell_presence()
+
+    def _drop(self, conns: Dict[str, set], key: str, ws: WebSocket):
+        left = conns.get(key)
+        if left is not None:
+            left.discard(ws)
+            if not left:
+                conns.pop(key, None)
+                self.tell_presence()
 
     def disconnect_user(self, ws: WebSocket, user_id: str):
-        try:
-            self.user_conns.get(user_id, set()).discard(ws)
-            if not self.user_conns.get(user_id):
-                self.user_conns.pop(user_id, None)
-        except Exception:
-            pass
+        self._drop(self.user_conns, user_id, ws)
 
     def disconnect_agent(self, ws: WebSocket, agent_tg_id: str):
-        try:
-            self.agent_conns.get(agent_tg_id, set()).discard(ws)
-            if not self.agent_conns.get(agent_tg_id):
-                self.agent_conns.pop(agent_tg_id, None)
-        except Exception:
-            pass
+        self._drop(self.agent_conns, agent_tg_id, ws)
+
+    def tell_presence(self):
+        bus.publish("support.presence", [bus.INSTANCE, list(self.user_conns), list(self.agent_conns)])
+
+    def repeat_presence(self):
+        """Said again and again: a process that started later must know it too, and one that died is forgotten."""
+        if self.user_conns or self.agent_conns:
+            self.tell_presence()
+
+    def _presence_of_other(self, item):
+        self._others[item[0]] = (time.monotonic(), set(item[1]), set(item[2]))
+
+    def _online(self, here: Dict[str, set], which: int) -> set:
+        fresh = time.monotonic() - 3 * self.PRESENCE_S
+        return set(here).union(*(o[which] for o in self._others.values() if o[0] > fresh))
 
     def is_user_online(self, user_id: str) -> bool:
-        return user_id in self.user_conns and len(self.user_conns[user_id]) > 0
+        return user_id in self._online(self.user_conns, 1)
+
+    def online_agents(self) -> set:
+        return self._online(self.agent_conns, 2)
+
+    async def _send(self, conns: Dict[str, set], key: str, payload: dict):
+        sockets = {ws: ws for ws in conns.get(key, ())}
+        for ws in await send_to_all(sockets, payload):
+            self._drop(conns, key, ws)
+
+    async def _user_here(self, item):
+        await self._send(self.user_conns, *item)
+
+    async def _agent_here(self, item):
+        await self._send(self.agent_conns, *item)
+
+    async def _agents_here(self, payload):
+        for agent_id in list(self.agent_conns):
+            await self._send(self.agent_conns, agent_id, payload)
 
     async def send_to_user(self, user_id: str, payload: dict):
-        for ws in list(self.user_conns.get(user_id, set())):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                self.disconnect_user(ws, user_id)
+        bus.publish("support.user", [user_id, payload])
+        await self._user_here([user_id, payload])
 
     async def send_to_agent(self, agent_tg_id: str, payload: dict):
-        for ws in list(self.agent_conns.get(agent_tg_id, set())):
-            try:
-                await ws.send_json(payload)
-            except Exception:
-                self.disconnect_agent(ws, agent_tg_id)
+        bus.publish("support.agent", [agent_tg_id, payload])
+        await self._agent_here([agent_tg_id, payload])
 
     async def broadcast_to_all_agents(self, payload: dict):
-        for agent_id in list(self.agent_conns.keys()):
-            await self.send_to_agent(agent_id, payload)
+        bus.publish("support.agents", payload)
+        await self._agents_here(payload)
 
 
 ws_manager = SupportWSManager()
+presence.also.append(ws_manager.repeat_presence)
+bus.subscribe("support.presence", ws_manager._presence_of_other)
+bus.subscribe("support.user", ws_manager._user_here)
+bus.subscribe("support.agent", ws_manager._agent_here)
+bus.subscribe("support.agents", ws_manager._agents_here)
 
 
 # ==================== HELPERS ====================
@@ -1415,7 +1455,7 @@ async def agent_send_message(chat_id: str, data: SendMessageRequest, agent=Depen
     # We intentionally do NOT echo back to the sending agent — the REST
     # response already adds the message to their UI, and a WS echo causes
     # occasional double-render artefacts on slow networks.
-    for other_tg in list(ws_manager.agent_conns.keys()):
+    for other_tg in ws_manager.online_agents():
         if other_tg != tg_id:
             await ws_manager.send_to_agent(other_tg, {"type": "new_message", "chat_id": chat_id, "message": msg})
 
@@ -1519,13 +1559,13 @@ async def agent_get_user_info(user_id: str, agent=Depends(require_support_agent)
 
     # Get businesses
     businesses = await db.businesses.find(
-        {"$or": [{"owner": user_id}, {"owner": user.get("email")}, {"owner_wallet": user.get("wallet_address")}]},
+        {"$or": nz_or([{"owner": user_id}, {"owner": user.get("email")}, {"owner_wallet": user.get("wallet_address")}])},
         {"_id": 0, "id": 1, "business_type": 1, "level": 1, "durability": 1, "is_active": 1},
     ).to_list(200)
 
     # Get transactions
     transactions = await db.transactions.find(
-        {"$or": [{"user_id": user_id}, {"user_wallet": user.get("wallet_address")}]},
+        {"$or": nz_or([{"user_id": user_id}, {"user_wallet": user.get("wallet_address")}])},
         {"_id": 0},
     ).sort("created_at", -1).limit(50).to_list(50)
 
@@ -1711,6 +1751,7 @@ async def admin_list_agents(admin=Depends(get_admin_user_dep)):
     """List agents with metrics."""
     agents = await db.support_agents.find({"is_removed": {"$ne": True}}, {"_id": 0}).to_list(200)
     enriched = []
+    online_agents = ws_manager.online_agents()
     for ag in agents:
         tg_id = ag.get("telegram_id")
         active_count = await db.support_chats.count_documents({"agent_tg_id": tg_id, "status": "active"})
@@ -1724,7 +1765,7 @@ async def admin_list_agents(admin=Depends(get_admin_user_dep)):
         dur_count = ag.get("duration_count", 0)
         avg_duration = round(dur_sum / dur_count, 1) if dur_count > 0 else None
 
-        is_online = tg_id in ws_manager.agent_conns and len(ws_manager.agent_conns[tg_id]) > 0
+        is_online = tg_id in online_agents
         status = "offline"
         if is_online:
             status = "busy" if active_count >= MAX_AGENT_ACTIVE_CHATS else "online"

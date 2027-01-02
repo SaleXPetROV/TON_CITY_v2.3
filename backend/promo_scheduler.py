@@ -13,9 +13,7 @@ APScheduler jobs for the Referral Rally promo.
 from __future__ import annotations
 
 import logging
-import os
 from datetime import timedelta
-from motor.motor_asyncio import AsyncIOMotorClient
 from dotenv import load_dotenv
 from pathlib import Path
 
@@ -23,20 +21,16 @@ load_dotenv(Path(__file__).parent / '.env')
 
 logger = logging.getLogger(__name__)
 
-_mongo_url = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
-_db_name = os.environ.get('DB_NAME', 'test_database')
 
-
-def _new_db():
-    client = AsyncIOMotorClient(_mongo_url)
-    from core.pii_crypto import wrap_database
-    return client, wrap_database(client[_db_name])
+def _shared_db():
+    from core.database import db
+    return db
 
 
 async def referral_rally_freeze_job():
     """Check every minute: if any active campaign's ends_at has passed (MSK),
     freeze it and broadcast the finale."""
-    client, db = _new_db()
+    db = _shared_db()
     try:
         from core.referral_qualification import process
         await process(db)
@@ -71,8 +65,6 @@ async def referral_rally_freeze_job():
                 logger.warning(f"finale broadcast failed: {e}")
     except Exception as e:
         logger.error(f"referral_rally_freeze_job failed: {e}", exc_info=True)
-    finally:
-        client.close()
 
 
 async def referral_rally_reminder_job():
@@ -87,7 +79,7 @@ async def referral_rally_reminder_job():
     biggest final-day/final-hour engagement bump for the leaderboard TOP-3
     without spamming users.
     """
-    client, db = _new_db()
+    db = _shared_db()
     try:
         from promo_service import get_active_campaign, to_msk, now_msk
         from promo_broadcast import broadcast_rally_reminder
@@ -124,8 +116,6 @@ async def referral_rally_reminder_job():
             await broadcast_rally_reminder(db, campaign, is_final_hour=False)
     except Exception as e:
         logger.error(f"referral_rally_reminder_job failed: {e}", exc_info=True)
-    finally:
-        client.close()
 
 
 # Legacy job name kept for import compatibility; deprecated — do not use

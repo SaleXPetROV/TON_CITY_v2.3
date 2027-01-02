@@ -11,6 +11,18 @@ A = {
 5. Before the lease ends, upgrade the business to level 1 — it stays yours for good.
 > Below is a check of your account: what is done and what comes next.""",
     ),
+    "account": dict(
+        t="Sign-in and account",
+        s="How to sign in, link another way in and get access back.",
+        b="""Sign in any way you like:
+- **Telegram** — one button; inside Telegram the game opens at once.
+- **Email and password** — a code from an email may be needed.
+- **Google**, a **TON wallet** or a **Passkey**, if you have added one.
+- Link several ways in Settings: email, Telegram, wallet. You will not lose access and will play one account both in the browser and in Telegram.
+- Forgot the password? Use the forgotten password link on the sign-in screen — a code comes by email.
+- Your name, avatar and language are changed in Settings. On the «Security» screen you can sign out on all devices at once.
+> A second account on the same device gives no advantage: deals between such accounts do not count for leagues or the season.""",
+    ),
     "balances": dict(
         t="Currencies and balances",
         s="$CITY, GRAM and three accounts: main, bonus and frozen.",
@@ -113,10 +125,12 @@ The ☰ menu holds the Wiki, History, Game rewards, Marketplace, Settings, Help,
     "districts": dict(
         t="Districts and spots for sale",
         s="Why not every spot on the map can be bought.",
-        b="""The city opens district by district. You can buy only a spot in an open district and only among those already put up for sale.
-- New districts and spots open over time — watch «For sale» and the announcements.
+        b="""The city opens step by step. You can claim or buy only a spot in an open district and only among those already put up for sale.
+- Spots open in batches of {{wave_lots}}. As soon as players take {{wave_pct}}% of the open spots, the next batch opens by itself.
+- Tier 1 businesses open first, then tier 2 when those run out, then tier 3. Business types and districts open evenly.
+- All open spots are in the «For sale» list at the bottom of the map.
 - A closed district shows on the map, but nothing there can be bought yet.
-- When 80% of all plots are taken, the city adds a new block of 4 districts with the same business types — at most once a day.""",
+- The number of spots on the map is limited. When all are taken, a business can be bought only from another player — on the Marketplace.""",
     ),
     "tiers": dict(
         t="Business tiers",
@@ -388,10 +402,13 @@ GRAM CITY puts a seized business up for sale. The sale first pays off the debt; 
         t="Top-up",
         s="How to put GRAM on the main account.",
         b="""1. Tap the balance → «Top up».
-2. Connect a wallet: Tonkeeper, Telegram Wallet or another.
-3. Send GRAM. **GRAM is the TON coin — send TON only.**
-4. The money arrives on the main account: 1 GRAM = {{city_per_gram}} $CITY.
-> Send only from the wallet connected to your account.""",
+2. Link a wallet right in that window: Tonkeeper, Telegram Wallet or another.
+3. Enter the amount (from {{deposit_min}} GRAM) and confirm the transfer in the wallet. **GRAM is the TON coin — send TON only.**
+4. The money reaches the main account by itself, usually within a few minutes: 1 GRAM = {{city_per_gram}} $CITY.
+- The game knows you by the wallet the transfer came from. Send only from the wallet linked to your account.
+- Sent before linking the wallet? Link it — the transfer will be credited by itself.
+- Have a promo code? Enter it in the same window, on the «Promo Code» tab.
+> Nothing after 30 minutes? Write to [[support|support]] and send the link to the transfer.""",
         show=["Tap the balance — «Top up» is there."],
     ),
     "withdraw": dict(
@@ -449,7 +466,8 @@ Without the code or Passkey a withdrawal does not go through.
 - To claim it, complete one goal of the day.
 - Your referral link must also be in your Telegram profile bio: the bot checks it when you claim. The link for the bio is on the daily login card.
 - Miss a day and the streak starts over. A streak shield saves one missed day.
-- Rewards go to the bonus account.""",
+- Rewards go to the bonus account.
+- Away for {{cb_days}} days or more? A welcome-back gift waits on the «Tasks» screen: $CITY on the bonus account and spoilage protection for the warehouse. After {{cb_big_days}} days the gift is bigger and comes with a streak shield.""",
         show=["The daily login card."],
     ),
     "quests": dict(
@@ -466,7 +484,8 @@ Without the code or Passkey a withdrawal does not go through.
         s="Subscriptions and actions with partners — for $CITY and skins.",
         b="""Tasks → «Partners»: subscribe to a channel, open a partner's app and more.
 - The reward is $CITY on the bonus account, sometimes a skin.
-- Some tasks need a connected Telegram.""",
+- Some tasks need a connected Telegram.
+- Sometimes the «Tasks» screen also has ad tasks: watch a video or do an advertiser's task. The reward is $CITY on the bonus account; the number per day is limited.""",
         show=["The partner tasks tab."],
     ),
     "city-pass": dict(
@@ -486,7 +505,8 @@ Without the code or Passkey a withdrawal does not go through.
         b="""The 👥 button at the top of «Businesses» holds your link.
 - A friend plays via your link — you get {{ref_pct}}% of the amount of their market sales.
 - It is part of the tax: your friend loses nothing.
-- The list of invited friends and what they brought is there too.""",
+- The list of invited friends and what they brought is there too.
+- From time to time there is a referral contest: a reward for every active friend and prizes for the top three. The terms, the table and the time left are in the contest window, which opens by itself.""",
         show=["Tap 👥 — your link and your friends open."],
     ),
     "chat": dict(
@@ -579,7 +599,11 @@ The {{lease_days}}-day lease ended without an upgrade, or another player bought 
 # Why didn't my weekly game prize arrive?
 Prizes of places 1–5 arrive on Monday at 00:00 MSK on the bonus balance. Place N is paid only if the game's rating has at least 2×N players. The rating counts your best game played with an attempt — training does not count. More — [[games|Games]].
 # Why did a game give no XP?
-Only games with a reward (with an attempt) give XP; training gives none. Game XP per day is limited — once it is reached, come back tomorrow.""",
+Only games with a reward (with an attempt) give XP; training gives none. Game XP per day is limited — once it is reached, come back tomorrow.
+# Why does the game say the city is very busy?
+The server is busy. Nothing was done and nothing was charged — try again in a few seconds.
+# Why aren't all spots on the map for sale?
+They open in batches as the open ones are taken — see [[districts|Districts and spots for sale]].""",
     ),
     "glossary": dict(
         t="Glossary",
@@ -609,8 +633,20 @@ Only games with a reward (with an attempt) give XP; training gives none. Game XP
 - **Willy GRAM** answers first — an assistant working from the answer base. It checks your account and sends a link to the article.
 - A person joins when needed.
 - Write in your language — the answer comes in it too.
+- Have an idea for the game? ☰ menu → Roadmap → «Suggest an idea»: the team will see it.
 > Support never asks for codes or a seed phrase.""",
         show=["The ☰ menu — «Help» is there."],
+    ),
+    "season": dict(
+        t="Season",
+        s="A contest lasting several weeks, with a prize pool.",
+        b="""While a season is on, the «Season» button appears on the «Businesses» screen. It shows the table, your place, the prizes and the time left.
+- **Points** come from actions paid from the **main** account: buying resources, selling resources to players, repairs, upgrades, buying a business from the City, speeding up a delivery, a record in the games. What counts this season and how many points it gives is in «Season rules».
+- Whatever is paid from the bonus account, and sales to the City, give no points.
+- **The prize pool** grows with players' payments during the season. Each prize place gets its share of the pool on the main account; some places also get a skin.
+- A prize needs a minimum number of points — it is stated in the rules.
+- **Friends.** If the season has this on, you also get points for invited friends who met the conditions.
+> Deals between accounts on one device do not count. After the end the administration checks the results, then the prizes arrive.""",
     ),
     "blackout": dict(
         t='Island blackout',

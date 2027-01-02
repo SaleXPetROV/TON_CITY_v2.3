@@ -9,8 +9,9 @@ import secrets  # F6: cryptographically secure RNG for verification codes
 import string
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from datetime import datetime, timezone, timedelta
 import logging
+
+from core.shared_dict import SharedDict
 
 logger = logging.getLogger(__name__)
 
@@ -22,14 +23,32 @@ except ImportError:
     RESEND_AVAILABLE = False
     logger.warning("Resend library not installed - using SMTP only")
 
-# In-memory storage for reset codes (in production, use Redis or DB)
-reset_codes = {}
+# Codes are shared by all processes of the server and survive a restart (core/shared_dict.py); 15 minutes each
+CODE_TTL_S, CODE_ATTEMPTS = 15 * 60, 5
+reset_codes = SharedDict("reset", CODE_TTL_S)
+email_verification_codes = SharedDict("email_verification", CODE_TTL_S)
+login_codes = SharedDict("login", CODE_TTL_S)          # login e-mail 2FA
 
-# In-memory storage for email verification codes
-email_verification_codes = {}
 
-# In-memory storage for login email-2FA codes (separate from registration codes)
-login_codes = {}
+async def check_code(codes: SharedDict, key: str, code: str, *, keep: bool = False) -> tuple[bool, str, dict]:
+    """(ok, message, stored value). Every try is counted before the comparison; a right code works once.
+    `keep` leaves a right code in place (it will be asked again at the next step)."""
+    stored = await codes.attempt(key)
+    if not stored:
+        return False, "no_code_requested", {}
+    if stored["expired"]:
+        await codes.pop(key)
+        return False, "code_expired", {}
+    if stored["attempts"] > CODE_ATTEMPTS:
+        await codes.pop(key)
+        return False, "too_many_attempts", {}
+    if not secrets.compare_digest(str(stored["code"]).encode(), (code or "").strip().encode()):
+        return False, "invalid_code", {}
+    if keep:
+        await codes.forgive(key)
+    elif not await codes.pop(key):                     # the same code sent twice at once: one of them wins
+        return False, "no_code_requested", {}
+    return True, "success", stored
 
 # Configure Resend if API key available. Strip whitespace + accidental quotes
 # so a stray char in the .env doesn't turn into "API key is invalid".
@@ -156,90 +175,29 @@ def generate_verification_code() -> str:
     """Generate 6-digit verification code. F6: CSPRNG."""
     return ''.join(secrets.choice(string.digits) for _ in range(6))
 
-def store_verification_code(email: str, code: str, username: str, password_hash: str):
+async def store_verification_code(email: str, code: str, username: str, password_hash: str):
     """Store email verification code with user data"""
-    email_verification_codes[email.lower()] = {
-        "code": code,
-        "username": username,
-        "password_hash": password_hash,
-        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
-        "attempts": 0
-    }
+    await email_verification_codes.set(email.lower(), {"code": code, "username": username, "password_hash": password_hash})
 
-def verify_email_code(email: str, code: str) -> tuple[bool, str, dict]:
+async def verify_email_code(email: str, code: str) -> tuple[bool, str, dict]:
     """
     Verify email verification code
     Returns (success, message, user_data)
     """
-    email_lower = email.lower()
-    
-    if email_lower not in email_verification_codes:
-        return False, "no_code_requested", {}
-    
-    stored = email_verification_codes[email_lower]
-    
-    # Check expiration
-    if datetime.now(timezone.utc) > stored["expires_at"]:
-        del email_verification_codes[email_lower]
-        return False, "code_expired", {}
-    
-    # Check attempts (max 5)
-    if stored["attempts"] >= 5:
-        del email_verification_codes[email_lower]
-        return False, "too_many_attempts", {}
-    
-    # Verify code
-    if stored["code"] != code:
-        stored["attempts"] += 1
-        return False, "invalid_code", {}
-    
-    # Success - get user data and remove code
-    user_data = {
-        "username": stored["username"],
-        "password_hash": stored["password_hash"]
-    }
-    del email_verification_codes[email_lower]
-    return True, "success", user_data
+    ok, message, stored = await check_code(email_verification_codes, email.lower(), code)
+    return ok, message, ({"username": stored["username"], "password_hash": stored["password_hash"]} if ok else {})
 
-def store_reset_code(email: str, code: str):
+async def store_reset_code(email: str, code: str):
     """Store reset code with 15 minute expiration"""
     logger.info("Storing reset code (15 min) for %s", _mask_email(email))   # never the code itself
-    reset_codes[email.lower()] = {
-        "code": code,
-        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
-        "attempts": 0
-    }
+    await reset_codes.set(email.lower(), {"code": code})
 
-def verify_reset_code(email: str, code: str) -> tuple[bool, str]:
+async def verify_reset_code(email: str, code: str, keep: bool = False) -> tuple[bool, str]:
     """
-    Verify reset code for email
+    Verify reset code for email (case-sensitive)
     Returns (success, message)
     """
-    email_lower = email.lower()
-    
-    if email_lower not in reset_codes:
-        return False, "no_code_requested"
-    
-    stored = reset_codes[email_lower]
-    
-    # Check expiration
-    if datetime.now(timezone.utc) > stored["expires_at"]:
-        del reset_codes[email_lower]
-        return False, "code_expired"
-    
-    # Check attempts (max 5)
-    if stored["attempts"] >= 5:
-        del reset_codes[email_lower]
-        return False, "too_many_attempts"
-    
-    # Verify code (case-sensitive, strip whitespace only)
-    if stored["code"] != code.strip():
-        stored["attempts"] += 1
-        return False, "invalid_code"
-    
-    # Success - remove code
-    del reset_codes[email_lower]
-    return True, "success"
+    return (await check_code(reset_codes, email.lower(), code, keep=keep))[:2]
 
 def send_reset_email(to_email: str, code: str, language: str = "en") -> bool:
     """Send password reset email with code"""
@@ -250,34 +208,16 @@ def send_verification_email(to_email: str, code: str, language: str = "en") -> b
     return send_email_with_code(to_email, code, language, "verification")
 
 # ─────────────────── Login email-2FA code ───────────────────
-def store_login_code(email: str, code: str):
+async def store_login_code(email: str, code: str):
     """Store login verification code (5 attempts, 15 min expiry)."""
-    login_codes[email.lower()] = {
-        "code": code,
-        "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15),
-        "attempts": 0,
-    }
+    await login_codes.set(email.lower(), {"code": code})
 
-def verify_login_code(email: str, code: str) -> tuple[bool, str]:
+async def verify_login_code(email: str, code: str) -> tuple[bool, str]:
     """Verify login email code. Returns (success, message).
     Possible messages: 'success', 'no_code_requested', 'code_expired',
     'too_many_attempts', 'invalid_code'.
     """
-    email_lower = email.lower()
-    if email_lower not in login_codes:
-        return False, "no_code_requested"
-    stored = login_codes[email_lower]
-    if datetime.now(timezone.utc) > stored["expires_at"]:
-        del login_codes[email_lower]
-        return False, "code_expired"
-    if stored["attempts"] >= 5:
-        del login_codes[email_lower]
-        return False, "too_many_attempts"
-    if stored["code"] != (code or "").strip():
-        stored["attempts"] += 1
-        return False, "invalid_code"
-    del login_codes[email_lower]
-    return True, "success"
+    return (await check_code(login_codes, email.lower(), code))[:2]
 
 def send_login_email(to_email: str, code: str, language: str = "en") -> bool:
     """Send login verification code via email."""

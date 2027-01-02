@@ -1,14 +1,24 @@
 """One logical UTC minute, restartable after any committed owner batch.
 
-The lease is a fencing token, not just an advisory scheduler lock. Every
-transaction touches the lock at the end so a stale writer either conflicts
-with its successor or aborts the transaction after the deadline.
+The lease is a fencing token, not just an advisory scheduler lock. Transactions
+that open, queue or close a period touch the lock, so a stale writer conflicts
+with its successor. Owner batches only READ it (`guard`): several run at the same
+time, and one shared document would make them wait for each other. They stay safe
+because a batch marks its owners and businesses with the period in the same
+transaction: of two writers of one owner exactly one commits, the other re-reads
+and finds the owner done.
+
+Owners tied by a raw-material contract (one's output goes to the other's stock)
+always go together and in order; all the others do not depend on each other, so
+the result of a parallel minute is the result of a sequential one.
 """
 from __future__ import annotations
 
-from collections import Counter
+import asyncio
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 import logging
+import math
 import secrets
 from time import monotonic
 
@@ -22,7 +32,9 @@ from core.dtutils import to_aware
 from game_systems import EventsSystem
 
 logger = logging.getLogger(__name__)
-LEASE = timedelta(minutes=1)
+LEASE = timedelta(seconds=45)
+HEARTBEAT_S = 10
+LANES = 6                       # owner batches at the same time
 LOCK = "economic_tick"
 
 
@@ -65,6 +77,25 @@ async def fence(db, token, session, **updates):
         raise LostLease("production_lease_lost")
 
 
+async def guard(db, token, session):
+    """The same check without writing: for the many transactions of a period that run side by side."""
+    if not await db.production_locks.find_one(
+            {"_id": LOCK, "token": token, "expires_at": {"$gt": utcnow()}}, {"_id": 1}, session=session):
+        raise LostLease("production_lease_lost")
+
+
+async def _heartbeat(db, token):
+    """Keeps the lease while the period runs. If it is lost, `guard` stops the batches."""
+    while True:
+        await asyncio.sleep(HEARTBEAT_S)
+        try:
+            await fence(db, token, None)
+        except LostLease:
+            return
+        except Exception:
+            logger.warning("production lease heartbeat failed", exc_info=True)
+
+
 async def _start(db, period, now, token):
     saved = await db.production_runs.find_one({"_id": period})
     if saved:
@@ -94,11 +125,10 @@ async def _owner_batch(db, keys, run, cfg, token, scanned):
         stats, events = await batch.process_batch(db, keys, run, cfg, session)
         stats["candidate_rows_read"] += scanned
         stats["batches"] += 1
-        result = await db.production_runs.update_one(
-            {"_id": run["_id"], "status": "running"}, {"$inc": dict(stats)}, session=session)
-        if result.matched_count != 1:
-            raise LostLease("production_period_closed")
-        await fence(db, token, session)
+        # its own record, not a counter in the run: parallel batches would all wait for that one document
+        await db.production_batches.insert_one(
+            {"period_id": run["_id"], "stats": list(stats.items()), "at": utcnow()}, session=session)
+        await guard(db, token, session)
         return events
 
     events = await wallet.transact(db, commit)
@@ -153,6 +183,83 @@ async def _process(db, keys, run, cfg, token, scanned):
             raise
 
 
+async def _ties(db):
+    """{owner: the group he belongs to} for owners tied by raw-material contracts; everybody else is on his own."""
+    people = defaultdict(set)
+    vassals = {}
+    async for c in db.contracts.find({"status": "active", "type": "raw_material"},
+                                     {"_id": 0, "vassal_business_id": 1, "patron_id": 1}):
+        if c.get("patron_id") and c.get("vassal_business_id"):
+            vassals[c["vassal_business_id"]] = c["patron_id"]
+    if not vassals:
+        return {}
+    async for b in db.businesses.find({"id": {"$in": list(vassals)}}, {"_id": 0, "id": 1, "owner": 1}):
+        if b.get("owner"):
+            people[b["owner"]].add(vassals[b["id"]])
+            people[vassals[b["id"]]].add(b["owner"])
+    # the same player may stand as an id here and as a wallet there
+    async for u in db.users.find(batch.identity_query(list(people)), {k: 1 for k in batch.IDENTITY_FIELDS}):
+        first, *rest = batch.aliases(u)
+        for other in rest:
+            people[first].add(other)
+            people[other].add(first)
+    group = {}
+    for start in people:
+        if start in group:
+            continue
+        queue = [start]
+        while queue:
+            one = queue.pop()
+            if one not in group:
+                group[one] = start
+                queue.extend(people[one])
+    return group
+
+
+async def _work(db):
+    """The period's work as independent lanes; a lane is a list of (owners, scanned) batches done in order."""
+    group = await _ties(db)
+    tied = defaultdict(list)
+    async for keys, scanned in batch.owner_batches(db):
+        for key in keys:
+            if key in group:
+                tied[group[key]].append(key)
+        yield [([key for key in keys if key not in group], scanned)]
+    small = []
+    for owners in tied.values():
+        if len(owners) > batch.BATCH:
+            yield [(owners[i:i + batch.BATCH], 0) for i in range(0, len(owners), batch.BATCH)]
+            continue
+        if len(small) + len(owners) > batch.BATCH:
+            yield [(small, 0)]
+            small = []
+        small = small + owners
+    if small:
+        yield [(small, 0)]
+
+
+async def side_by_side(lanes, run_lane, limit=LANES):
+    """Run `run_lane(lane)` for every lane of an async iterator, at most `limit` at a time. The first error stops all."""
+    running = set()
+
+    async def settle(pending):
+        done, rest = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+        return rest
+    try:
+        async for lane in lanes:
+            while len(running) >= limit:
+                running = await settle(running)
+            running.add(asyncio.create_task(run_lane(lane)))
+        while running:
+            running = await settle(running)
+    finally:
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
+
+
 async def _retry(db, run, cfg, token):
     """Find queued owners again through the index, avoiding stored PII."""
     period = run["_id"]
@@ -185,9 +292,17 @@ def _units(totals):
 
 async def _complete(db, run, cfg, token):
     async def finish(session):
-        saved = await db.production_runs.find_one({"_id": run["_id"], "status": "running"}, session=session)
+        parts = defaultdict(list)
+        async for row in db.production_batches.find({"period_id": run["_id"]}, session=session):
+            for name, value in row["stats"]:
+                parts[name].append(value)
+        totals = {name: sum(v) if all(isinstance(x, int) for x in v) else math.fsum(v) for name, v in parts.items()}
+        saved = await db.production_runs.find_one_and_update(
+            {"_id": run["_id"], "status": "running"}, {"$inc": {"batches": 0, **totals}},
+            return_document=ReturnDocument.AFTER, session=session)
         if not saved:
             raise LostLease("production_period_closed")
+        await db.production_batches.delete_many({"period_id": run["_id"]}, session=session)
         elapsed = (utcnow() - to_aware(saved["started_at"])).total_seconds()
         summary = {
             "status": "completed", "completed_at": utcnow().isoformat(), "duration_ms": round(elapsed * 1000),
@@ -229,6 +344,7 @@ async def run_tick(db, *, now=None):
     lock = await acquire(db, token)
     if not lock:
         return {"status": "busy", "period_id": period}
+    beat = asyncio.create_task(_heartbeat(db, token))
     try:
         if (lock.get("last_completed") or -1) >= period:
             return {"status": "already_completed", "period_id": period}
@@ -240,8 +356,11 @@ async def run_tick(db, *, now=None):
             run, cfg = await _start(db, target, now, token)
             if cfg is None:
                 continue
-            async for keys, scanned in batch.owner_batches(db):
-                await _process(db, keys, run, cfg, token, scanned)
+
+            async def lane(batches):
+                for keys, scanned in batches:
+                    await _process(db, keys, run, cfg, token, scanned)
+            await side_by_side(_work(db), lane)
             await _retry(db, run, cfg, token)
             from core.production_supply import supply_tick
             await supply_tick(db, run, cfg, token)
@@ -253,6 +372,7 @@ async def run_tick(db, *, now=None):
                 return result
         return {"status": "already_completed", "period_id": period}
     finally:
+        beat.cancel()
         await db.production_locks.update_one(
             {"_id": LOCK, "token": token}, {"$set": {"token": None, "expires_at": utcnow()}})
 

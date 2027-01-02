@@ -66,6 +66,7 @@ def test_wrong_network_contract_amount_destination_and_finality(monkeypatch):
 
 
 def test_manual_event_requires_two_operators_and_cannot_replay(monkeypatch):
+    monkeypatch.setenv("ADMIN_TWO_PERSON", "1")
     async def run(db):
         mon=await setup(db,monkeypatch)
         eid=await deposits.detect(db,SETTINGS,candidate(),"p")

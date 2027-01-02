@@ -24,6 +24,8 @@ def isolated(coro):
         db = client["test_gram_wallet_" + uuid4().hex]
         try:
             assert (await client.admin.command("hello")).get("setName")
+            # a game that has always run this version: no payment is «from before the update»
+            await db.system_status.insert_one({"_id": "deposit_cutoff", "utime": 0, "at": "", "requests_closed": True})
             await coro(db)
         finally:
             await client.drop_database(db.name)

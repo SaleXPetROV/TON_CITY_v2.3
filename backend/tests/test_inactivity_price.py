@@ -33,17 +33,18 @@ def test_fair_price_by_level_and_reprice():
         tag = f"inact-price-{uuid.uuid4().hex[:8]}"
         biz = {"id": tag, "business_type": "helios", "level": 4, "x": cell["x"], "y": cell["y"],
                "island_id": "ton_island", "plot_id": f"{tag}-plot", "is_seized": True}
-        unit = await _resource_price_ton(db, "neuro_core")
         steps = [UPGRADE_COSTS_TABLE["helios"][lvl] for lvl in (2, 3, 4)]
+        res, = {s["resource"] for s in steps}
+        unit = await _resource_price_ton(db, res)
         expect4 = cell_ton + sum(s["city"] for s in steps) / 1000 + sum(s["qty"] for s in steps) * unit
         try:
             # plots keep price_ton (no "price" field) — that was the 1 TON bug
             await db.plots.insert_one({"id": f"{tag}-plot", "x": cell["x"], "y": cell["y"], "price_ton": 5.0})
-            # level 1 = map price of the cell; level 4 = + upgrades ($CITY + neuro_core at the market price)
+            # level 1 = map price of the cell; level 4 = + upgrades ($CITY + the resource at the market price)
             assert abs(await inactivity._map_price_for_business(db, biz, 1) - cell_ton) < 1e-6
             bd = await seizure_price_breakdown(db, biz)
             assert bd["level"] == 4 and abs(bd["total"] - expect4) < 1e-4
-            assert bd["resources"]["neuro_core"]["qty"] == sum(s["qty"] for s in steps)
+            assert bd["resources"][res]["qty"] == sum(s["qty"] for s in steps)
             assert bd["total"] > await inactivity._map_price_for_business(db, {**biz, "level": 3})
             # no cell, no plot → base build cost, not 1 TON
             p2 = await inactivity._map_price_for_business(db, {"business_type": "helios", "x": 99999, "y": 99999})

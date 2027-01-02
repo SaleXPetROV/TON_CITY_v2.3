@@ -301,12 +301,10 @@ def create_security_router(db):
         email_code = secrets.token_hex(3).upper()
         request_id = secrets.token_hex(16)
         
-        pending_disable_requests[request_id] = {
+        await pending_disable_requests.set(request_id, {
             "user_id": user["id"],
             "email_code_hash": hashlib.sha256(email_code.encode()).hexdigest(),
-            "created_at": datetime.now(timezone.utc),
-            "expires_at": datetime.now(timezone.utc) + timedelta(minutes=15)
-        }
+        })
         
         email_sent = await send_disable_2fa_email(user["email"], email_code)
         if not email_sent:
@@ -343,15 +341,15 @@ def create_security_router(db):
         if not user:
             raise HTTPException(status_code=404, detail="Пользователь не найден")
         
-        pending = pending_disable_requests.get(request_id)
+        pending = await pending_disable_requests.get(request_id)
         if not pending:
             raise HTTPException(status_code=400, detail="Запрос не найден или истёк")
         
         if pending["user_id"] != user["id"]:
             raise HTTPException(status_code=403, detail="Недостаточно прав")
         
-        if datetime.now(timezone.utc) > pending["expires_at"]:
-            del pending_disable_requests[request_id]
+        if pending["expired"]:
+            await pending_disable_requests.pop(request_id)
             raise HTTPException(status_code=400, detail="Запрос истёк")
         
         email_code_hash = hashlib.sha256(email_code.upper().encode()).hexdigest()
@@ -387,7 +385,7 @@ def create_security_router(db):
         from core.token_revocation import revoke_all as _revoke_all
         await _revoke_all(db, {"id": user["id"]})
         
-        del pending_disable_requests[request_id]
+        await pending_disable_requests.pop(request_id)
         
         await security_service._log_security_event(
             user["id"], "2fa_disabled", {"withdraw_locked_hours": 24}

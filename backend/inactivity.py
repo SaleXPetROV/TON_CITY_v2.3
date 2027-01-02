@@ -91,12 +91,13 @@ async def compute_active_user_ids(db) -> Tuple[Set[str], Dict[str, float], Dict[
 async def get_activity_stats(db) -> Dict[str, Any]:
     """Статистика для админки: сколько всего/активных/неактивных пользователей."""
     active_ids, _buy, _sell = await compute_active_user_ids(db)
-    total = 0
-    active = 0
-    async for u in db.users.find({}, {"_id": 0, "id": 1, "wallet_address": 1, "email": 1, "username": 1}):
-        total += 1
-        if _user_identifiers(u) & active_ids:
-            active += 1
+    total = await db.users.count_documents({})
+    found, ids = set(), sorted(map(str, active_ids))
+    for i in range(0, len(ids), 1000):             # only the active ones are read, by index
+        part = {"$in": ids[i:i + 1000]}
+        async for u in db.users.find({"$or": [{f: part} for f in ("id", "wallet_address", "email", "username")]}, {"_id": 1}):
+            found.add(u["_id"])
+    active = len(found)
     return {
         "total": total,
         "active": active,

@@ -69,7 +69,7 @@ async def run(db, manager, enrich: Optional[Callable[[List[Dict[str, Any]]], Awa
                     except Exception as e:                    # a name lookup must never stop the update
                         logger.debug(f"market live enrich: {e}")
                 msg["added"] = lots
-            await manager.broadcast(msg)
+            await manager.broadcast_here(msg)
         except asyncio.CancelledError:
             raise
         except Exception as e:

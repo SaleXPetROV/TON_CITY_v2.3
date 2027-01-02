@@ -324,7 +324,7 @@ async def telegram_miniapp_login(data: MiniAppLogin, request: Request):
         admin toggle: return {status:"choice_required"} (default) OR silently
         create a fresh account and log in.
     Passwordless."""
-    from server import db
+    from api.base import db
 
     _t0 = time.monotonic()
     logger.info("[AUTH99] /miniapp START bot_token_configured=%s init_data_len=%s",
@@ -494,7 +494,7 @@ async def telegram_miniapp_create(data: MiniAppLogin, request: Request):
     """Create a brand-new passwordless account bound to this Telegram identity.
     Called only when the user explicitly chose "Create new account" after a
     `choice_required` response. Re-validates initData (stateless)."""
-    from server import db
+    from api.base import db
 
     await _ensure_indexes(db)
     tg_user = _validate_init_or_raise(data.init_data)
@@ -524,7 +524,7 @@ async def telegram_miniapp_create(data: MiniAppLogin, request: Request):
 @router.post("/widget")
 async def telegram_widget_login(data: WidgetLogin, request: Request):
     """Browser Telegram Login Widget → find-or-create user → JWT (or 2FA challenge)."""
-    from server import db
+    from api.base import db
     from pymongo.errors import DuplicateKeyError
     await _ensure_indexes(db)
     bot_token = _bot_token()
@@ -575,7 +575,7 @@ async def telegram_widget_login(data: WidgetLogin, request: Request):
 async def telegram_widget_create(data: WidgetLogin, request: Request):
     """Create a new passwordless account bound to this Telegram identity
     (browser Login Widget). Called after a `choice_required` response."""
-    from server import db
+    from api.base import db
     from pymongo.errors import DuplicateKeyError
     await _ensure_indexes(db)
     bot_token = _bot_token()
@@ -652,7 +652,7 @@ async def telegram_widget_create(data: WidgetLogin, request: Request):
 async def telegram_verify_2fa(payload: Dict[str, Any]):
     """Exchange a `pre_auth_token` + TOTP/backup code for a final access token.
     Used to complete Telegram Mini App / Widget login when 2FA is enabled."""
-    from server import db
+    from api.base import db
     pre_auth_token = str(payload.get("pre_auth_token") or "")
     totp_code = str(payload.get("totp_code") or "")
     uid = _read_preauth_token(pre_auth_token)
@@ -702,7 +702,7 @@ def create_telegram_auth_router(get_current_user_dep) -> APIRouter:
 
     @r.post("/unlink")
     async def unlink(current_user=Depends(get_current_user_dep)):
-        from server import db
+        from api.base import db
         uid = getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None)
         user = await db.users.find_one({"id": uid})
         if not user:
@@ -737,7 +737,7 @@ def create_telegram_auth_router(get_current_user_dep) -> APIRouter:
         user — used to authorize sensitive operations without a password."""
         tg_user = _validate_init_or_raise(data.init_data, max_age=5 * 60)
         uid = getattr(current_user, "id", None) or (current_user.get("id") if isinstance(current_user, dict) else None)
-        from server import db
+        from api.base import db
         user = await db.users.find_one({"id": uid})
         linked = str((user or {}).get("telegram_id") or (user or {}).get("telegram_user_id") or "")
         if linked and str(tg_user.get("id")) != linked:

@@ -96,7 +96,7 @@ def test_parallel_debits_real_mongo():
 
 
 def test_retired_urls(monkeypatch):
-    import server
+    from server_parts import server
     from routes.business_mgmt import create_business_mgmt_router
 
     async def check():
@@ -125,7 +125,7 @@ def test_retired_urls(monkeypatch):
 
 @pytest.mark.parametrize("cash", [0, 0.4, 1])
 def test_market_funding_and_referral(monkeypatch, cash):
-    import server
+    from server_parts import server
     import season
     import core.sale_notify
     async def check():
@@ -151,7 +151,7 @@ def test_market_funding_and_referral(monkeypatch, cash):
 
 
 def test_market_buy_race_one_lot(monkeypatch):
-    import server
+    from server_parts import server
     import season
     import core.sale_notify
     from fastapi import HTTPException
@@ -204,7 +204,7 @@ def test_spot_escrow_exact_and_insufficient(monkeypatch):
     run(check())
 
 def test_retired_admin_and_warehouse(monkeypatch):
-    import server
+    from server_parts import server
     async def check():
         db = AsyncMongoMockClient().test
         monkeypatch.setattr(server, "db", db)
@@ -230,7 +230,7 @@ def test_retired_admin_and_warehouse(monkeypatch):
 
 
 def test_route_inventory_tonconnect_and_private_access_log(tmp_path):
-    import server
+    from server_parts import server
     from scripts.route_inventory import inventory, count_requests
     rows = inventory(server.app)
     schema = server.app.openapi()["paths"]
@@ -252,7 +252,7 @@ def test_route_inventory_tonconnect_and_private_access_log(tmp_path):
 
 def test_retired_income_with_populated_wallet_and_pending_receipt(monkeypatch):
     from test_wallet_commands import isolated
-    import server
+    from server_parts import server
     from routes.business_mgmt import create_business_mgmt_router
 
     async def verify(db):

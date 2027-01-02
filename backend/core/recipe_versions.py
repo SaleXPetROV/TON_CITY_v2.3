@@ -1,6 +1,7 @@
 """Publish complete, validated snapshots. Readers install only committed generations."""
 import asyncio
 import logging
+import time
 from copy import deepcopy
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
@@ -161,6 +162,25 @@ async def sync(db, bootstrap=False, *, willy=True):
     if switched and willy:
         _refresh_willy_later(db, version)
     return version
+
+
+_checked = (None, 0.0)                 # (database, when its active version was last compared)
+CHECK_EVERY_S = 1.0
+
+
+async def sync_recent(db):
+    """`sync` for every request: the active version is looked up at most once a second per process (a save in this
+    process installs the new tables at once, the other processes follow within that second)."""
+    global _checked
+    name, at = _checked
+    if name == db.name and time.monotonic() - at < CHECK_EVERY_S and _loaded and _loaded[0] == name:
+        return _loaded[1]
+    _checked = db.name, time.monotonic()           # set first: requests that come meanwhile don't look it up again
+    try:
+        return await sync(db)
+    except BaseException:
+        _checked = None, 0.0
+        raise
 
 
 async def publish(db, actor, expected, kind=None, payload=None, *, restore=None):

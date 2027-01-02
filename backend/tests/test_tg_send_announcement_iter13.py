@@ -26,7 +26,7 @@ import asyncio
 import sys
 
 sys.path.insert(0, "/app/backend")
-from server import _tg_send_announcement  # noqa: E402
+from api.announcements import _tg_send_announcement  # noqa: E402
 
 
 class MockBot:

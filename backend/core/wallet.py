@@ -6,22 +6,29 @@ No callbacks, network sends or notifications run outside MongoDB on a retry.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import random
+import time
 from datetime import datetime, timezone
 from decimal import Decimal
+from inspect import isawaitable
 
 from fastapi import HTTPException
 from pymongo import ReturnDocument
-from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailure
+from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
 from core.money import credit, debit, grams, micros, number
 
 _FIELDS = {"real": "balance_ton", "bonus": "bonus_balance"}
-_INTERNAL = {"pool", "escrow", "fees", "treasury", "rounding"}
+_INTERNAL = {"pool", "escrow", "fees", "treasury", "rounding", "issue"}
+# The source of money the administration gives by hand: its balance is minus everything given (core.adjustments).
+_MAY_OWE = {"issue"}
 MAX_UNITS = 2**63 - 1
+RETRY_SECONDS = 120
 
 
 def utc():
@@ -61,17 +68,55 @@ def key(scope, *ids):
     return identifier(scope, 60) + ":" + digest(ids)
 
 
+async def _let_pass(tries: int) -> int:
+    """Somebody else is writing the same record: a short random wait instead of running into him again and again."""
+    await asyncio.sleep(random.uniform(0.3, 1) * min(0.2, 0.005 * 2 ** tries))
+    return min(tries + 1, 6)
+
+
+async def _with_transaction(session, callback):
+    """The driver's own with_transaction gives up on a conflict found at the commit in some versions: it came out as an
+    error («database unavailable»). Here the commit is retried by the MongoDB rules."""
+    end, tries = time.monotonic() + RETRY_SECONDS, 0
+
+    def again(exc, label):
+        return isinstance(exc, PyMongoError) and exc.has_error_label(label) and time.monotonic() < end
+
+    while True:
+        started = session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+        if isawaitable(started):            # PyMongo; Motor starts it at once
+            await started
+        try:
+            result = await callback(session)
+        except BaseException as exc:
+            if session.in_transaction:
+                await session.abort_transaction()
+            if again(exc, "TransientTransactionError"):
+                tries = await _let_pass(tries)
+                continue
+            raise
+        while True:
+            try:
+                await session.commit_transaction()
+                return result
+            except PyMongoError as exc:
+                if again(exc, "UnknownTransactionCommitResult") and getattr(exc, "code", None) != 50:
+                    continue                # the same commit again: it is applied once however many times it is sent
+                if again(exc, "TransientTransactionError"):
+                    tries = await _let_pass(tries)
+                    break                   # nothing was written: the whole operation again
+                raise
+
+
 async def transact(db, callback):
-    """Retry transient conflicts and uncertain commits via the MongoDB driver."""
+    """One transaction; transient conflicts and uncertain commits are retried."""
     from core import atomic
     if atomic.active():
         atomic.bind(db)
         return await callback(atomic.session())
     try:
         async with await db.client.start_session() as session:
-            return await session.with_transaction(
-                callback, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
-            )
+            return await _with_transaction(session, callback)
     except ConfigurationError as exc:
         raise HTTPException(503, "wallet_transactions_required") from exc
     except OperationFailure as exc:
@@ -157,7 +202,10 @@ class Command:
         coll = self.db.wallet_accounts
         doc_id = key("account", account, asset)
         match = {"_id": doc_id, "account": account, "asset": asset}
-        if units < 0:
+        owes = kind in _MAY_OWE
+        if owes:
+            pass
+        elif units < 0:
             match["available"] = {"$gte": -units}
         else:
             match["available"] = {"$gte": 0, "$lte": MAX_UNITS - units}
@@ -166,8 +214,8 @@ class Command:
                     "$set": {"updated_at": self.common["updated_at"], "correlation_id": self.id},
                     "$setOnInsert": {"owner_type": kind, "owner_id": owner, "schema_version": 1,
                                      "created_at": self.common["created_at"]}},
-            upsert=units > 0, return_document=ReturnDocument.AFTER, session=self.session)
-        if not result or not isinstance(result["available"], int) or result["available"] < 0:
+            upsert=units > 0 or owes, return_document=ReturnDocument.AFTER, session=self.session)
+        if not result or not isinstance(result["available"], int) or (result["available"] < 0 and not owes):
             raise HTTPException(409, "insufficient_account_balance")
         return result["available"]
 

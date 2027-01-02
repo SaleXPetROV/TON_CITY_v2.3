@@ -14,6 +14,7 @@ Covers:
 from __future__ import annotations
 
 import ast
+from server_parts import source  # noqa: E402
 import os
 import re
 import sys
@@ -230,8 +231,8 @@ class TestF13GlobalMiddleware:
     """
 
     def test_middleware_defined_and_registered(self):
-        src = (ROOT / "server.py").read_text()
-        assert "class Admin2FAGateMiddleware(BaseHTTPMiddleware):" in src
+        src = source()
+        assert "class Admin2FAGateMiddleware(Guard):" in src
         assert "app.add_middleware(Admin2FAGateMiddleware)" in src
         # soft-mode gate
         assert 'if not (admin_doc.get("is_2fa_enabled") and admin_doc.get("two_factor_secret")):' in src, \
@@ -240,7 +241,7 @@ class TestF13GlobalMiddleware:
         assert 'X-Admin-TOTP' in src
 
     def test_middleware_whitelist_includes_auth_and_security(self):
-        src = (ROOT / "server.py").read_text()
+        src = source()
         # Find the whitelist tuple
         m = re.search(r"_ADMIN_2FA_WHITELIST_PREFIXES\s*=\s*\(([^)]+)\)", src)
         assert m is not None, "whitelist tuple not found"
@@ -306,7 +307,7 @@ class TestF10AtomicPatterns:
     plus the 2 from Round 2 (withdraw + withdraw/instant)."""
 
     def test_atomic_debit_sites_count(self):
-        src = (ROOT / "server.py").read_text()
+        src = source()
         # Match: find_one_and_update with balance_ton {$gte: something}
         pattern = re.compile(
             r'find_one_and_update\s*\(\s*\{[^{}]*"balance_ton"\s*:\s*\{\s*"\$gte"',
@@ -320,19 +321,19 @@ class TestF10AtomicPatterns:
 
     def test_island_plot_buy_atomic(self):
         # ~ line 2217
-        src = (ROOT / "server.py").read_text().splitlines()
+        src = source().splitlines()
         block = "\n".join(src[2200:2240])
         assert "find_one_and_update" in block and 'balance_ton' in block and '"$gte"' in block, \
             "island plot buy missing atomic debit"
 
     def test_plot_buy_v2_atomic(self):
-        src = (ROOT / "server.py").read_text().splitlines()
+        src = source().splitlines()
         block = "\n".join(src[2470:2500])
         assert "find_one_and_update" in block and 'balance_ton' in block and '"$gte"' in block, \
             "plot buy v2 missing atomic debit"
 
     def test_marketplace_bot_listing_buy_atomic(self):
-        src = (ROOT / "server.py").read_text().splitlines()
+        src = source().splitlines()
         block = "\n".join(src[6195:6225])
         assert "find_one_and_update" in block and 'balance_ton' in block and '"$gte"' in block, \
             "marketplace bot listing buy missing atomic debit"
@@ -350,7 +351,7 @@ class TestBasicAuth:
 # ===================== F33 : generic 500 handler still registered =====================
 class TestF33ExceptionHandler:
     def test_handler_registered(self):
-        src = (ROOT / "server.py").read_text()
+        src = source()
         assert "internal error" in src.lower() or "internal_error" in src.lower(), \
             "generic internal-error response body missing"
         assert "app.add_exception_handler" in src or "@app.exception_handler" in src, \
@@ -360,6 +361,6 @@ class TestF33ExceptionHandler:
 # ===================== F12 : audit-log middleware still present =====================
 class TestF12AuditLog:
     def test_audit_middleware_present(self):
-        src = (ROOT / "server.py").read_text()
+        src = source()
         assert "admin_audit_log" in src, "admin_audit_log collection reference missing"
         assert "AdminAuditLogMiddleware" in src or "audit_log" in src.lower()

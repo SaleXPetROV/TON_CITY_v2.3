@@ -20,7 +20,9 @@ from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
 
-DEFAULTS: Dict[str, Any] = {"enabled": True, "threshold_pct": 80, "max_blocks": 100, "cooldown_hours": 24}
+# Off since the owner's decision of 1 Jan 2027: the map is finite, its lots open in waves (city_waves.py) and the admin
+# is told when all of them are taken. admin_settings {type: "city_expansion", enabled: true} turns the blocks back on.
+DEFAULTS: Dict[str, Any] = {"enabled": False, "threshold_pct": 80, "max_blocks": 100, "cooldown_hours": 24}
 GAP = 2   # empty tiles between two blocks
 
 
@@ -59,7 +61,7 @@ def plan_capacity(applicants: int, threshold_pct: float = DEFAULTS["threshold_pc
                   max_blocks: int = DEFAULTS["max_blocks"], slots: int | None = None) -> Dict[str, int]:
     """Applicants buy one lot each, one after another; a block opens whenever `should_open` says so."""
     slots = slots or base_slots()
-    cfg = dict(DEFAULTS, threshold_pct=threshold_pct, max_blocks=max_blocks)
+    cfg = dict(DEFAULTS, enabled=True, threshold_pct=threshold_pct, max_blocks=max_blocks)
     blocks = 0
     while should_open(min(applicants, (blocks + 1) * slots), (blocks + 1) * slots, blocks, cfg):
         blocks += 1

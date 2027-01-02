@@ -270,8 +270,8 @@ class TONClient:
 
         Toncenter sometimes responds with ``{"ok": false, "result": "<err>"}``
         when rate-limited; iterating over a string would yield 1-character
-        "tx" entries downstream. We defensively coerce non-list results to
-        an empty list.
+        "tx" entries downstream. Every failure returns None: «could not read»
+        must not look like «no transactions», or the caller moves on past them.
         """
         try:
             import httpx
@@ -290,23 +290,23 @@ class TONClient:
                         logger.warning("⚠️ Toncenter rate-limited (429) — skipping this poll")
                     else:
                         logger.warning(f"⚠️ Toncenter HTTP {r.status_code}: {r.text[:200]}")
-                    return []
+                    return None
                 try:
                     data = r.json()
                 except Exception:
-                    return []
+                    return None
                 if not isinstance(data, dict):
-                    return []
+                    return None
                 if not data.get("ok", True):
                     logger.debug(f"Toncenter error: {data.get('error', data)}")
-                    return []
+                    return None
                 result = data.get("result", [])
                 if not isinstance(result, list):
-                    return []
+                    return None
                 return [tx for tx in result if isinstance(tx, dict)]
         except Exception as e:
             logger.error(f"Failed to fetch history: {e}")
-            return []
+            return None
 
     async def check_incoming_transactions(self):
         try:
@@ -317,7 +317,7 @@ class TONClient:
             # Получаем историю транзакций кошелька проекта
             transactions = await ton_client.get_transaction_history(receiver_address)
             
-            for tx in transactions:
+            for tx in transactions or []:
                 # 1. Проверяем, не обрабатывали ли мы этот tx_hash раньше
                 # 2. Ищем в комментарии (payload) ID пользователя
                 # 3. Если нашли, вызываем:
@@ -335,7 +335,9 @@ async def init_ton_client():
 
 async def close_ton_client():
     """Close TON client on shutdown"""
-    await ton_client.close()
+    close = getattr(ton_client, "close", None)      # the HTTP client of today keeps nothing open
+    if close:
+        await close()
 
 # Helper functions
 def ton_to_nano(amount: float) -> int:

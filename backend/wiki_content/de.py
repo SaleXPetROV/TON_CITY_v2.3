@@ -11,6 +11,18 @@ A = {
 5. Bring das Unternehmen vor Ende der Pacht auf Stufe 1 — dann gehört es dir für immer.
 > Unten siehst du die Prüfung deines Kontos: was erledigt ist und was als Nächstes kommt.""",
     ),
+    "account": dict(
+        t="Anmeldung und Konto",
+        s="Wie du dich anmeldest, weitere Wege verknüpfst und den Zugang zurückbekommst.",
+        b="""Melde dich an, wie du willst:
+- **Telegram** — eine Taste; in Telegram öffnet sich das Spiel sofort.
+- **E-Mail und Passwort** — eventuell brauchst du einen Code aus einer E-Mail.
+- **Google**, eine **TON-Wallet** oder ein **Passkey**, falls du einen hinzugefügt hast.
+- Verknüpfe in den Einstellungen mehrere Wege: E-Mail, Telegram, Wallet. So verlierst du den Zugang nicht und spielst im Browser und in Telegram mit demselben Konto.
+- Passwort vergessen? Nutze den Link auf dem Anmeldebildschirm — der Code kommt per E-Mail.
+- Name, Avatar und Sprache änderst du in den Einstellungen. Auf dem Sicherheitsbildschirm kannst du dich auf allen Geräten gleichzeitig abmelden.
+> Ein zweites Konto auf demselben Gerät bringt keinen Vorteil: Geschäfte zwischen solchen Konten zählen weder für Ligen noch für die Saison.""",
+    ),
     "balances": dict(
         t="Währungen und Guthaben",
         s="$CITY, GRAM und drei Konten: Haupt-, Bonus- und eingefrorenes Konto.",
@@ -113,10 +125,12 @@ Im Menü ☰: Handbuch, Verlauf, Belohnungen, Marktplatz, Einstellungen, Hilfe, 
     "districts": dict(
         t="Bezirke und Plätze im Verkauf",
         s="Warum nicht jeder Platz der Karte gekauft werden kann.",
-        b="""Die Stadt öffnet sich Bezirk für Bezirk. Kaufen kannst du nur einen Platz in einem offenen Bezirk und nur unter denen, die schon im Verkauf sind.
-- Neue Bezirke und Plätze kommen nach und nach — achte auf «Im Verkauf» und die Ankündigungen.
+        b="""Die Stadt öffnet sich Schritt für Schritt. Übernehmen oder kaufen kannst du nur einen Platz in einem offenen Bezirk und nur unter denen, die schon im Verkauf sind.
+- Plätze öffnen in Gruppen von {{wave_lots}}. Sobald Spieler {{wave_pct}} % der offenen Plätze belegt haben, öffnet sich die nächste Gruppe von selbst.
+- Zuerst öffnen Unternehmen der Stufe 1, danach Stufe 2 und dann Stufe 3. Unternehmenstypen und Bezirke öffnen gleichmäßig.
+- Alle offenen Plätze stehen unten auf der Karte in der Liste «Im Verkauf».
 - Ein geschlossener Bezirk ist auf der Karte zu sehen, aber dort kann noch nichts gekauft werden.
-- Sind 80 % aller Grundstücke belegt, baut die Stadt einen neuen Block aus 4 Bezirken mit denselben Unternehmenstypen an — höchstens einmal am Tag.""",
+- Die Zahl der Plätze ist begrenzt. Sind alle belegt, kannst du ein Unternehmen nur noch von einem anderen Spieler kaufen — auf dem Marktplatz.""",
     ),
     "tiers": dict(
         t="Unternehmensstufen",
@@ -388,10 +402,13 @@ GRAM CITY stellt das beschlagnahmte Unternehmen zum Verkauf. Der Erlös tilgt zu
         t="Aufladen",
         s="So kommen GRAM aufs Hauptkonto.",
         b="""1. Tippe auf das Guthaben → «Aufladen».
-2. Verbinde eine Wallet: Tonkeeper, Telegram Wallet oder eine andere.
-3. Sende GRAM. **GRAM ist die TON-Münze — sende nur TON.**
-4. Das Geld kommt aufs Hauptkonto: 1 GRAM = {{city_per_gram}} $CITY.
-> Sende nur von der Wallet, die mit deinem Konto verbunden ist.""",
+2. Verknüpfe direkt in diesem Fenster eine Wallet: Tonkeeper, Telegram Wallet oder eine andere.
+3. Gib den Betrag ein (ab {{deposit_min}} GRAM) und bestätige die Überweisung in der Wallet. **GRAM ist die TON-Münze — sende nur TON.**
+4. Das Geld kommt von selbst aufs Hauptkonto, meist in wenigen Minuten: 1 GRAM = {{city_per_gram}} $CITY.
+- Das Spiel erkennt dich an der Wallet, von der die Überweisung kam. Sende nur von der Wallet, die mit deinem Konto verknüpft ist.
+- Vor dem Verknüpfen gesendet? Verknüpfe die Wallet — die Überweisung wird dann von selbst gutgeschrieben.
+- Du hast einen Promocode? Gib ihn im selben Fenster auf dem Reiter für Promocodes ein.
+> Nach 30 Minuten nichts da? Schreib dem [[support|Support]] und schick den Link zur Überweisung.""",
         show=["Tippe auf das Guthaben — dort ist «Aufladen»."],
     ),
     "withdraw": dict(
@@ -449,7 +466,8 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
 - Um sie abzuholen, erfülle ein Tagesziel.
 - Außerdem muss dein Empfehlungslink in der Bio deines Telegram-Profils stehen: Der Bot prüft sie beim Abholen. Den Link findest du auf der Karte des täglichen Logins.
 - Verpasst du einen Tag, beginnt die Serie neu. Ein Serienschild rettet einen verpassten Tag.
-- Belohnungen gehen aufs Bonuskonto.""",
+- Belohnungen gehen aufs Bonuskonto.
+- {{cb_days}} Tage oder länger weg? Unter «Aufgaben» wartet ein Rückkehrgeschenk: $CITY aufs Bonuskonto und Schutz des Lagers vor Verderb. Nach {{cb_big_days}} Tagen ist das Geschenk größer und enthält ein Serienschild.""",
         show=["Die Karte des täglichen Logins."],
     ),
     "quests": dict(
@@ -466,7 +484,8 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
         s="Abos und Aktionen bei Partnern — für $CITY und Skins.",
         b="""Aufgaben → «Partner»: einen Kanal abonnieren, die App eines Partners öffnen u. a.
 - Die Belohnung sind $CITY aufs Bonuskonto, manchmal ein Skin.
-- Manche Aufgaben brauchen ein verbundenes Telegram.""",
+- Manche Aufgaben brauchen ein verbundenes Telegram.
+- Manchmal gibt es unter «Aufgaben» auch Werbeaufgaben: ein Video ansehen oder die Aufgabe eines Werbekunden erledigen. Die Belohnung sind $CITY aufs Bonuskonto; die Zahl pro Tag ist begrenzt.""",
         show=["Der Reiter mit Partneraufgaben."],
     ),
     "city-pass": dict(
@@ -486,7 +505,8 @@ Ohne Code oder Passkey geht keine Auszahlung durch.
         b="""Die Taste 👥 oben auf «Unternehmen» enthält deinen Link.
 - Ein Freund spielt über deinen Link — du bekommst {{ref_pct}} % der Summe seiner Marktverkäufe.
 - Das ist ein Teil der Steuer: dein Freund verliert nichts.
-- Dort siehst du auch die Eingeladenen und was sie gebracht haben.""",
+- Dort siehst du auch die Eingeladenen und was sie gebracht haben.
+- Manchmal läuft ein Empfehlungswettbewerb: eine Belohnung für jeden aktiven Freund und Preise für die besten drei. Bedingungen, Tabelle und Restzeit stehen im Fenster des Wettbewerbs, das sich von selbst öffnet.""",
         show=["Tippe auf 👥 — dein Link und deine Freunde öffnen sich."],
     ),
     "chat": dict(
@@ -579,7 +599,11 @@ Die Pacht von {{lease_days}} Tagen lief ohne Upgrade ab, oder ein anderer Spiele
 # Warum kam mein Wochenpreis im Spiel nicht an?
 Die Preise der Plätze 1–5 kommen am Montag um 00:00 MSK aufs Bonusguthaben. Platz N wird nur bezahlt, wenn die Wertung mindestens 2×N Spieler hat. Gewertet wird dein bestes Spiel mit Versuch — Training zählt nicht. Mehr — [[games|Spiele]].
 # Warum gab ein Spiel keine XP?
-Nur Spiele mit Belohnung (mit Versuch) geben XP; Training nicht. Spiel-XP pro Tag sind begrenzt — ist die Grenze erreicht, komm morgen wieder.""",
+Nur Spiele mit Belohnung (mit Versuch) geben XP; Training nicht. Spiel-XP pro Tag sind begrenzt — ist die Grenze erreicht, komm morgen wieder.
+# Warum meldet das Spiel, dass gerade sehr viele Spieler da sind?
+Der Server ist ausgelastet. Nichts wurde ausgeführt oder abgebucht — versuche es in ein paar Sekunden erneut.
+# Warum sind nicht alle Plätze der Karte im Verkauf?
+Sie öffnen in Gruppen, sobald die offenen belegt sind — siehe [[districts|Bezirke und Plätze im Verkauf]].""",
     ),
     "glossary": dict(
         t="Glossar",
@@ -609,8 +633,20 @@ Nur Spiele mit Belohnung (mit Versuch) geben XP; Training nicht. Spiel-XP pro Ta
 - Zuerst antwortet **Willy GRAM** — ein Assistent mit der Antwortdatenbank. Er prüft dein Konto und schickt den Link zum Artikel.
 - Bei Bedarf übernimmt ein Mensch.
 - Schreib in deiner Sprache — die Antwort kommt in derselben.
+- Du hast eine Idee für das Spiel? Menü ☰ → Roadmap → «Idee vorschlagen»: Das Team sieht sie.
 > Der Support fragt nie nach Codes oder der Seed-Phrase.""",
         show=["Das Menü ☰ — dort ist «Hilfe»."],
+    ),
+    "season": dict(
+        t="Saison",
+        s="Ein Wettbewerb über mehrere Wochen mit Preispool.",
+        b="""Während einer Saison erscheint auf «Unternehmen» die Taste «Saison». Dort siehst du die Tabelle, deinen Platz, die Preise und die Restzeit.
+- **Punkte** gibt es für Aktionen, die vom **Hauptkonto** bezahlt werden: Ressourcen kaufen, Ressourcen an Spieler verkaufen, reparieren, upgraden, ein Unternehmen von der Stadt kaufen, eine Lieferung beschleunigen, ein Rekord in den Spielen. Was in dieser Saison zählt und wie viele Punkte es bringt, steht in den «Saisonregeln».
+- Was vom Bonuskonto bezahlt wird und Verkäufe an die Stadt bringen keine Punkte.
+- **Der Preispool** wächst mit den Zahlungen der Spieler in der Saison. Jeder Preisplatz bekommt seinen Anteil aufs Hauptkonto, manche dazu einen Skin.
+- Für einen Preis brauchst du eine Mindestzahl an Punkten — sie steht in den Regeln.
+- **Freunde.** Ist das in der Saison aktiv, bekommst du auch Punkte für Eingeladene, die die Bedingungen erfüllt haben.
+> Geschäfte zwischen Konten auf einem Gerät zählen nicht. Nach dem Ende prüft die Administration die Ergebnisse, dann kommen die Preise.""",
     ),
     "blackout": dict(
         t='Blackout der Insel',

@@ -26,6 +26,9 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from core import ttl_cache
+from core.seen import Seen
+
 logger = logging.getLogger(__name__)
 
 MSK = timezone(timedelta(hours=3))
@@ -92,20 +95,42 @@ async def _ensure_indexes() -> None:
 
 
 # ───────────────────────────── recording ─────────────────────────────
+_known = Seen(200_000)          # what is already in the database: nothing to ask it again
+
+
 async def mark_active(user_id: str) -> None:
     """Record that `user_id` was active today (idempotent, one row per day)."""
     if _DB is None or not user_id:
         return
-    await _ensure_indexes()
     day = _day()
+    key = (_DB.name, user_id, day)
+    if key in _known:
+        return
+    await _ensure_indexes()
     try:
         await _DB.user_active_days.update_one(
             {"user_id": user_id, "day": day},
             {"$setOnInsert": {"user_id": user_id, "day": day, "ts": _iso_now()}},
             upsert=True,
         )
+        _known.add(key)
     except Exception as e:
         logger.debug(f"analytics.mark_active failed: {e}")
+
+
+async def track_first(user_id: str, event: str) -> None:
+    """A milestone of the player («first shift»): written once in his life."""
+    if _DB is None or not user_id:
+        return
+    key = (_DB.name, user_id, event)
+    if key in _known:
+        return
+    try:
+        if not await _DB.analytics_events.find_one({"user_id": user_id, "event": event}, {"_id": 1}):
+            await track(user_id, event)
+        _known.add(key)
+    except Exception as e:
+        logger.debug(f"analytics.track_first failed: {e}")
 
 
 def mark_active_bg(user_id: str) -> None:
@@ -131,7 +156,9 @@ async def track(user_id: str, event: str, **props) -> None:
 # ───────────────────────────── reporting ─────────────────────────────
 async def _registrations_by_day(start: str, group: Optional[str]) -> Dict[str, List[str]]:
     """{ msk_day: [user_id, …] } for users created in [start, today]."""
-    q: Dict[str, Any] = {}
+    # from a day before (time zones); a date saved not as text is judged below, as always
+    since = (datetime.fromisoformat(start) - timedelta(days=1)).date().isoformat()
+    q: Dict[str, Any] = {"$or": [{"created_at": {"$gte": since}}, {"created_at": {"$type": "date"}}]}
     if group and group != "all":
         q["onboarding_group"] = group
     users = await _DB.users.find(q, {"_id": 0, "id": 1, "created_at": 1}).to_list(200000)
@@ -277,6 +304,12 @@ async def active_users(days_back: int = 14) -> Dict[str, Any]:
     return {"range_days": days_back, "series": series, "today": series[-1]["dau"] if series else 0}
 
 
+async def _ready(kind: str, days: int, group: Optional[str]) -> Dict[str, Any]:
+    """Counted over all players: once a minute for everybody, not for every opening of the page."""
+    count = {"retention": cohort_retention, "funnel": funnel}[kind]
+    return await ttl_cache.ready(f"analytics:{kind}:{days}:{group or 'all'}", 60, lambda: count(days, group), owner=_DB)
+
+
 def create_analytics_router(db, get_current_admin) -> APIRouter:
     init(db)
     router = APIRouter(prefix="/api/admin/analytics", tags=["analytics"])
@@ -285,13 +318,13 @@ def create_analytics_router(db, get_current_admin) -> APIRouter:
     async def retention(days: int = 30, group: Optional[str] = None, _=Depends(get_current_admin)):
         if days < 1 or days > 120:
             raise HTTPException(status_code=400, detail="days must be 1..120")
-        return await cohort_retention(days, group)
+        return await _ready("retention", days, group)
 
     @router.get("/funnel")
     async def get_funnel(days: int = 30, group: Optional[str] = None, _=Depends(get_current_admin)):
         if days < 1 or days > 120:
             raise HTTPException(status_code=400, detail="days must be 1..120")
-        return await funnel(days, group)
+        return await _ready("funnel", days, group)
 
     @router.get("/active")
     async def get_active(days: int = 14, _=Depends(get_current_admin)):
@@ -302,8 +335,8 @@ def create_analytics_router(db, get_current_admin) -> APIRouter:
     @router.get("/overview")
     async def overview(days: int = 30, group: Optional[str] = None, _=Depends(get_current_admin)):
         return {
-            "retention": await cohort_retention(days, group),
-            "funnel": await funnel(days, group),
+            "retention": await _ready("retention", days, group),
+            "funnel": await _ready("funnel", days, group),
             "active": await active_users(min(days, 14)),
         }
 

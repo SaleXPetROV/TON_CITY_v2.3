@@ -91,7 +91,7 @@ def test_a_skin_buff_is_not_a_booster_and_stacks_with_tier3():
 
 
 def test_skin_discounts_stack_with_tier3_in_the_sale_tax_and_withdrawal_math():
-    import server
+    from server_parts import server
     buffs = [{"id": "license_token", "effect": {"type": "trade_fee_multiplier", "value": 0.85}, "source": "resource"},
              {"id": "skin:winter", "effect": {"type": "trade_fee_multiplier", "value": 0.9}, "source": "skin"}]
     assert abs(server._buff_value_for(buffs, "trade_fee_multiplier", 1.0) - 0.85 * 0.9) < 1e-9

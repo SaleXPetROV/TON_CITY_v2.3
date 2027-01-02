@@ -17,6 +17,7 @@ from pydantic import BaseModel
 import logging
 import resend
 
+from core.shared_dict import SharedDict
 from .security_service import SecurityService
 
 logger = logging.getLogger(__name__)
@@ -26,8 +27,8 @@ resend.api_key = os.environ.get("RESEND_API_KEY")
 SENDER_EMAIL = os.environ.get("SENDER_EMAIL", "Поддержка Gram City <support@gramcity.games>")
 
 
-# Store pending disable requests (in production use Redis)
-pending_disable_requests: Dict[str, Dict[str, Any]] = {}
+# Pending 2FA-off requests, shared by all processes of the server
+pending_disable_requests = SharedDict("totp_disable", 15 * 60)
 
 # ==================== REQUEST MODELS ====================
 
