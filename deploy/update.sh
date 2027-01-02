@@ -20,6 +20,19 @@ if [ "${1:-}" != "--no-pull" ]; then
   git pull --ff-only
 fi
 
+# Библиотеки Python — до всего остального: новая версия с прежними библиотеками может не запуститься. Если они не
+# ставятся или бэкенд с ними не загружается, обновление останавливается, а сайт работает дальше на старой версии.
+# Своё окружение Python: VENV=/путь/к/venv deploy/update.sh
+VENV="${VENV:-}"
+for d in "$ROOT/backend/venv" "$ROOT/backend/.venv" "$ROOT/venv" "$ROOT/.venv"; do
+  if [ -z "$VENV" ] && [ -x "$d/bin/python" ]; then VENV="$d"; fi
+done
+[ -n "$VENV" ] || { echo "✗ окружение Python не найдено, укажите его: VENV=/путь/к/venv deploy/update.sh" >&2; exit 1; }
+echo "→ библиотеки Python ($VENV)"
+"$VENV/bin/python" -m pip install -q -r "$ROOT/backend/requirements.txt"
+echo "→ проверка: бэкенд загружается"
+(cd "$ROOT/backend" && "$VENV/bin/python" -c "import server" >/dev/null) || { echo "✗ бэкенд не загружается — сайт не перезапущен" >&2; exit 1; }
+
 echo "→ сборка фронтенда в frontend/build.next (сайт пока работает на старой сборке)"
 cd "$ROOT/frontend"
 if [ -f yarn.lock ]; then yarn install --frozen-lockfile; else npm install --legacy-peer-deps --no-audit --no-fund; fi
@@ -42,21 +55,6 @@ echo "→ подмена сборки"
 rm -rf build.prev
 if [ -d build ]; then mv build build.prev; fi
 mv build.next build
-
-# Небольшие библиотеки для скорости (uvloop, httptools, redis). Сервер работает и без них, только медленнее,
-# поэтому ошибка установки обновление не останавливает. Своё окружение Python: VENV=/путь/к/venv deploy/update.sh
-VENV="${VENV:-}"
-for d in "$ROOT/backend/venv" "$ROOT/backend/.venv" "$ROOT/venv" "$ROOT/.venv"; do
-  if [ -z "$VENV" ] && [ -x "$d/bin/python" ]; then VENV="$d"; fi
-done
-if [ -n "$VENV" ]; then
-  echo "→ библиотеки Python для скорости ($VENV)"
-  grep -E '^(uvloop|httptools|redis)==' "$ROOT/backend/requirements.txt" > "$ROOT/backend/.speed-requirements.tmp"
-  "$VENV/bin/python" -m pip install -q -r "$ROOT/backend/.speed-requirements.tmp" || echo "! не установились — сервер будет работать без них"
-  rm -f "$ROOT/backend/.speed-requirements.tmp"
-else
-  echo "! окружение Python не найдено: поставьте библиотеки сами (deploy/UPDATE.md, «Скорость»)"
-fi
 
 echo "→ перезапуск бэкенда: $RESTART_BACKEND"
 cd "$ROOT"

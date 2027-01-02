@@ -28,6 +28,12 @@ deploy/update.sh                       # git pull + сборка + переза�
 # если бэкенд запущен через supervisor:
 RESTART_BACKEND="sudo supervisorctl restart backend" deploy/update.sh
 ```
+Скрипт сам ставит библиотеки Python из `backend/requirements.txt` и проверяет, что бэкенд загружается; если нет, сайт
+не перезапускается. Обновляете своими командами — не пропускайте этот шаг перед перезапуском:
+```bash
+backend/venv/bin/python -m pip install -r backend/requirements.txt
+(cd backend && venv/bin/python -c "import server") && sudo supervisorctl restart gramcity_backend
+```
 Если нужно, чтобы игроки ничего не делали во время обновления, включите в админке «Технические работы» до
 обновления и выключите после.
 
