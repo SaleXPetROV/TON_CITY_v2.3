@@ -471,6 +471,13 @@ def test_how_many_processes():
     assert 1 <= run_site.how_many("auto") <= 4 and run_site.how_many("") == run_site.how_many("auto")
 
 
+def test_the_old_start_command_still_works():
+    """Servers are started with `uvicorn main:app` too (supervisor); without `app` there the site does not start."""
+    import main
+    import server
+    assert main.app is server.app
+
+
 # ── the jobs process ──
 def test_only_one_process_of_the_site_starts_the_jobs(monkeypatch):
     import jobs

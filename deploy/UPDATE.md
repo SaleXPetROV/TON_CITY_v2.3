@@ -88,6 +88,17 @@ ExecStart=/путь/к/venv/bin/python run_site.py --port 8001
 `--workers 3` в этой строке. Один процесс занимает около 300 МБ памяти. Не
 используйте `uvicorn --workers`: там один процесс забирает почти всех игроков, а остальные простаивают.
 
+Если сайт запускает supervisor, в его настройке (`/etc/supervisor/conf.d/…`) поменяйте `command` и добавьте две
+последние строки: без них при остановке процессы сайта могут остаться и занять порт. Порт — тот же, что был.
+```ini
+directory=/путь/к/TON_CITY_v2.3/backend
+command=/путь/к/venv/bin/python run_site.py --port 8000
+stopwaitsecs=30
+killasgroup=true
+```
+Применить: `sudo supervisorctl reread && sudo supervisorctl update`. Старая команда (`uvicorn main:app` или
+`uvicorn server:app`) тоже работает, но это один процесс.
+
 **2. Фоновые задачи отдельной службой.** Тогда перезапуск сайта не останавливает платежи и производство.
 ```bash
 sudo cp deploy/gram-jobs.service /etc/systemd/system/
